@@ -25,13 +25,18 @@ type TicketPayload struct {
 	DepartmentID uint64 `json:"department_id"`
 }
 
-var ticketAllowedMedicalFilePathRe = regexp.MustCompile(`^/api/v1/medical-files/[0-9]+/(view|download)$`)
+var (
+	ticketAllowedMedicalFilePathRe   = regexp.MustCompile(`^/api/v1/medical-files/[0-9]+/(view|download)$`)
+	ticketAllowedMedicalRecordDownRe = regexp.MustCompile(`^/api/v1/medical-records/[0-9]+/download$`)
+)
 
 func isTicketAllowedEndpoint(method, path string) bool {
 	if method != http.MethodGet {
 		return false
 	}
-	return path == "/api/v1/notifications/stream" || ticketAllowedMedicalFilePathRe.MatchString(path)
+	return path == "/api/v1/notifications/stream" ||
+		ticketAllowedMedicalFilePathRe.MatchString(path) ||
+		ticketAllowedMedicalRecordDownRe.MatchString(path)
 }
 
 func isUserDisabled(userID uint64) bool {
@@ -41,10 +46,12 @@ func isUserDisabled(userID uint64) bool {
 	status, ok := repository.GetUserStatus(userID)
 	if !ok && repository.DB != nil {
 		var u model.User
-		if err := repository.DB.Select("id, status").First(&u, userID).Error; err == nil {
-			status = u.Status
-			repository.CacheUserStatus(userID, status, 60*time.Second)
+		if err := repository.DB.Select("id, status").First(&u, userID).Error; err != nil {
+			// 安全兜底（Fail-Closed）：用户不存在或数据库查询异常时拒绝放行
+			return true
 		}
+		status = u.Status
+		repository.CacheUserStatus(userID, status, 60*time.Second)
 	}
 	return status == "DISABLED"
 }
@@ -53,11 +60,17 @@ func isMustChangePassword(userID uint64, claimFlag bool) bool {
 	if !config.AppConfig.IsProduction() || userID == 0 {
 		return false
 	}
+	if mustChange, ok := repository.GetUserMustChangePwd(userID); ok {
+		return mustChange
+	}
 	if repository.DB != nil {
 		var u model.User
-		if err := repository.DB.Select("id, must_change_pwd").First(&u, userID).Error; err == nil {
-			return u.MustChangePwd
+		if err := repository.DB.Select("id, must_change_pwd").First(&u, userID).Error; err != nil {
+			// 安全兜底（Fail-Closed）：查询失败时保守按需改密受限处理
+			return true
 		}
+		repository.CacheUserMustChangePwd(userID, u.MustChangePwd, 60*time.Second)
+		return u.MustChangePwd
 	}
 	return claimFlag
 }
@@ -94,10 +107,12 @@ func isTokenRevokedByPasswordChange(userID uint64, claims *CustomClaims) bool {
 	pwdChangedNs, ok := repository.GetPasswordChangedAtNs(userID)
 	if !ok && repository.DB != nil {
 		var u model.User
-		if err := repository.DB.Select("id, password_changed_at_ns").First(&u, userID).Error; err == nil {
-			pwdChangedNs = u.PasswordChangedAtNs
-			repository.CachePasswordChangedAtNs(userID, pwdChangedNs, 60*time.Second)
+		if err := repository.DB.Select("id, password_changed_at_ns").First(&u, userID).Error; err != nil {
+			// 安全兜底（Fail-Closed）：用户已注销或数据库核验异常时视为令牌失效
+			return true
 		}
+		pwdChangedNs = u.PasswordChangedAtNs
+		repository.CachePasswordChangedAtNs(userID, pwdChangedNs, 60*time.Second)
 	}
 	if pwdChangedNs <= 0 {
 		return false

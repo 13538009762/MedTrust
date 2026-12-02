@@ -25,16 +25,7 @@
       <div class="mkb-right">
         <div class="mkb-key-display">
           <span class="mkb-key-label">当前专属密钥：</span>
-          <code class="mkb-key-code">{{ showKeyPlain ? (auth.user?.medical_key || '已加密保护（未保存明文）') : '••••••' }}</code>
-          <el-button
-            v-if="auth.user?.medical_key"
-            link
-            type="primary"
-            size="small"
-            :icon="showKeyPlain ? View : Hide"
-            @click="showKeyPlain = !showKeyPlain"
-            :title="showKeyPlain ? '隐藏密钥' : '显示明文密钥'"
-          />
+          <code class="mkb-key-code">{{ auth.user?.has_medical_key ? '已开启加密保护（未保存明文）' : '••••••' }}</code>
         </div>
         <el-button type="success" :icon="Key" size="default" @click="openMedicalKeyDialog">
           修改我的专属密钥
@@ -342,7 +333,7 @@
     </el-card>
 
     <!-- 新增数据访问授权策略弹窗 (增强级联筛选与单份指定病历选择) -->
-    <el-dialog v-model="dialogVisible" title="新增数据访问授权策略" width="min(620px, 94vw)" :close-on-click-modal="false" @open="initDialogData">
+    <el-dialog v-model="dialogVisible" title="新增数据访问授权策略" width="min(620px, 94vw)" :close-on-click-modal="false" @open="initDialogData" @close="resetAuthDialog">
       <el-form :model="form" label-width="110px">
         <el-form-item label="授权目标类型" required>
           <el-radio-group v-model="form.auth_target_type" size="default" @change="onTargetTypeChange">
@@ -797,6 +788,7 @@
       v-model="medicalKeyVisible" 
       width="480px"
       :close-on-click-modal="false"
+      @close="resetMedicalKeyForm"
     >
       <el-alert
         title="关于跨院病历调阅专属密钥"
@@ -924,7 +916,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { Plus, View, Download, Printer, WarningFilled, CircleCheckFilled, Key, Hide, Check, Close, Select, Delete } from '@element-plus/icons-vue'
+import { Plus, View, Download, Printer, WarningFilled, CircleCheckFilled, Key, Check, Close, Select, Delete } from '@element-plus/icons-vue'
 import { ElMessage, ElNotification, ElMessageBox } from 'element-plus'
 import HashCapsule from '@/components/common/HashCapsule.vue'
 import {
@@ -1012,7 +1004,6 @@ const pdfPreviewVisible = ref(false)
 const previewingRecord = ref<any>(null)
 
 // ── 跨院病历调阅专属密钥 ───────────────────
-const showKeyPlain = ref(false)
 const medicalKeyVisible = ref(false)
 const savingMedicalKey = ref(false)
 const medicalKeyForm = ref({
@@ -1021,12 +1012,16 @@ const medicalKeyForm = ref({
   confirm_key: '',
 })
 
-function openMedicalKeyDialog() {
+function resetMedicalKeyForm() {
   medicalKeyForm.value = {
     old_key: '',
     new_key: '',
     confirm_key: '',
   }
+}
+
+function openMedicalKeyDialog() {
+  resetMedicalKeyForm()
   medicalKeyVisible.value = true
 }
 
@@ -1053,8 +1048,7 @@ async function handleSaveMedicalKey() {
     if (res.code === 200) {
       ElMessage.success(res.message || '病历调阅专属密钥已成功更新！')
       if (auth.user) {
-        auth.user.medical_key = medicalKeyForm.value.new_key
-        sessionStorage.setItem('medtrust_user', JSON.stringify(auth.user))
+        auth.setUser({ ...auth.user, has_medical_key: true })
       }
       medicalKeyVisible.value = false
     }
@@ -1080,6 +1074,16 @@ const form = ref({
   record_id: undefined as number | undefined,
   days: 30,
 })
+
+function resetAuthDialog() {
+  form.value = {
+    auth_target_type: 'DOCTOR',
+    auth_target_id: undefined,
+    scope_type: 'SINGLE',
+    record_id: undefined,
+    days: 30,
+  }
+}
 
 const filteredDoctors = computed(() => {
   if (!selectedHospitalId.value) return allDoctorsList.value
@@ -1641,14 +1645,15 @@ function downloadRecordFile(recordId: number) {
   downloadRecordApi(recordId)
     .then((res: any) => {
       const blob = new Blob([res], { type: 'application/pdf;charset=utf-8' })
+      const objectUrl = window.URL.createObjectURL(blob)
       const link = document.createElement('a')
-      link.href = window.URL.createObjectURL(blob)
+      link.href = objectUrl
       const rNo = previewingRecord.value?.record_no || viewingRecord.value?.record_no || recordId
       link.download = `临床就诊规范归档凭据_${rNo}.pdf`
       document.body.appendChild(link)
       link.click()
       document.body.removeChild(link)
-      window.URL.revokeObjectURL(link.href)
+      setTimeout(() => window.URL.revokeObjectURL(objectUrl), 60_000)
       ElMessage.success('已成功下载解密归档凭据！')
     })
     .catch((err: any) => {

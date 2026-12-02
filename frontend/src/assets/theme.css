@@ -1,54 +1,66 @@
 /* src/assets/theme.css */
 /* ==========================================================================
-   MedTrust 企业级可信医疗协作平台 · 核心设计规范与主题体系
-   遵循现代企业级医疗 SaaS 设计准则：极简克制、高信息密度、强对比度、无视觉噪点
+   MedTrust 2.0 · Swiss Clinical Paper 设计规范与主题体系
+   90-7-3 克制色板 · 临床档案纸感 · 触感化控件 · 高信息密度低视觉噪点
    ========================================================================== */
 
-/* 全局容器平滑过渡 */
 body, #app, .medtrust-layout-wrapper, .medtrust-sidebar, .medtrust-content-card, .el-card {
   transition: background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
 }
 
 :root {
   /* ------------------------------------------------------------------------
-     1. 核心色彩体系 (Enterprise Medical Palette)
+     1. 核心色彩体系 (Swiss Clinical Palette)
      ------------------------------------------------------------------------ */
-  /* 主色调：克制深邃的临床专业蓝 (Clinical Sky/Blue) */
   --el-color-primary: #0284c7;
-  --el-color-primary-light-3: #7dd3fc;
+  --el-color-primary-light-3: #38bdf8;
   --el-color-primary-light-5: #bae6fd;
   --el-color-primary-light-7: #e0f2fe;
+  --el-color-primary-light-8: #e0f2fe;
   --el-color-primary-light-9: #f0f9ff;
   --el-color-primary-dark-2: #0369a1;
 
-  /* 辅助功能色：严格遵循医疗语义规范（与 tokens.css 对齐） */
-  --el-color-success: #059669; /* 临床检验合格、存证上链成功 (Emerald-600) */
-  --el-color-warning: #d97706; /* 异常提示、待审核、待检验 (Amber-600) */
-  --el-color-danger: #dc2626;  /* 临床危急值、Break-Glass急救破窗 (Red-600) */
-  --el-color-info: #64748b;    /* 辅助元数据、审计编号 (Slate-500) */
+  --el-color-success: #059669;
+  --el-color-success-light-8: #d1fae5;
+  --el-color-success-light-9: #ecfdf5;
+  --el-color-warning: #d97706;
+  --el-color-warning-light-8: #fef3c7;
+  --el-color-warning-light-9: #fffbeb;
+  --el-color-danger: #dc2626;
+  --el-color-danger-light-8: #fee2e2;
+  --el-color-danger-light-9: #fef2f2;
+  --el-color-info: #64748b;
+  --el-color-info-light-8: #e2e8f0;
+  --el-color-info-light-9: #f8fafc;
+
+  --el-font-family: var(--mt-font-sans);
+  --el-border-radius-base: 7px;
+  --el-border-radius-small: 5px;
+  --el-border-color: #e2e8f0;
+  --el-border-color-light: #eef2f6;
+  --el-border-color-lighter: #f1f5f9;
 
   /* ------------------------------------------------------------------------
-     2. 现代中性底色与表面 (Neutral Canvas & Surface)
-     去除去除浮夸大光晕，回归纯净高对比度医疗白与极浅冷灰底色
+     2. 现代中性画布与表面
      ------------------------------------------------------------------------ */
-  --medtrust-body-bg: #f8fafc;        /* Slate-50: 沉稳低饱和画布底色 */
-  --medtrust-card-bg: #ffffff;        /* 纯白实体卡片，保证最高阅读清晰度 */
-  --medtrust-card-header-bg: #fafbfc; /* 表头/卡片顶栏微对比度背景 */
-  --medtrust-sidebar-bg: #ffffff;     /* 侧边栏纯白 */
-  --medtrust-sidebar-text: #334155;   /* Slate-700 菜单正文 */
-  --medtrust-sidebar-active-bg: #f0f9ff; /* 浅蓝微对比激活态 */
+  --medtrust-body-bg: #f4f6f9;
+  --medtrust-card-bg: #ffffff;
+  --medtrust-card-header-bg: #fafbfd;
+  --medtrust-sidebar-bg: #ffffff;
+  --medtrust-sidebar-text: #475569;
+  --medtrust-sidebar-active-bg: #eff8ff;
   --medtrust-sidebar-active-text: #0284c7;
-  --medtrust-header-bg: #ffffff;      /* 顶栏纯白底色 */
+  --medtrust-header-bg: #ffffff;
 
-  /* 边框与阴影：微立体克制投影 */
-  --medtrust-border: 1px solid #e2e8f0;      /* Slate-200 结构实线 */
-  --medtrust-border-subtle: 1px solid #f1f5f9; /* Slate-100 次级分隔 */
-  --medtrust-shadow-sm: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
-  --medtrust-shadow-card: 0 1px 3px 0 rgba(15, 23, 42, 0.05), 0 1px 2px -1px rgba(15, 23, 42, 0.03);
-  --medtrust-shadow-elevated: 0 4px 6px -1px rgba(15, 23, 42, 0.07), 0 2px 4px -2px rgba(15, 23, 42, 0.04);
+  /* 边框与纸感阴影 */
+  --medtrust-border: 1px solid #e2e8f0;
+  --medtrust-border-subtle: 1px solid #eef2f6;
+  --medtrust-shadow-sm: var(--mt-shadow-xs);
+  --medtrust-shadow-card: var(--mt-shadow-card);
+  --medtrust-shadow-elevated: var(--mt-shadow-elevated);
 
   /* ------------------------------------------------------------------------
-     3. 历史兼容别名 (Backward-compatible Aliases)
+     3. 历史兼容别名
      ------------------------------------------------------------------------ */
   --edms-body-bg: var(--medtrust-body-bg);
   --edms-card-bg: var(--medtrust-card-bg);
@@ -59,7 +71,7 @@ body, #app, .medtrust-layout-wrapper, .medtrust-sidebar, .medtrust-content-card,
   --edms-header-bg: var(--medtrust-header-bg);
   --edms-shadow: var(--medtrust-shadow-card);
   --edms-border: var(--medtrust-border);
-  --edms-ambient-glow: none; /* 彻底移除破坏严肃感的彩光弥散光晕 */
+  --edms-ambient-glow: none;
 }
 
 /* ==========================================================================
@@ -68,14 +80,13 @@ body, #app, .medtrust-layout-wrapper, .medtrust-sidebar, .medtrust-content-card,
 body {
   margin: 0;
   padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif;
+  font-family: var(--mt-font-sans);
   color: #1e293b;
   background-color: var(--medtrust-body-bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* 全局容器类 */
 .page-wrapper {
   padding: 24px;
   max-width: 1560px;
@@ -83,67 +94,178 @@ body {
 }
 
 /* ==========================================================================
-   企业级实体卡片 (Solid Professional Card)
-   坚决剔除透底毛玻璃，还原真实、扎实、高对比度的企业级卡片质感
+   临床纸感实体卡片 (Swiss Clinical Paper Card)
    ========================================================================== */
 .medtrust-content-card,
 .edms-content-card,
 .el-card {
   background-color: var(--medtrust-card-bg) !important;
-  border: var(--medtrust-border) !important;
-  border-radius: 8px !important;
+  border: 1px solid var(--mt-border-base) !important;
+  border-radius: var(--mt-radius-md) !important;
   box-shadow: var(--medtrust-shadow-card) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 
+.el-card.is-hover-shadow:hover,
+.el-card.is-hover-shadow:focus {
+  box-shadow: var(--medtrust-shadow-elevated) !important;
+  border-color: #cbd5e1 !important;
+}
+
 .el-card__header {
-  border-bottom: 1px solid #f1f5f9 !important;
-  padding: 14px 20px !important;
-  background-color: #fafbfc;
-  border-top-left-radius: 8px;
-  border-top-right-radius: 8px;
+  border-bottom: 1px solid var(--mt-border-hairline) !important;
+  padding: 15px 22px !important;
+  background-color: var(--medtrust-card-header-bg);
+  border-top-left-radius: var(--mt-radius-md);
+  border-top-right-radius: var(--mt-radius-md);
 }
 
 .el-card__body {
-  padding: 20px !important;
+  padding: 20px 22px !important;
 }
 
 /* ==========================================================================
-   企业级表格规范 (Enterprise Data Table)
-   严禁透明度！提供清晰的表头、利落的行高和微弱的悬停对比
+   分段滑块胶囊 (Segmented Pill Controls — 替换生硬的 Radio Group)
+   ========================================================================== */
+.el-radio-group:has(.el-radio-button) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background-color: #f1f5f9;
+  border: 1px solid rgba(203, 213, 225, 0.55);
+  border-radius: 8px;
+}
+
+.el-radio-group:has(.el-radio-button) .el-radio-button__inner {
+  border: none !important;
+  background: transparent;
+  color: #475569;
+  font-weight: 500;
+  font-size: 13px;
+  border-radius: 6px !important;
+  padding: 6px 13px;
+  box-shadow: none !important;
+  transition: color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.el-radio-group:has(.el-radio-button) .el-radio-button__inner:hover {
+  color: #0f172a;
+}
+
+.el-radio-group:has(.el-radio-button) .el-radio-button.is-active .el-radio-button__inner {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 1px rgba(15, 23, 42, 0.04) !important;
+}
+
+.el-radio-group.el-radio-group--small:has(.el-radio-button) .el-radio-button__inner {
+  padding: 5px 11px;
+  font-size: 12.5px;
+}
+
+/* ==========================================================================
+   克制柔和语义标签 (Calm Semantic Tags)
+   ========================================================================== */
+.el-tag {
+  border-radius: 6px !important;
+  font-weight: 600;
+  letter-spacing: 0.1px;
+}
+
+.el-tag--light.el-tag--primary {
+  background-color: #f0f9ff;
+  border-color: #bae6fd;
+  color: #0369a1;
+}
+
+.el-tag--light.el-tag--success {
+  background-color: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.el-tag--light.el-tag--warning {
+  background-color: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
+
+.el-tag--light.el-tag--danger {
+  background-color: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+}
+
+.el-tag--light.el-tag--info,
+.el-tag--plain.el-tag--info {
+  background-color: #f8fafc;
+  border-color: #e2e8f0;
+  color: #475569;
+}
+
+/* ==========================================================================
+   触感输入框与聚焦光环 (Tactile Inputs & Focus Halos)
+   ========================================================================== */
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner {
+  border-radius: var(--mt-radius-sm) !important;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.el-input__wrapper:hover,
+.el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px #94a3b8 inset !important;
+}
+
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused,
+.el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--mt-primary) inset, var(--mt-focus-ring) !important;
+}
+
+/* ==========================================================================
+   企业级临床数据表格 (Enterprise Clinical Data Table)
    ========================================================================== */
 .el-table {
   background-color: #ffffff !important;
   color: #334155 !important;
-  border-radius: 6px;
+  border-radius: var(--mt-radius-sm);
   overflow: hidden;
+  --el-table-border-color: #eef2f6;
+  --el-table-row-hover-bg-color: #f2f7fc;
 }
 
-/* 表头：微冷灰背景，加粗稳固 */
 .el-table th.el-table__cell {
   background-color: #f8fafc !important;
   color: #475569 !important;
   font-weight: 600 !important;
-  font-size: 13px !important;
+  font-size: 12.5px !important;
+  letter-spacing: 0.2px;
   height: 44px !important;
   border-bottom: 1px solid #e2e8f0 !important;
 }
 
-/* 单元格与分割线 */
 .el-table td.el-table__cell {
   border-bottom: 1px solid #f1f5f9 !important;
-  padding: 10px 0 !important;
+  padding: 11px 0 !important;
   font-size: 13px !important;
   color: #1e293b;
+  transition: background-color 0.15s ease;
 }
 
-/* 悬浮行：极其克制的高级微亮灰，绝不闪烁花哨 */
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
+  background-color: #fbfcfe !important;
+}
+
 .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell {
-  background-color: #f8fafc !important;
+  background-color: #f2f7fc !important;
 }
 
-/* 修复历史遗留的透明表格样式污染 */
 .edms-content-card .el-table,
 .edms-content-card .el-table__expanded-cell,
 .edms-content-card .el-table th,
@@ -157,40 +279,88 @@ body {
 }
 
 .edms-content-card .el-table tbody tr:hover > td {
-  background-color: #f8fafc !important;
+  background-color: #f2f7fc !important;
+}
+
+/* ==========================================================================
+   弹窗与抽屉精修 (Refined Dialogs & Drawers)
+   ========================================================================== */
+.el-dialog:not(.is-fullscreen) {
+  border-radius: var(--mt-radius-lg) !important;
+  overflow: hidden;
+  box-shadow: 0 20px 44px -8px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.05) !important;
+}
+
+.el-dialog:not(.is-fullscreen) .el-dialog__header {
+  padding: 18px 24px 14px !important;
+  margin-right: 0 !important;
+  border-bottom: 1px solid #eef2f6;
+  background-color: #ffffff;
+}
+
+.el-dialog:not(.is-fullscreen) .el-dialog__title {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.2px;
+}
+
+.el-dialog:not(.is-fullscreen) .el-dialog__body {
+  padding: 20px 24px !important;
+}
+
+.el-dialog:not(.is-fullscreen) .el-dialog__footer {
+  padding: 14px 24px !important;
+  border-top: 1px solid #eef2f6;
+  background-color: #fafbfd;
+}
+
+.el-drawer__header {
+  margin-bottom: 0 !important;
+  padding: 18px 24px 14px !important;
+  border-bottom: 1px solid #eef2f6;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.el-drawer__body {
+  padding: 20px 24px !important;
 }
 
 /* ==========================================================================
    页面顶栏与标题层级规范
    ========================================================================== */
-.page-header {
+.page-header,
+.mt-page-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
+  gap: 16px;
   margin-bottom: 20px;
-  padding-bottom: 4px;
+  padding-bottom: 2px;
 }
 
 .page-title {
   font-size: 20px;
-  font-weight: 700;
+  font-weight: 750;
   color: #0f172a;
   letter-spacing: -0.3px;
   margin: 0;
   display: flex;
   align-items: center;
   gap: 8px;
+  line-height: 1.3;
 }
 
 .page-sub {
   font-size: 13px;
   color: #64748b;
   margin: 6px 0 0 0;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 /* ==========================================================================
-   统计看板指标卡片 (Enterprise Stat Metrics)
+   统计看板指标卡片 (Unified Swiss Stat Metrics)
    ========================================================================== */
 .stats-grid {
   display: grid;
@@ -202,49 +372,77 @@ body {
 .stat-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 18px 20px;
+  border-radius: var(--mt-radius-md);
+  padding: 16px 20px;
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 15px;
   box-shadow: var(--medtrust-shadow-card);
   position: relative;
   overflow: hidden;
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.stat-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: #cbd5e1;
+  transition: top 0.2s ease, bottom 0.2s ease;
 }
 
 .stat-card:hover {
   transform: translateY(-2px);
   box-shadow: var(--medtrust-shadow-elevated);
+  border-color: #cbd5e1;
 }
 
+.stat-card.blue::before { background: #0284c7; }
+.stat-card.yellow::before,
+.stat-card.amber::before { background: #d97706; }
+.stat-card.cyan::before { background: #0d9488; }
+.stat-card.green::before { background: #059669; }
+.stat-card.red::before { background: #dc2626; }
+.stat-card.purple::before { background: #4338ca; }
+.stat-card.slate::before { background: #475569; }
+
 .stat-icon {
-  width: 46px;
-  height: 46px;
-  border-radius: 8px;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 22px;
+  font-size: 20px;
   flex-shrink: 0;
+  background: #f1f5f9;
+  color: #475569;
 }
 
-.stat-card.blue .stat-icon { background: #e0f2fe; color: #0284c7; }
-.stat-card.yellow .stat-icon { background: #fef3c7; color: #d97706; }
-.stat-card.cyan .stat-icon { background: #ccfbf1; color: #0d9488; }
-.stat-card.green .stat-icon { background: #dcfce7; color: #059669; }
-.stat-card.red .stat-icon { background: #fee2e2; color: #dc2626; }
+.stat-card.blue .stat-icon { background: #f0f9ff; color: #0284c7; border: 1px solid #e0f2fe; }
+.stat-card.yellow .stat-icon,
+.stat-card.amber .stat-icon { background: #fffbeb; color: #d97706; border: 1px solid #fef3c7; }
+.stat-card.cyan .stat-icon { background: #f0fdfa; color: #0d9488; border: 1px solid #ccfbf1; }
+.stat-card.green .stat-icon { background: #ecfdf5; color: #059669; border: 1px solid #d1fae5; }
+.stat-card.red .stat-icon { background: #fef2f2; color: #dc2626; border: 1px solid #fee2e2; }
+.stat-card.purple .stat-icon { background: #eef2ff; color: #4338ca; border: 1px solid #e0e7ff; }
+.stat-card.slate .stat-icon { background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
 
 .stat-value {
   font-size: 24px;
   font-weight: 700;
   color: #0f172a;
-  line-height: 1.1;
-  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+  line-height: 1.15;
+  font-family: var(--mt-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-label {
-  font-size: 13px;
+  font-size: 12.5px;
   color: #64748b;
   margin-top: 4px;
   font-weight: 500;
@@ -264,52 +462,57 @@ body {
 .vital-val,
 .date-mono,
 .hash-fingerprint {
-  font-family: 'JetBrains Mono', 'DIN Alternate', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace !important;
+  font-family: var(--mt-font-mono) !important;
   font-variant-numeric: tabular-nums !important;
 }
 
-/* 交互型哈希凭证胶囊 (Hash Capsule Badge) */
 .hash-capsule {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 2px 8px;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  border-radius: 4px;
-  font-family: 'JetBrains Mono', monospace;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  font-family: var(--mt-font-mono);
   font-size: 12px;
   color: #334155;
   transition: all 0.2s ease;
 }
 
 .hash-capsule:hover {
-  background: #e2e8f0;
-  border-color: #94a3b8;
+  background: #f1f5f9;
+  border-color: #cbd5e1;
   color: #0f172a;
 }
 
 /* 统一定义左侧 Accent 色条 */
-.accent-card-blue { border-left: 4px solid #0284c7 !important; }
-.accent-card-amber { border-left: 4px solid #f59e0b !important; }
-.accent-card-emerald { border-left: 4px solid #10b981 !important; }
-.accent-card-red { border-left: 4px solid #dc2626 !important; }
+.accent-card-blue { border-left: 3px solid #0284c7 !important; }
+.accent-card-amber { border-left: 3px solid #d97706 !important; }
+.accent-card-emerald { border-left: 3px solid #059669 !important; }
+.accent-card-red { border-left: 3px solid #dc2626 !important; }
 
-/* 按钮微立体质感（保留禁用态视觉反馈，避免禁用按钮看起来可点击） */
+/* 按钮触感与立体层次 */
+.el-button {
+  border-radius: var(--mt-radius-sm);
+  font-weight: 500;
+  transition: all 0.18s ease;
+}
+
 .el-button--primary:not(.is-disabled):not(.is-link):not(.is-plain):not(.login-btn):not(.btn-trigger-ai-inline):not(.ai-diagnose-capsule-btn):not(.btn-cross-ai-diagnose):not(.btn-primary-gradient):not(.btn-ai-gradient):not([class*="gradient"]) {
   background-color: #0284c7 !important;
   border-color: #0284c7 !important;
   color: #ffffff !important;
-  font-weight: 500;
-  border-radius: 6px;
-  box-shadow: 0 1px 2px 0 rgba(2, 132, 199, 0.2);
+  font-weight: 600;
+  border-radius: var(--mt-radius-sm);
+  box-shadow: 0 1px 2px rgba(2, 132, 199, 0.18);
 }
 
 .el-button--primary:not(.is-disabled):not(.is-link):not(.is-plain):not(.login-btn):not(.btn-trigger-ai-inline):not(.ai-diagnose-capsule-btn):not(.btn-cross-ai-diagnose):not(.btn-primary-gradient):not(.btn-ai-gradient):not([class*="gradient"]):hover {
   background-color: #0369a1 !important;
   border-color: #0369a1 !important;
   color: #ffffff !important;
-  box-shadow: 0 2px 6px 0 rgba(2, 132, 199, 0.35);
+  box-shadow: 0 3px 8px rgba(2, 132, 199, 0.25);
 }
 
 /* 全局隐藏多余意外产生的粗糙滚动条滑块 */

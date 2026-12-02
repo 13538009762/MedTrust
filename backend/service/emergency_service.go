@@ -136,21 +136,40 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 	}
 
 	event.PatientFeedback = feedback
+	updates := map[string]interface{}{
+		"patient_feedback": feedback,
+		"updated_at":       time.Now(),
+	}
 	if comment != "" {
 		event.PatientComment = comment
+		updates["patient_comment"] = comment
 	}
-	event.UpdatedAt = time.Now()
-	if err := repository.DefaultEmergencyRepository.UpdatePatientFeedback(eventNo, patientID, feedback, comment); err != nil {
-		return fmt.Errorf("更新事件反馈失败: %w", err)
-	}
+	if err := repository.Transaction(func(tx *repository.TxRunner) error {
+		rows, err := tx.Model(&model.EmergencyAccessEvent{}).
+			Where("event_no = ? AND patient_id = ?", eventNo, patientID).
+			UpdatesRows(updates)
+		if err != nil {
+			return fmt.Errorf("更新事件反馈失败: %w", err)
+		}
+		if rows == 0 {
+			return fmt.Errorf("未找到该紧急事件单或无权操作")
+		}
 
-	// 若患者提出异议 (OBJECTED)，立即收回关联的 24h 紧急授权记录
-	if feedback == "OBJECTED" {
-		_ = repository.DefaultAuthPolicyRepository.RevokeAuthorizationByPattern(
-			"patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
-			map[string]interface{}{"status": "REVOKED", "revoke_reason": "患者对破窗行为提出异议，紧急放行即时终止"},
-			event.PatientID, event.DoctorID, event.RecordID,
-		)
+		// 若患者提出异议 (OBJECTED)，同一事务内立即收回关联的 24h 紧急授权记录
+		if feedback == "OBJECTED" {
+			if err := tx.Model(&model.Authorization{}).
+				Where("patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
+					event.PatientID, event.DoctorID, event.RecordID).
+				Updates(map[string]interface{}{
+					"status":        "REVOKED",
+					"revoke_reason": "患者对破窗行为提出异议，紧急放行即时终止",
+				}); err != nil {
+				return fmt.Errorf("收回紧急放行授权失败: %w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	DefaultAuditService.Log(patientID, "FEEDBACK", "EVENT", eventNo, event.TargetHospitalID, "SUCCESS", "LOW", ip)

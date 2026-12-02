@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"gorm.io/driver/mysql"
@@ -50,9 +51,26 @@ func (q *TxRunnerQuery) Updates(values interface{}) error {
 	return q.db.Updates(values).Error
 }
 
+// UpdatesRows 批量更新字段并返回受影响行数
+func (q *TxRunnerQuery) UpdatesRows(values map[string]interface{}) (int64, error) {
+	res := q.db.Updates(values)
+	return res.RowsAffected, res.Error
+}
+
 // Update 更新单个字段
 func (q *TxRunnerQuery) Update(column string, value interface{}) error {
 	return q.db.Update(column, value).Error
+}
+
+// IsRecordNotFound 判定错误是否为 GORM 未找到记录（供上层区分正常缺失与底层 DB 故障，避免 Fail-Open）
+func IsRecordNotFound(err error) bool {
+	return errors.Is(err, gorm.ErrRecordNotFound)
+}
+
+// escapeLikePattern 转义 SQL LIKE 通配符 (\, %, _)，防止恶意通配输入导致全表慢查询或越界匹配
+func escapeLikePattern(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
 }
 
 // Transaction WP-14/WP-15: 多表原子写事务封装。fn 返回 error 时自动回滚。

@@ -88,13 +88,17 @@ export function filterTimelineRecords(
 }
 
 /**
- * 计算就诊日期距今相对时间文案
+ * 计算就诊日期距今相对时间文案（按本地自然日零点差值计算）
  */
 export function formatRelativeVisitTime(dateStr?: string, nowMs: number = Date.now()): string {
   if (!dateStr) return '时间未登记'
   const ts = Date.parse(dateStr)
   if (Number.isNaN(ts)) return '时间格式异常'
-  const diffDays = Math.floor((nowMs - ts) / (1000 * 60 * 60 * 24))
+  const visitDate = new Date(ts)
+  const nowDate = new Date(nowMs)
+  const visitMidnight = new Date(visitDate.getFullYear(), visitDate.getMonth(), visitDate.getDate()).getTime()
+  const nowMidnight = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime()
+  const diffDays = Math.round((nowMidnight - visitMidnight) / (1000 * 60 * 60 * 24))
   if (diffDays <= 0) return '今日就诊'
   if (diffDays === 1) return '昨日'
   if (diffDays < 30) return `${diffDays}天前`

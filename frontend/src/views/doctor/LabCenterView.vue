@@ -1,22 +1,34 @@
 <template>
   <div class="lab-center-container">
-    <!-- 顶部状态统计卡片 -->
+    <!-- 顶部状态统计卡片（点击联动快捷筛选） -->
     <div class="stats-grid">
-      <div class="stat-card pending">
+      <div
+        class="stat-card yellow is-clickable"
+        :class="{ 'is-active-stat': activeTab === 'PENDING' }"
+        @click="activeTab = activeTab === 'PENDING' ? 'ALL' : 'PENDING'; onTabChange()"
+      >
         <div class="stat-icon"><el-icon><Tickets /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ pendingCount }}</div>
           <div class="stat-label">待处理检查单</div>
         </div>
       </div>
-      <div class="stat-card processing">
+      <div
+        class="stat-card blue is-clickable"
+        :class="{ 'is-active-stat': activeTab === 'PROCESSING' }"
+        @click="activeTab = activeTab === 'PROCESSING' ? 'ALL' : 'PROCESSING'; onTabChange()"
+      >
         <div class="stat-icon"><el-icon><Timer /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ processingCount }}</div>
           <div class="stat-label">检查进行中</div>
         </div>
       </div>
-      <div class="stat-card completed">
+      <div
+        class="stat-card green is-clickable"
+        :class="{ 'is-active-stat': activeTab === 'COMPLETED' }"
+        @click="activeTab = activeTab === 'COMPLETED' ? 'ALL' : 'COMPLETED'; onTabChange()"
+      >
         <div class="stat-icon"><el-icon><CircleCheckFilled /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ completedCount }}</div>
@@ -215,6 +227,7 @@
       width="min(780px, 94vw)"
       top="4vh"
       :close-on-click-modal="false"
+      @close="clearSelectedFile"
     >
       <div v-if="currentOrder" class="process-dialog-body">
         <!-- 患者与申请信息全景单据卡片 (解决不知道点击的是什么检验单的问题) -->
@@ -322,7 +335,7 @@
             </el-col>
             <el-col :span="12">
               <el-form-item label="上传影像切片/检验报告扫描件 (支持图片/PDF在线查阅)">
-                <input ref="fileInputRef" type="file" accept="image/*,.pdf" @change="onFileChange" class="file-input" />
+                <input ref="fileInputRef" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.pdf" @change="onFileChange" class="file-input" />
                 <div v-if="selectedFile" class="file-preview-wrap mt-2 flex items-center gap-2 flex-wrap">
                   <img v-if="filePreviewUrl" :src="filePreviewUrl" class="upload-img-thumb" alt="影像预览" />
                   <el-tag v-else size="small" type="primary" effect="plain">PDF 文档</el-tag>
@@ -506,6 +519,8 @@ import { Tickets, Refresh, Search, Download, Timer, CircleCheckFilled } from '@e
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { listExamOrdersApi, completeExamOrderApi } from '../../api'
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
+import { isErrorToastShown } from '@/utils/passwordPolicy'
+import { formatTime } from '@/utils/recordFormatters'
 import { useAuthStore } from '../../stores/auth'
 
 const windowWidth = ref(window.innerWidth)
@@ -628,7 +643,9 @@ async function fetchOrders() {
       orders.value = list
     }
   } catch (err: any) {
-    ElMessage.error('获取医技检查列表失败: ' + (err.message || '网络错误'))
+    if (!isErrorToastShown(err)) {
+      ElMessage.error('获取医技检查列表失败: ' + (err.message || '网络错误'))
+    }
   } finally {
     loading.value = false
   }
@@ -654,12 +671,8 @@ function getExamTagType(item: string) {
 function isImageExt(fileName?: string) {
   if (!fileName) return false
   const lower = fileName.toLowerCase()
-  return lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.gif') || lower.endsWith('.webp') || lower.endsWith('.svg') || lower.includes('png') || lower.includes('jpg') || lower.includes('jpeg')
-}
-
-function formatTime(t?: string) {
-  if (!t) return '-'
-  return t.substring(0, 16).replace('T', ' ')
+  if (lower.endsWith('.svg') || lower.includes('svg+xml')) return false
+  return lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.gif') || lower.endsWith('.webp') || lower.includes('png') || lower.includes('jpg') || lower.includes('jpeg')
 }
 
 function revokePreviewUrl() {
@@ -702,12 +715,34 @@ async function openViewDialog(row: any) {
   }
 }
 
+const ALLOWED_LAB_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+])
+
 function onFileChange(e: any) {
-  const f = e.target.files?.[0]
+  const f: File | undefined = e.target.files?.[0]
   revokePreviewUrl()
   if (f) {
+    const lowerName = (f.name || '').toLowerCase()
+    const mime = (f.type || '').toLowerCase()
+    if (mime === 'image/svg+xml' || lowerName.endsWith('.svg') || lowerName.endsWith('.svgz')) {
+      ElMessage.warning('出于安全合规要求，禁止上传或预览 SVG 矢量文件，请选择 PNG/JPG/WebP/GIF 图片或 PDF 文档')
+      clearSelectedFile()
+      return
+    }
+    const hasAllowedExt = /\.(png|jpe?g|webp|gif|pdf)$/i.test(lowerName)
+    if ((mime && !ALLOWED_LAB_MIME_TYPES.has(mime)) || (!mime && !hasAllowedExt)) {
+      ElMessage.warning('仅支持上传 PNG、JPG、WebP、GIF 医学图像或 PDF 检查报告单')
+      clearSelectedFile()
+      return
+    }
     selectedFile.value = f
-    if (f.type.startsWith('image/')) {
+    if (mime.startsWith('image/')) {
       filePreviewUrl.value = URL.createObjectURL(f)
     }
     if (!reportForm.value.file_title && currentOrder.value) {
@@ -983,77 +1018,32 @@ onUnmounted(() => {
 
 <style scoped>
 .lab-center-container {
-  padding: 16px 20px 80px 20px;
+  padding: 4px 4px 80px 4px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 0;
 }
 
-.stat-card {
-  background: #ffffff;
-  border-radius: 6px;
-  padding: 8px 14px;
-  min-height: 44px;
-  max-height: 48px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 1px solid #e2e8f0;
-  box-shadow: none;
+.stat-card.is-clickable {
+  cursor: pointer;
 }
 
-.stat-card.pending {
-  border-left: 3px solid #d97706;
-}
-
-.stat-card.processing {
-  border-left: 3px solid #0284c7;
-}
-
-.stat-card.completed {
-  border-left: 3px solid #059669;
-}
-
-.stat-icon {
-  font-size: 16px;
-  display: flex;
-  align-items: center;
-}
-
-.stat-info {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  width: 100%;
-  gap: 8px;
-}
-
-.stat-value {
-  font-size: 16px;
-  font-weight: 700;
-  color: #0f172a;
-  font-family: var(--mt-font-mono, monospace);
-  line-height: 1;
-  order: 2;
-}
-
-.stat-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #475569;
-  margin-top: 0;
-  order: 1;
+.stat-card.is-active-stat {
+  border-color: var(--mt-primary, #0284c7);
+  background: #f8fcff;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.12), var(--mt-shadow-card);
 }
 
 .main-card {
-  border-radius: 8px;
-  border: 1px solid #e2e8f0;
+  border-radius: var(--mt-radius-md, 10px);
+  border: 1px solid var(--mt-border-base, #e2e8f0);
 }
 
 .card-header {
@@ -1099,8 +1089,8 @@ onUnmounted(() => {
 }
 
 .mono {
-  font-family: 'Consolas', monospace;
-  letter-spacing: 0.5px;
+  font-family: var(--mt-font-mono, monospace);
+  letter-spacing: 0.2px;
 }
 
 .patient-name {
@@ -1111,7 +1101,7 @@ onUnmounted(() => {
 .requisition-card {
   background: #f8fafc;
   border: 1px solid #cbd5e1;
-  border-radius: 6px;
+  border-radius: var(--mt-radius-md, 10px);
   padding: 16px;
   box-shadow: none;
 }
@@ -1147,7 +1137,7 @@ onUnmounted(() => {
 }
 
 .order-no-code {
-  font-family: 'Consolas', monospace;
+  font-family: var(--mt-font-mono, monospace);
   font-weight: 700;
   background: #e2e8f0;
   padding: 2px 6px;
@@ -1170,8 +1160,8 @@ onUnmounted(() => {
 .clinical-context-box {
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-left: 4px solid #3b82f6;
-  border-radius: 6px;
+  border-left: 3px solid var(--mt-primary, #0284c7);
+  border-radius: 8px;
   padding: 10px 14px;
   display: flex;
   flex-direction: column;

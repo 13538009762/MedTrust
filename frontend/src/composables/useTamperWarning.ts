@@ -58,7 +58,7 @@ export function useTamperWarning() {
         showClose: true,
         center: false
       }
-    )
+    ).catch(() => {})
 
     ElNotification({
       title: '病历数据完整性校验失败',

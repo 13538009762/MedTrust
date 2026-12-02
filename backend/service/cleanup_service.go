@@ -23,6 +23,15 @@ func StartAccessRequestCleanup() {
 	StartBackgroundMaintenance(context.Background())
 }
 
+func runSafeMaintenanceStep(name string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[CleanupService] ⚠️ 后台维护任务 [%s] 发生异常已捕获恢复: %v", name, r)
+		}
+	}()
+	fn()
+}
+
 // StartBackgroundMaintenance 启动后台定时维护协程：
 //   1. 每 1 分钟推进链上存证补偿队列 (ProcessPendingConsistencyTasks) 与未终态病历对账；
 //   2. 每 30 分钟扫描并自动标记超期未审批的调阅申请为 EXPIRED；
@@ -33,6 +42,11 @@ func StartBackgroundMaintenance(ctx context.Context) {
 		ctx = context.Background()
 	}
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[CleanupService] ⚠️ 后台维护主协程 panic recovered: %v", r)
+			}
+		}()
 		// 启动时延迟 5 秒先执行一次补扫（响应关闭信号立即退出）
 		initTimer := time.NewTimer(5 * time.Second)
 		select {
@@ -41,8 +55,8 @@ func StartBackgroundMaintenance(ctx context.Context) {
 			return
 		case <-initTimer.C:
 		}
-		cleanExpiredRequests()
-		runCompensationMaintenanceTick()
+		runSafeMaintenanceStep("cleanExpiredRequests", cleanExpiredRequests)
+		runSafeMaintenanceStep("runCompensationMaintenanceTick", runCompensationMaintenanceTick)
 
 		compTicker := time.NewTicker(1 * time.Minute)
 		expireTicker := time.NewTicker(30 * time.Minute)
@@ -56,11 +70,13 @@ func StartBackgroundMaintenance(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-compTicker.C:
-				runCompensationMaintenanceTick()
+				runSafeMaintenanceStep("runCompensationMaintenanceTick", runCompensationMaintenanceTick)
 			case <-expireTicker.C:
-				cleanExpiredRequests()
+				runSafeMaintenanceStep("cleanExpiredRequests", cleanExpiredRequests)
 			case <-ipfsTicker.C:
-				_, _, _ = CleanOrphanedIPFSFiles()
+				runSafeMaintenanceStep("CleanOrphanedIPFSFiles", func() {
+					_, _, _ = CleanOrphanedIPFSFiles()
+				})
 			}
 		}
 	}()

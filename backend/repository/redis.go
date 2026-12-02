@@ -229,10 +229,70 @@ func ConsumeSSETicket(ticket string) (string, bool) {
 }
 
 const (
-	UserPwdChangedPrefix  = "user:pwd_changed_ns:"
-	KeyUnlockCounterPref  = "key_unlock:fail:"
-	KeyUnlockLockPrefix   = "key_unlock:lock:"
+	UserPwdChangedPrefix    = "user:pwd_changed_ns:"
+	UserMustChangePwdPrefix = "user:must_change_pwd:"
+	KeyUnlockCounterPref    = "key_unlock:fail:"
+	KeyUnlockLockPrefix     = "key_unlock:lock:"
 )
+
+// CacheUserMustChangePwd 缓存用户首次登录强制改密标记
+func CacheUserMustChangePwd(userID uint64, mustChange bool, ttl time.Duration) {
+	if userID == 0 {
+		return
+	}
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	key := fmt.Sprintf("%s%d", UserMustChangePwdPrefix, userID)
+	DefaultCache.Set(key, mustChange, ttl)
+	if redisAvailable && RDB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		val := "0"
+		if mustChange {
+			val = "1"
+		}
+		_ = RDB.Set(ctx, key, val, ttl).Err()
+	}
+}
+
+// GetUserMustChangePwd 读取用户强制改密标记（缓存命中返回 (mustChange, true)）
+func GetUserMustChangePwd(userID uint64) (bool, bool) {
+	if userID == 0 {
+		return false, false
+	}
+	key := fmt.Sprintf("%s%d", UserMustChangePwdPrefix, userID)
+	if val, ok := DefaultCache.Get(key); ok {
+		if b, ok := val.(bool); ok {
+			return b, true
+		}
+	}
+	if redisAvailable && RDB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		val, err := RDB.Get(ctx, key).Result()
+		if err == nil {
+			b := val == "1" || val == "true"
+			DefaultCache.Set(key, b, 60*time.Second)
+			return b, true
+		}
+	}
+	return false, false
+}
+
+// InvalidateUserMustChangePwd 失效用户强制改密标记缓存
+func InvalidateUserMustChangePwd(userID uint64) {
+	if userID == 0 {
+		return
+	}
+	key := fmt.Sprintf("%s%d", UserMustChangePwdPrefix, userID)
+	DefaultCache.Delete(key)
+	if redisAvailable && RDB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		_ = RDB.Del(ctx, key).Err()
+	}
+}
 
 // CachePasswordChangedAtNs 缓存用户最近一次改密/重置密码的纳秒时间戳（Redis + 本地内存双写）
 func CachePasswordChangedAtNs(userID uint64, tsNs int64, ttl time.Duration) {

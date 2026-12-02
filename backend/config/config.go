@@ -170,9 +170,15 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// 3. 生产环境数据库与 Redis 敏感配置校验
+	// 3. 数据库时区参数与生产环境数据库/Redis 敏感配置校验
+	dsn := strings.TrimSpace(c.Database.DSN)
+	if dsn != "" {
+		lowerDSN := strings.ToLower(dsn)
+		if !strings.Contains(lowerDSN, "parsetime=true") || !strings.Contains(lowerDSN, "loc=") {
+			log.Printf("[Config WARNING] Database DSN 建议显式包含 parseTime=True&loc=Local (或 Asia%%2FShanghai) 以避免跨时区时间偏移")
+		}
+	}
 	if isProd {
-		dsn := strings.TrimSpace(c.Database.DSN)
 		if dsn == "" {
 			errs = append(errs, "生产环境必须通过 DB_DSN 显式配置数据库连接串")
 		} else if lower := strings.ToLower(dsn); strings.Contains(lower, "root:123456") || strings.Contains(lower, ":@tcp") {

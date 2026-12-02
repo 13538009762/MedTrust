@@ -15,8 +15,11 @@ export interface PatientOption {
   gender?: string
   age?: number
   id_card?: string
+  phone?: string
+  blood_type?: string
+  allergies?: string
+  chronic_diseases?: string
   infection_alert?: InfectionAlert | null
-  [key: string]: any
 }
 
 import type { InfectionRiskAlert, InfectionDisease } from '../utils/infectionGuard'
@@ -41,13 +44,18 @@ export interface MedicalRecordRow {
   id: number
   record_no: string
   patient_id?: number
+  patientId?: number
   patient_name?: string
+  patientName?: string
   patient_id_card?: string
   patient_phone?: string
   patient_gender?: string
   patient_age?: number
+  gender?: string
+  age?: number
   hospital_id?: number
   hospital_name?: string
+  department_id?: number
   department_name?: string
   doctor_id?: number
   doctor_name?: string
@@ -58,8 +66,10 @@ export interface MedicalRecordRow {
   has_access?: boolean
   is_tampered?: boolean
   tamper_reason?: string
+  verified?: boolean
   current_hash?: string
   chain_hash?: string
+  data_hash?: string
   need_exam?: boolean
   exam_items?: string
   exam_result?: string
@@ -79,26 +89,29 @@ export interface MedicalRecordRow {
   soap_content?: string
   vital_signs?: string
   created_at?: string
+  updated_at?: string
   fabric_tx_id?: string
   block_height?: number
   encrypted_dek?: string
   iv_nonce?: string
   ipfs_cid?: string
   file_hash?: string
+  title?: string
   files?: MedicalFileItem[]
   infection_alert?: InfectionAlert | null
-  [key: string]: any
 }
 
 /** 病历归档附件 (IPFS 存证文件) */
 export interface MedicalFileItem {
   id: number
+  record_id?: number
   file_name?: string
   file_type?: string
   file_size?: number
   file_hash?: string
   ipfs_cid?: string
-  [key: string]: any
+  ipfs_hash?: string
+  created_at?: string
 }
 
 // ==================== 表格自定义列 ====================
@@ -131,7 +144,7 @@ export interface RiskEvaluation {
   level?: 'LOW' | 'MEDIUM' | 'HIGH' | string
   total_score?: number
   factors?: RiskFactor[]
-  [key: string]: any
+  [key: string]: unknown
 }
 
 /** 风控终审三态 */

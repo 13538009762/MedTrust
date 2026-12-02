@@ -18,7 +18,54 @@ import (
 	"time"
 )
 
+const maxIPFSReadBytes = 64 << 20 // 64MB 单次读取大小上限，防恶意大响应耗尽内存
+
 var validCIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{4,128}$`)
+
+func writeFileAtomic(targetPath string, data []byte) error {
+	dir := filepath.Dir(targetPath)
+	tmpFile, err := os.CreateTemp(dir, ".ipfs-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	success := false
+	defer func() {
+		if !success {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0644); err != nil {
+		_ = err // Windows 上部分文件系统忽略 chmod，继续尝试重命名
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	success = true
+	return nil
+}
+
+func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("IPFS 响应体超过安全上限 (%d bytes)", limit)
+	}
+	return data, nil
+}
 
 func validateCID(cid string) error {
 	if !validCIDRe.MatchString(cid) {
@@ -78,7 +125,7 @@ func (c *KuboLiveClient) Add(cipherBytes []byte) (string, error) {
 			if doErr == nil {
 				defer resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
-					bodyBytes, readErr := io.ReadAll(resp.Body)
+					bodyBytes, readErr := readLimitedBody(resp.Body, 1<<20)
 					if readErr == nil {
 						var addResp ipfsAddResponse
 						if jErr := json.Unmarshal(bodyBytes, &addResp); jErr == nil && addResp.Hash != "" {
@@ -87,7 +134,7 @@ func (c *KuboLiveClient) Add(cipherBytes []byte) (string, error) {
 								return "", err
 							}
 							localPath := filepath.Join(c.storageDir, realCID)
-							_ = os.WriteFile(localPath, cipherBytes, 0644)
+							_ = writeFileAtomic(localPath, cipherBytes)
 							log.Printf("[IPFS-Live] 成功写入真实 IPFS 节点，CID: %s", realCID)
 							return realCID, nil
 						}
@@ -118,9 +165,9 @@ func (c *KuboLiveClient) Cat(cid string) ([]byte, error) {
 	if err == nil {
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
-			remoteData, readErr := io.ReadAll(resp.Body)
+			remoteData, readErr := readLimitedBody(resp.Body, maxIPFSReadBytes)
 			if readErr == nil && len(remoteData) > 0 {
-				_ = os.WriteFile(localPath, remoteData, 0644)
+				_ = writeFileAtomic(localPath, remoteData)
 				return remoteData, nil
 			}
 		}
@@ -180,7 +227,7 @@ func (m *LocalMockIPFSClient) Add(cipherBytes []byte) (string, error) {
 	cid := fmt.Sprintf("Qm%s%s", hex.EncodeToString(hash[:16]), hex.EncodeToString(hash[16:32]))
 
 	localPath := filepath.Join(m.storageDir, cid)
-	if err := os.WriteFile(localPath, cipherBytes, 0644); err != nil {
+	if err := writeFileAtomic(localPath, cipherBytes); err != nil {
 		return "", fmt.Errorf("failed to persist to local mock IPFS: %w", err)
 	}
 

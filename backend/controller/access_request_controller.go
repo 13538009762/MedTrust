@@ -1,11 +1,11 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"medtrust-backend/model"
@@ -19,24 +19,9 @@ type AccessRequestDTO struct {
 	Purpose   string `json:"purpose"`
 }
 
-// serviceCtx 构造携带客户端 IP 的 context（service 层审计所需）
-func serviceCtx(c *gin.Context) (ctx contextHolder) {
-	return contextHolder{c: c}
-}
-
-// contextHolder gin.Context 到 context.Context 的轻量桥接
-type contextHolder struct {
-	c *gin.Context
-}
-
-func (h contextHolder) Deadline() (deadline time.Time, ok bool)  { return time.Time{}, false }
-func (h contextHolder) Done() <-chan struct{}                    { return nil }
-func (h contextHolder) Err() error                               { return nil }
-func (h contextHolder) Value(key interface{}) interface{} {
-	if _, isIPKey := key.(service.ClientIPContextKey); isIPKey {
-		return h.c.ClientIP()
-	}
-	return nil
+// serviceCtx 构造携带请求取消上下文与客户端 IP 的 context（不持有 *gin.Context 引用，防止异步泄露或竞态 panic）
+func serviceCtx(c *gin.Context) context.Context {
+	return context.WithValue(c.Request.Context(), service.ClientIPContextKey{}, c.ClientIP())
 }
 
 // RequestAccess 医生发起常规访问申请

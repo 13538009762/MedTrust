@@ -142,7 +142,7 @@
                   v-if="rec.sharing_scope === 'ALL_DOCTORS'"
                   size="small"
                   type="success"
-                  effect="dark"
+                  effect="light"
                   class="scope-badge"
                 >
                   <el-icon class="mr-1"><Share /></el-icon>
@@ -152,7 +152,7 @@
                   v-else-if="rec.sharing_scope === 'HOSPITAL'"
                   size="small"
                   type="primary"
-                  effect="dark"
+                  effect="light"
                   class="scope-badge"
                 >
                   <el-icon class="mr-1"><OfficeBuilding /></el-icon>
@@ -162,7 +162,7 @@
                   v-else-if="rec.sharing_scope === 'DOCTOR'"
                   size="small"
                   type="warning"
-                  effect="dark"
+                  effect="light"
                   class="scope-badge"
                 >
                   <el-icon class="mr-1"><User /></el-icon>
@@ -235,7 +235,7 @@
             <!-- 诊断结论高亮栏 -->
             <div class="diagnosis-callout">
               <span class="diag-label">病历诊断小结：</span>
-              <el-tag size="small" type="primary" effect="dark" class="icd-badge font-mono mr-2">
+              <el-tag size="small" type="primary" effect="light" class="icd-badge font-mono mr-2">
                 ICD-10: {{ rec.icd_code || getIcdCode(rec.diagnosis) }}
               </el-tag>
               <span class="diag-value font-bold">{{ rec.diagnosis || '记录中' }}</span>

@@ -21,21 +21,29 @@ var DefaultNotificationController = &NotificationController{}
 // GET /api/v1/notifications/stream?token=...
 func (ctrl *NotificationController) Stream(c *gin.Context) {
 	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.Status(http.StatusUnauthorized)
+	userID, ok := userIDVal.(uint64)
+	if !exists || !ok || userID == 0 {
+		c.JSON(http.StatusUnauthorized, model.Response{Code: 401, Message: "未授权访问：无效用户会话"})
 		return
 	}
-	userID := userIDVal.(uint64)
+
+	// 订阅用户通知通道
+	ch := sse.Default.Subscribe(userID)
+	if ch == nil {
+		c.JSON(http.StatusServiceUnavailable, model.Response{Code: 503, Message: "实时通知通道并发连接数已达上限，请稍后重试"})
+		return
+	}
+	defer sse.Default.Unsubscribe(userID, ch)
+
+	// 清除底层 HTTP 连接 WriteDeadline，避免全局 60s WriteTimeout 断开长连接 SSE
+	rc := http.NewResponseController(c.Writer)
+	_ = rc.SetWriteDeadline(time.Time{})
 
 	// 设置 SSE 响应标头
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
-
-	// 订阅用户通知通道
-	ch := sse.Default.Subscribe(userID)
-	defer sse.Default.Unsubscribe(userID, ch)
 
 	// 发送初始握手确认
 	_, _ = fmt.Fprintf(c.Writer, "event: connected\ndata: {\"online\":true,\"user_id\":%d}\n\n", userID)

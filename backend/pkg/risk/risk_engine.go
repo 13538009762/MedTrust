@@ -29,6 +29,22 @@ type RiskEngine struct {
 	mu              sync.Mutex
 }
 
+var (
+	shanghaiLocOnce sync.Once
+	shanghaiLoc     *time.Location
+)
+
+func getShanghaiLocation() *time.Location {
+	shanghaiLocOnce.Do(func() {
+		loc, err := time.LoadLocation("Asia/Shanghai")
+		if err != nil || loc == nil {
+			loc = time.FixedZone("CST", 8*3600)
+		}
+		shanghaiLoc = loc
+	})
+	return shanghaiLoc
+}
+
 func NewRiskEngine(low, high int) *RiskEngine {
 	if low <= 0 {
 		low = 30
@@ -76,25 +92,37 @@ type RiskEvaluation struct {
 	Factors         []RiskFactorItem `json:"factors"`
 }
 
-func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasConsent, isEmergency bool) RiskEvaluation {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// maxAccessWindowItems 内存滑动窗口最大保留条数，防止极端高频并发下内存无限增长
+const maxAccessWindowItems = 10000
 
-	now := time.Now()
-	if e.nowFunc != nil {
-		now = e.nowFunc()
-	}
+func (e *RiskEngine) pruneAccessWindowLocked(now time.Time) {
 	cutoff := now.Add(-10 * time.Minute)
-	valid := make([]AccessRecordItem, 0)
+	valid := make([]AccessRecordItem, 0, len(e.accessWindow))
 	for _, item := range e.accessWindow {
 		if item.Time.After(cutoff) {
 			valid = append(valid, item)
 		}
 	}
+	if len(valid) > maxAccessWindowItems {
+		valid = valid[len(valid)-maxAccessWindowItems:]
+	}
 	e.accessWindow = valid
+}
+
+// Evaluate 多因子动态风险评估引擎
+// 核心原则：严格依据访问上下文及链上/数据库历史凭证动态计算风险分，返回完整规则因子明细
+func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasConsent, isEmergency bool) RiskEvaluation {
+	e.mu.Lock()
+
+	now := time.Now()
+	if e.nowFunc != nil {
+		now = e.nowFunc()
+	}
+	e.pruneAccessWindowLocked(now)
 
 	// 紧急访问（Break-Glass）走专用绿色通道，豁免常规风险拦截阻断
 	if isEmergency {
+		e.mu.Unlock()
 		factors := []RiskFactorItem{
 			{
 				RuleID:      "RULE-E1",
@@ -115,6 +143,23 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 			Factors:         factors,
 		}
 	}
+
+	// 复制内存窗口统计及配置快照后立即释放互斥锁，避免后续同步数据库查询阻塞其他请求
+	fiveMinCutoff := now.Add(-5 * time.Minute)
+	samePatientCount := 0
+	distinctPatients := make(map[uint64]struct{})
+	for _, item := range e.accessWindow {
+		if item.DoctorID == doctorID {
+			distinctPatients[item.PatientID] = struct{}{}
+			if item.PatientID == patientID && item.Time.After(fiveMinCutoff) {
+				samePatientCount++
+			}
+		}
+	}
+	historyProvider := e.historyProvider
+	lowThreshold := e.lowThreshold
+	highThreshold := e.highThreshold
+	e.mu.Unlock()
 
 	score := 0
 	rules := make([]string, 0)
@@ -164,8 +209,9 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 		}(),
 	})
 
-	// 3. RULE-T1: 访问时间窗口合规性
-	hour := now.Hour()
+	// 3. RULE-T1: 访问时间窗口合规性（统一按东八区 Asia/Shanghai 医院营业时段评估，避免容器/宿主时区差异）
+	nowCN := now.In(getShanghaiLocation())
+	hour := nowCN.Hour()
 	t1Triggered := (hour < 8 || hour >= 18)
 	t1Score := 0
 	if t1Triggered {
@@ -181,22 +227,15 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 		Triggered:  t1Triggered,
 		Description: func() string {
 			if t1Triggered {
-				return fmt.Sprintf("当前时间 %02d:%02d 处于常规门诊工作时段(08:00-18:00)之外，触发夜间防泄露监控", hour, now.Minute())
+				return fmt.Sprintf("当前时间 %02d:%02d (CST) 处于常规门诊工作时段(08:00-18:00)之外，触发夜间防泄露监控", hour, nowCN.Minute())
 			}
-			return fmt.Sprintf("当前时间 %02d:%02d 属于正常门诊执业时段，符合常规业务基线", hour, now.Minute())
+			return fmt.Sprintf("当前时间 %02d:%02d (CST) 属于正常门诊执业时段，符合常规业务基线", hour, nowCN.Minute())
 		}(),
 	})
 
 	// 4. RULE-F1: 5分钟窗口同患者高频调阅
-	fiveMinCutoff := now.Add(-5 * time.Minute)
-	samePatientCount := 0
-	for _, item := range e.accessWindow {
-		if item.DoctorID == doctorID && item.PatientID == patientID && item.Time.After(fiveMinCutoff) {
-			samePatientCount++
-		}
-	}
-	if e.historyProvider != nil {
-		dbCount := e.historyProvider.GetRecentAccessCount(doctorID, patientID, 5*time.Minute)
+	if historyProvider != nil {
+		dbCount := historyProvider.GetRecentAccessCount(doctorID, patientID, 5*time.Minute)
 		if dbCount > samePatientCount {
 			samePatientCount = dbCount
 		}
@@ -223,15 +262,9 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 	})
 
 	// 5. RULE-F2: 短期批量跨患者调阅
-	distinctPatients := make(map[uint64]struct{})
-	for _, item := range e.accessWindow {
-		if item.DoctorID == doctorID {
-			distinctPatients[item.PatientID] = struct{}{}
-		}
-	}
 	distinctCount := len(distinctPatients)
-	if e.historyProvider != nil {
-		dbDistinct := e.historyProvider.GetDistinctPatientsAccessed(doctorID, 10*time.Minute)
+	if historyProvider != nil {
+		dbDistinct := historyProvider.GetDistinctPatientsAccessed(doctorID, 10*time.Minute)
 		if dbDistinct > distinctCount {
 			distinctCount = dbDistinct
 		}
@@ -260,8 +293,8 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 	// 6. RULE-H1: 历史违规/异常访问追溯
 	h1Triggered := false
 	h1Score := 0
-	if e.historyProvider != nil {
-		violations := e.historyProvider.GetHistoricalViolationCount(doctorID, 30)
+	if historyProvider != nil {
+		violations := historyProvider.GetHistoricalViolationCount(doctorID, 30)
 		if violations > 0 {
 			h1Triggered = true
 			h1Score = 35
@@ -286,8 +319,8 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 	// 7. RULE-S1: 医生账号状态异常判定
 	s1Triggered := false
 	s1Score := 0
-	if e.historyProvider != nil {
-		docStatus := e.historyProvider.GetDoctorStatus(doctorID)
+	if historyProvider != nil {
+		docStatus := historyProvider.GetDoctorStatus(doctorID)
 		if docStatus == "RESTRICTED" {
 			s1Triggered = true
 			s1Score = 30
@@ -317,11 +350,11 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 	suggestedAction := "DIRECT_ALLOW"
 	actionDesc := "多因子风控综合评分较低，处于正常业务基线内，允许直接调阅"
 
-	if score >= e.highThreshold {
+	if score >= highThreshold {
 		level = "HIGH"
 		suggestedAction = "REJECT_AND_ALARM"
 		actionDesc = "高危风险访问行为：触发多项关键安全规则或批量访问特征，系统实施强制阻断并上报安全预警"
-	} else if score >= e.lowThreshold {
+	} else if score >= lowThreshold {
 		level = "MEDIUM"
 		suggestedAction = "NEED_PATIENT_CONFIRM"
 		actionDesc = "触发中风险预警，需引导患者在客户端进行即时二次确认或在线颁发授权凭证"
@@ -347,13 +380,9 @@ func (e *RiskEngine) RecordSuccessfulAccess(doctorID, patientID uint64) {
 	if e.nowFunc != nil {
 		now = e.nowFunc()
 	}
-	cutoff := now.Add(-10 * time.Minute)
-	valid := make([]AccessRecordItem, 0)
-	for _, item := range e.accessWindow {
-		if item.Time.After(cutoff) {
-			valid = append(valid, item)
-		}
+	e.pruneAccessWindowLocked(now)
+	e.accessWindow = append(e.accessWindow, AccessRecordItem{DoctorID: doctorID, PatientID: patientID, Time: now})
+	if len(e.accessWindow) > maxAccessWindowItems {
+		e.accessWindow = e.accessWindow[len(e.accessWindow)-maxAccessWindowItems:]
 	}
-	valid = append(valid, AccessRecordItem{DoctorID: doctorID, PatientID: patientID, Time: now})
-	e.accessWindow = valid
 }

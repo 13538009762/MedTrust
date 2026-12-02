@@ -12,7 +12,7 @@
               检索关键词【{{ searchKeyword }}】匹配的外院/全网检查单与报告 (共 {{ displayedExamRecords.length }} 项)
             </template>
           </strong>
-          <el-tag size="small" type="success" effect="dark" class="ml-2">跨机构可信存证</el-tag>
+          <el-tag size="small" type="success" effect="light" class="ml-2">跨机构可信存证</el-tag>
         </div>
 
         <!-- 快捷视图控制与异常筛选工具栏 -->
@@ -51,7 +51,7 @@
         <!-- 1. 卡片顶部状态区：类别、账本一致性、异常总览标签 -->
         <div class="pec-item-top">
           <div class="top-tags-left">
-            <el-tag size="small" :type="exam.data_type === 'IMAGE' ? 'warning' : (exam.data_type === 'REPORT' ? 'success' : 'primary')" effect="dark">
+            <el-tag size="small" :type="exam.data_type === 'IMAGE' ? 'warning' : (exam.data_type === 'REPORT' ? 'success' : 'primary')" effect="light">
               {{ exam.data_type === 'IMAGE' ? '影像切片' : (exam.data_type === 'REPORT' ? '检验化验' : '临床检查') }}
             </el-tag>
             <el-tag v-if="exam.is_tampered" size="small" type="danger" effect="dark">篡改告警</el-tag>

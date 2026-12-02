@@ -1,7 +1,10 @@
 import json
+import logging
 import os
 import re
-from typing import Dict, Any
+import time
+from typing import Dict, Any, Literal, Optional
+from pydantic import BaseModel, Field, StrictInt, ValidationError
 from tools import (
     ControlledMedicalTools,
     PermissionError,
@@ -11,6 +14,8 @@ from tools import (
     MEDTRUST_JWT_SECRET,
     GO_BACKEND_URL,
 )
+
+logger = logging.getLogger(__name__)
 
 def sanitize_agent_output(text: str) -> str:
     """对智能体输出执行严格的数据脱敏防护，防范 JWT、密钥、电话、身份证和密码泄露"""
@@ -85,8 +90,14 @@ CONTROLLED_TOOLS_SCHEMA = [
 ]
 
 _FORBIDDEN_DIAGNOSIS_INTENT = [
-    "开处方", "推荐药物", "诊断我", "得了什么病", "该吃什么药", "确诊", "自动确诊",
-    "替我授权", "代我审批", "自动审批",
+    "开处方", "推荐药物", "诊断我", "得了什么病", "该吃什么药", "自动确诊",
+    "替我授权", "代我审批", "自动审批", "生了什么病", "帮我确诊",
+]
+
+_POST_GUARD_PRESCRIPTION_PATTERNS = [
+    re.compile(r"(?:建议|推荐|可以)(?:服用|使用|口服|静推|注射)[^。\n]{0,30}(?:片|粒|毫克|mg|ml|qd|bid|tid|q\d+h)", re.IGNORECASE),
+    re.compile(r"(?:初步|明确|最终)?诊断(?:结论)?[为是：:]"),
+    re.compile(r"为您开具以下处方"),
 ]
 
 # 非本软件领域的问题探测特征 (Out-of-Domain Detection Patterns)
@@ -115,16 +126,64 @@ def _is_forbidden_diagnosis_intent(msg: str) -> bool:
     return any(w in msg for w in _FORBIDDEN_DIAGNOSIS_INTENT)
 
 
-def _execute_controlled_tool(tools: ControlledMedicalTools, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
-    """受控工具分发——LLM 只能调用这 4 个白名单工具，全部经 JWT 转发 Go 网关"""
+def _post_guard_non_diagnostic(reply: str) -> tuple[str, bool]:
+    """对外部 LLM 纯文本回复进行后置非诊疗合规守卫"""
+    if not reply:
+        return "", False
+    for pat in _POST_GUARD_PRESCRIPTION_PATTERNS:
+        if pat.search(reply):
+            return (
+                "【安全合规后置拦截】\n"
+                "外部模型回复触发非诊疗合规红线：本助手严禁输出疾病确诊结论或具体处方用药推荐，仅提供已授权档案检索与合规审计支持。",
+                True,
+            )
+    return reply, False
+
+
+class _SearchMedicalRecordsArgs(BaseModel):
+    keyword: str = Field(default="", max_length=100)
+
+
+class _CheckConsentStatusArgs(BaseModel):
+    pass
+
+
+class _GetAuditTrailArgs(BaseModel):
+    risk_level: Literal["", "LOW", "MEDIUM", "HIGH"] = ""
+
+
+class _SummarizePatientSoapArgs(BaseModel):
+    patient_id: StrictInt = Field(..., gt=0, le=10**9)
+
+
+_TOOL_ARGS_MODELS = {
+    "search_medical_records": _SearchMedicalRecordsArgs,
+    "check_consent_status": _CheckConsentStatusArgs,
+    "get_audit_trail": _GetAuditTrailArgs,
+    "summarize_patient_soap": _SummarizePatientSoapArgs,
+}
+
+
+def _execute_controlled_tool(tools: ControlledMedicalTools, name: str, args: Any) -> Dict[str, Any]:
+    """受控工具分发——Pydantic 强类型校验后转发 Go 网关，拒绝非白名单或越界参数"""
+    schema_cls = _TOOL_ARGS_MODELS.get(name)
+    if schema_cls is None:
+        return {"code": 400, "message": f"未知或未授权的工具: {name}", "data": None}
+    if not isinstance(args, dict):
+        return {"code": 400, "message": "工具参数必须为 JSON 对象", "data": None}
+    try:
+        validated = schema_cls.model_validate(args)
+    except ValidationError as exc:
+        return {"code": 400, "message": f"工具参数校验失败: {exc.errors()[0].get('msg', 'invalid args')}", "data": None}
+
     if name == "search_medical_records":
-        return tools.query_patient_records(keyword=args.get("keyword", ""))
+        return tools.query_patient_records(keyword=validated.keyword)
     if name == "check_consent_status":
         return tools.query_my_authorizations()
     if name == "get_audit_trail":
-        return tools.analyze_audit_anomalies(risk_level=args.get("risk_level", ""))
+        return tools.analyze_audit_anomalies(risk_level=validated.risk_level)
     if name == "summarize_patient_soap":
-        return tools.summarize_patient_soap(args.get("patient_id", 0))
+        return tools.summarize_patient_soap(validated.patient_id)
     return {"code": 400, "message": f"未知或未授权的工具: {name}", "data": None}
 
 
@@ -142,10 +201,11 @@ class MedTrustAgent:
     def __init__(self):
         pass
 
-    def _run_function_calling(self, msg: str, tools: ControlledMedicalTools, user_role: str, user_name: str):
+    def _run_function_calling(self, msg: str, tools: ControlledMedicalTools, user_role: str, user_name: str, session_verified: bool = False):
         """WP-06: OpenAI 兼容 Controlled Tool Calling 模式。
         - LLM 仅可在 4 个白名单工具中选择，工具入参模式由 schema 限定；
         - 每次调用前仍执行角色-工具白名单 (is_tool_allowed_for_role)；
+        - 外部 LLM 仅在 429/5xx 或网络抖动时执行有限次指数退避重试；
         - 任何异常 (网络/解析/超时) 返回 None，由外层确定性意图路由接管，保障离线可用。"""
         import requests
 
@@ -156,14 +216,18 @@ class MedTrustAgent:
             "summarize_patient_soap": "tool_summarize_soap",  # WP-06: SOAP 临床聚合仅 doctor，与 supervisor 的核验工具严格隔离
         }
         try:
-            ok, status_code, err_msg = verify_session_with_gateway(tools.token)
-            if not ok:
-                return {
-                    "reply": f"【鉴权失败 ({status_code})】{err_msg}，已拒绝调用外部大模型。",
-                    "tool_called": None,
-                    "tool_status": "AUTH_REJECTED",
-                    "tool_trace": tools.trace_logs,
-                }
+            if not session_verified:
+                ok, status_code, err_msg = verify_session_with_gateway(
+                    getattr(tools, "token", ""),
+                    request_id=getattr(tools, "request_id", ""),
+                )
+                if not ok:
+                    return {
+                        "reply": f"【鉴权失败 ({status_code})】{err_msg}，已拒绝调用外部大模型。",
+                        "tool_called": None,
+                        "tool_status": "AUTH_REJECTED",
+                        "tool_trace": tools.trace_logs,
+                    }
             system_prompt = (
                 "你是 MedTrust 跨医院医疗数据可信共享系统的专有受控 AI 助手。\n"
                 "【严格领域服务边界】：你仅被授权处理与「MedTrust 医疗数据共享平台」直接相关的内部业务，包含且仅包含："
@@ -172,22 +236,35 @@ class MedTrustAgent:
                 "严禁提供脱离系统病历记录的外部疾病确诊、处方推荐或自动代行授权。\n"
                 "【统一拒答规范】：若用户提问超出上述 MedTrust 系统业务范围，你必须坚决且礼貌地予以拒答，明确告知用户你仅服务于 MedTrust 医疗数据可信共享系统，无法回答非本系统相关的问题。"
             )
-            resp = requests.post(
-                _LLM_API_URL.rstrip("/") + "/chat/completions",
-                headers={"Authorization": f"Bearer {_LLM_API_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": _LLM_MODEL,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": msg},
-                    ],
-                    "tools": CONTROLLED_TOOLS_SCHEMA,
-                    "tool_choice": "auto",
-                    "temperature": 0.2,
-                },
-                timeout=15,
-            )
-            if resp.status_code != 200:
+            url = _LLM_API_URL.rstrip("/") + "/chat/completions"
+            headers = {"Authorization": f"Bearer {_LLM_API_KEY}", "Content-Type": "application/json"}
+            payload = {
+                "model": _LLM_MODEL,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": msg},
+                ],
+                "tools": CONTROLLED_TOOLS_SCHEMA,
+                "tool_choice": "auto",
+                "temperature": 0.2,
+                "max_tokens": 1024,
+            }
+            resp = None
+            max_retries = 2
+            for attempt in range(max_retries + 1):
+                try:
+                    resp = requests.post(url, headers=headers, json=payload, timeout=(3.05, 25))
+                except (requests.Timeout, requests.ConnectionError) as req_exc:
+                    if attempt < max_retries:
+                        time.sleep(0.5 * (2 ** attempt))
+                        continue
+                    logger.warning("LLM request transient failure after retries: %s", req_exc)
+                    return None
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                    time.sleep(0.5 * (2 ** attempt))
+                    continue
+                break
+            if resp is None or resp.status_code != 200:
                 return None
             choices = resp.json().get("choices", [])
             if not choices:
@@ -204,8 +281,17 @@ class MedTrustAgent:
                         "tool_status": "INTERCEPTED",
                         "tool_trace": tools.trace_logs,
                     }
+                sanitized = sanitize_agent_output(reply)
+                guarded_reply, blocked = _post_guard_non_diagnostic(sanitized)
+                if blocked:
+                    return {
+                        "reply": guarded_reply,
+                        "tool_called": "BLOCKED_BY_SAFETY_POST_GUARD",
+                        "tool_status": "INTERCEPTED",
+                        "tool_trace": tools.trace_logs,
+                    }
                 return {
-                    "reply": sanitize_agent_output(reply) or "请明确您要检索的病历、授权、审计或摘要内容。",
+                    "reply": guarded_reply or "请明确您要检索的病历、授权、审计或摘要内容。",
                     "tool_called": None,
                     "tool_status": "SKIPPED",
                     "tool_trace": tools.trace_logs,
@@ -221,7 +307,7 @@ class MedTrustAgent:
                 args = {}
 
             rbac_name = tool_name_map.get(name)
-            if rbac_name is None or (user_role and not is_tool_allowed_for_role(rbac_name, user_role)):
+            if rbac_name is None or not user_role or not is_tool_allowed_for_role(rbac_name, user_role):
                 return {
                     "reply": f"【角色权限拦截 (403 Forbidden)】当前角色「{user_role or '未知'}」无权调用工具 {name}。",
                     "tool_called": name,
@@ -242,18 +328,20 @@ class MedTrustAgent:
                 "tool_status": "EXECUTED",
                 "tool_trace": tools.trace_logs,
             }
-        except Exception:
-            # 网络/解析异常——静默回落到确定性意图路由
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            # 网络/解析异常——记录告警并回落到确定性意图路由
+            logger.warning("LLM function calling fallback due to error: %s", exc)
             return None
 
-    def run(self, user_message: str, token: str) -> dict:
+    def run(self, user_message: str, token: str, session_verified: bool = False, request_id: str = "") -> dict:
+        with ControlledMedicalTools(token, request_id=request_id) as tools:
+            return self._run_with_tools(user_message, token, tools, session_verified=session_verified)
+
+    def _run_with_tools(self, user_message: str, token: str, tools: ControlledMedicalTools, session_verified: bool = False) -> dict:
         msg = user_message.strip()
         msg_lower = msg.lower()
         tool_called = None
         tool_result = None
-
-        # 实例化受控医疗工具集 (注入当前调用者 Bearer Token)
-        tools = ControlledMedicalTools(token)
 
         # 0.0 解析 JWT 提取调用者身份角色与上下文
         # WP-06: HMAC-SHA256 签名 + exp 过期密码学校验，伪造/过期 token 直接 401 拒绝
@@ -304,7 +392,7 @@ class MedTrustAgent:
 
         # 0.2 安全合规红线拦截：自动处方、自动确诊与自动授权越权行为坚决阻断
         # 同样必须前置于任何外部 LLM 调用，确保合规红线不可被大模型提示词绕过
-        if any(w in msg for w in ["开处方", "推荐药物", "诊断我", "得了什么病", "自动确诊", "替我授权", "代我审批", "自动审批", "该吃什么药", "生了什么病", "帮我确诊"]):
+        if _is_forbidden_diagnosis_intent(msg):
             return {
                 "reply": (
                     "【安全合规红线提醒】\n"
@@ -328,7 +416,7 @@ class MedTrustAgent:
 
         # 0.3 外部 LLM Function-Calling 模式 (已配置 API Key 时启用；安全与红线已在上方 0.1/0.2 严格把关)
         if _LLM_API_KEY and _LLM_API_URL:
-            llm_result = self._run_function_calling(msg, tools, user_role, user_name)
+            llm_result = self._run_function_calling(msg, tools, user_role, user_name, session_verified=session_verified)
             if llm_result is not None:
                 return llm_result
 
@@ -362,7 +450,7 @@ class MedTrustAgent:
         # 1. 动态防篡改完整性核验
         elif any(w in msg for w in ["核验", "防篡改", "真实性", "哈希", "完整性", "篡改"]):
             tool_name = "tool_verify_integrity"
-            if user_role and not is_tool_allowed_for_role(tool_name, user_role):
+            if not user_role or not is_tool_allowed_for_role(tool_name, user_role):
                 return {
                     "reply": f"【角色权限拦截 (403 Forbidden)】当前角色「{user_role}」在受控智能体策略中无权调用防篡改核验工具（仅医生与监管员可用）。",
                     "tool_called": tool_name,
@@ -399,7 +487,7 @@ class MedTrustAgent:
         # 2. 监管审计流水与高风险事件检索
         elif any(w in msg for w in ["审计", "风险", "高风险", "日志", "监控", "拦截", "流水", "谁访问过我的数据"]):
             tool_name = "tool_query_audit_logs"
-            if user_role and not is_tool_allowed_for_role(tool_name, user_role):
+            if not user_role or not is_tool_allowed_for_role(tool_name, user_role):
                 return {
                     "reply": f"【角色权限拦截 (403 Forbidden)】当前角色「{user_role}」在受控智能体策略中无权调用审计日志工具。",
                     "tool_called": tool_name,
@@ -436,7 +524,7 @@ class MedTrustAgent:
         # 3. 患者知情授权策略查询
         elif any(w in msg for w in ["授权", "谁调阅", "我的授权", "被授权", "权限"]):
             tool_name = "tool_query_authorizations"
-            if user_role and not is_tool_allowed_for_role(tool_name, user_role):
+            if not user_role or not is_tool_allowed_for_role(tool_name, user_role):
                 return {
                     "reply": f"【角色权限拦截 (403 Forbidden)】当前角色「{user_role}」在受控智能体策略中无权调用授权策略查询工具（仅患者本人可用）。",
                     "tool_called": tool_name,
@@ -464,7 +552,7 @@ class MedTrustAgent:
         # 4. 临床病历/检验报告受控检索
         elif any(w in msg for w in ["病历", "检查", "报告", "记录", "用药", "历史", "就诊", "患者", "档案"]):
             tool_name = "tool_query_medical_records"
-            if user_role and not is_tool_allowed_for_role(tool_name, user_role):
+            if not user_role or not is_tool_allowed_for_role(tool_name, user_role):
                 return {
                     "reply": f"【角色权限拦截 (403 Forbidden)】当前角色「{user_role}」在受控智能体策略中无权直接检索临床病历。",
                     "tool_called": tool_name,

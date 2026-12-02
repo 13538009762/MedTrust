@@ -1,29 +1,45 @@
 <template>
   <div class="user-mgmt-page">
-    <!-- 顶部状态统计看板 -->
+    <!-- 顶部状态统计看板（点击卡片快速切换角色过滤） -->
     <div class="stats-grid mb-4">
-      <div class="stat-card blue">
+      <div
+        class="stat-card blue is-clickable"
+        :class="{ 'is-active-stat': activeRoleTab === 'ALL' }"
+        @click="activeRoleTab = 'ALL'"
+      >
         <div class="stat-icon"><el-icon><User /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ users.length }}</div>
           <div class="stat-label">全部注册用户</div>
         </div>
       </div>
-      <div class="stat-card cyan">
+      <div
+        class="stat-card cyan is-clickable"
+        :class="{ 'is-active-stat': activeRoleTab === 'doctor' }"
+        @click="activeRoleTab = activeRoleTab === 'doctor' ? 'ALL' : 'doctor'"
+      >
         <div class="stat-icon"><el-icon><FirstAidKit /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ doctorCount }}</div>
           <div class="stat-label">临床执业医生</div>
         </div>
       </div>
-      <div class="stat-card green">
+      <div
+        class="stat-card green is-clickable"
+        :class="{ 'is-active-stat': activeRoleTab === 'patient' }"
+        @click="activeRoleTab = activeRoleTab === 'patient' ? 'ALL' : 'patient'"
+      >
         <div class="stat-icon"><el-icon><UserFilled /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ patientCount }}</div>
           <div class="stat-label">就诊患者主体</div>
         </div>
       </div>
-      <div class="stat-card purple">
+      <div
+        class="stat-card purple is-clickable"
+        :class="{ 'is-active-stat': activeRoleTab === 'supervisor' || activeRoleTab === 'admin' }"
+        @click="activeRoleTab = activeRoleTab === 'supervisor' ? 'admin' : (activeRoleTab === 'admin' ? 'ALL' : 'supervisor')"
+      >
         <div class="stat-icon"><el-icon><Management /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ supervisorCount + adminCount }}</div>
@@ -816,43 +832,30 @@ async function submitAddUser() {
 .user-mgmt-page {
   max-width: 1400px;
   margin: 0 auto;
-  padding: 16px;
+  padding: 4px;
 }
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
 }
 
-.stat-card {
-  background: #ffffff;
-  border-radius: 6px;
-  padding: 8px 14px;
-  min-height: 44px;
-  max-height: 48px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 1px solid #e2e8f0;
-  box-shadow: none;
+.stat-card.is-clickable {
+  cursor: pointer;
 }
 
-.stat-card.blue { border-left: 3px solid #0284c7; }
-.stat-card.cyan { border-left: 3px solid #0369a1; }
-.stat-card.green { border-left: 3px solid #059669; }
-.stat-card.purple { border-left: 3px solid #475569; }
-
-.stat-icon { font-size: 16px; color: #0284c7; display: flex; align-items: center; }
-.stat-info { display: flex; align-items: baseline; justify-content: space-between; width: 100%; gap: 8px; }
-.stat-value { font-size: 16px; font-weight: 700; color: #0f172a; font-family: var(--mt-font-mono, monospace); line-height: 1; order: 2; }
-.stat-label { font-size: 12px; color: #475569; font-weight: 600; margin-top: 0; order: 1; }
+.stat-card.is-active-stat {
+  border-color: var(--mt-primary, #0284c7);
+  background: #f8fcff;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.12), var(--mt-shadow-card);
+}
 
 .hero-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .header-left {
@@ -862,9 +865,9 @@ async function submitAddUser() {
 }
 
 .header-icon-ring {
-  width: 36px;
-  height: 36px;
-  border-radius: 6px;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
   background: #f0f9ff;
   border: 1px solid #bae6fd;
   color: #0284c7;
@@ -875,19 +878,19 @@ async function submitAddUser() {
 }
 
 .page-title {
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 20px;
+  font-weight: 750;
   color: #0f172a;
 }
 
 .page-sub {
-  font-size: 12px;
+  font-size: 13px;
   color: #64748b;
   margin-top: 2px;
 }
 
 .mgmt-card {
-  border-radius: 8px;
+  border-radius: var(--mt-radius-md, 10px);
   border: 1px solid #e2e8f0;
 }
 
@@ -940,7 +943,7 @@ async function submitAddUser() {
 }
 
 .mono {
-  font-family: 'Consolas', monospace;
+  font-family: var(--mt-font-mono, monospace);
 }
 
 /* 抽屉样式 */

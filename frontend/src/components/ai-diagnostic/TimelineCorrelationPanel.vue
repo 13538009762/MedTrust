@@ -151,21 +151,21 @@ function getEvolutionTagType(status?: string) {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #3b82f6;
+  background: #0284c7;
   border: 2px solid #ffffff;
-  box-shadow: 0 0 0 2px #93c5fd;
+  box-shadow: 0 0 0 2px #bae6fd;
   flex-shrink: 0;
   margin-top: 4px;
 }
 
 .tnc-dot.danger {
-  background: #ef4444;
+  background: #dc2626;
   box-shadow: 0 0 0 2px #fca5a5;
 }
 
 .tnc-dot.active {
-  background: #8b5cf6;
-  box-shadow: 0 0 0 3px #ddd6fe;
+  background: #0d9488;
+  box-shadow: 0 0 0 3px #99f6e4;
 }
 
 .tnc-line {
@@ -185,8 +185,8 @@ function getEvolutionTagType(status?: string) {
 }
 
 .timeline-node-card.current-encounter .tnc-right {
-  border-color: #8b5cf6;
-  background: #faf5ff;
+  border-color: #0d9488;
+  background: #f0fdfa;
 }
 
 .tnc-header-row {
@@ -206,8 +206,8 @@ function getEvolutionTagType(status?: string) {
 }
 
 .tnc-interval-chip.current {
-  background: #ede9fe;
-  color: #7c3aed;
+  background: #ccfbf1;
+  color: #0f766e;
 }
 
 .tnc-body-grid {

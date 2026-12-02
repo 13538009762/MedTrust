@@ -74,12 +74,14 @@ func validateKeyUnlockDoctorEligibility(doctorID uint64, targetRecordHospitalID 
 		return nil, ErrEncounterDoctorDisabled
 	}
 	if docPtr.HospitalID > 0 {
-		if hosp, hErr := repository.DefaultHospitalRepository.FindByID(docPtr.HospitalID); hErr == nil && hosp != nil && hosp.Status == 0 {
+		hosp, hErr := repository.DefaultHospitalRepository.FindByID(docPtr.HospitalID)
+		if hErr != nil || hosp == nil || hosp.Status == 0 {
 			return nil, ErrEncounterDoctorDisabled
 		}
 	}
 	if targetRecordHospitalID > 0 && targetRecordHospitalID != docPtr.HospitalID {
-		if hosp, hErr := repository.DefaultHospitalRepository.FindByID(targetRecordHospitalID); hErr == nil && hosp != nil && hosp.Status == 0 {
+		hosp, hErr := repository.DefaultHospitalRepository.FindByID(targetRecordHospitalID)
+		if hErr != nil || hosp == nil || hosp.Status == 0 {
 			return nil, ErrEncounterDoctorDisabled
 		}
 	}
@@ -133,7 +135,10 @@ func (s *KeyUnlockService) UnlockPatientByKey(ctx context.Context, doctorID uint
 	endTime := startTime.Add(time.Duration(days) * 24 * time.Hour)
 
 	authNo := fmt.Sprintf("AUTH-KEY-ALL-%s-%s", startTime.Format("20060102"), randomHex3())
-	auth := commitAndCreateAuthorizationWithMethod("AUTHORIZATION_KEY", authNo, "DOCTOR", doctorID, "ALL", 0, patient.ID, startTime, endTime, "")
+	auth, err := commitAndCreateAuthorizationWithMethod("AUTHORIZATION_KEY", authNo, "DOCTOR", doctorID, "ALL", 0, patient.ID, startTime, endTime, "")
+	if err != nil {
+		return nil, nil, err
+	}
 
 	DefaultAuditService.Log(doctorID, "KEY_UNLOCK_SUCCESS", "PATIENT", patient.UserNo, doctor.HospitalID, "SUCCESS", "LOW", clientIPFromContext(ctx))
 	return auth, &patient, nil
@@ -196,10 +201,15 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 	endTime := startTime.Add(time.Duration(days) * 24 * time.Hour)
 
 	authNo := fmt.Sprintf("AUTH-KEY-%s-%s", time.Now().Format("20060102"), randomHex3())
-	auth := commitAndCreateAuthorizationWithMethod("AUTHORIZATION_KEY", authNo, "DOCTOR", doctorID, "SINGLE", input.RecordID, patient.ID, startTime, endTime, "PATIENT_KEY_VERIFIED")
+	auth, err := commitAndCreateAuthorizationWithMethod("AUTHORIZATION_KEY", authNo, "DOCTOR", doctorID, "SINGLE", input.RecordID, patient.ID, startTime, endTime, "PATIENT_KEY_VERIFIED")
+	if err != nil {
+		return nil, err
+	}
 
-	// 若有关于此病历与医生的待处理申请单，顺便利标记为已核准
-	_ = repository.DefaultAuthPolicyRepository.ApprovePendingRequests(input.RecordID, doctorID)
+	// 若有关于此病历与医生的待处理申请单，顺便标记为已核准
+	if err := repository.DefaultAuthPolicyRepository.ApprovePendingRequests(input.RecordID, doctorID); err != nil {
+		return nil, fmt.Errorf("核准关联待处理调阅申请失败: %w", err)
+	}
 
 	DefaultAuditService.Log(doctorID, "KEY_UNLOCK_SUCCESS", "RECORD", rec.RecordNo, doctor.HospitalID, "SUCCESS", "LOW", clientIPFromContext(ctx))
 
@@ -215,7 +225,7 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 // --- 内部辅助 ---
 
 // commitAndCreateAuthorizationWithMethod 密钥解锁专用的"链上存证 + 授权落库"（支持 auth_method 扩展字段）
-func commitAndCreateAuthorizationWithMethod(businessType, authNo, targetType string, targetID uint64, scopeType string, recordID, patientID uint64, startTime, endTime time.Time, authMethod string) *model.Authorization {
+func commitAndCreateAuthorizationWithMethod(businessType, authNo, targetType string, targetID uint64, scopeType string, recordID, patientID uint64, startTime, endTime time.Time, authMethod string) (*model.Authorization, error) {
 	payload := map[string]interface{}{
 		"auth_no":     authNo,
 		"patient_id":  patientID,
@@ -248,6 +258,8 @@ func commitAndCreateAuthorizationWithMethod(businessType, authNo, targetType str
 		FabricTxID:     txID,
 		CreatedAt:      time.Now(),
 	}
-	_ = repository.DefaultAuthPolicyRepository.CreateAuthorization(&auth)
-	return &auth
+	if err := repository.DefaultAuthPolicyRepository.CreateAuthorization(&auth); err != nil {
+		return nil, fmt.Errorf("保存密钥解锁授权记录失败: %w", err)
+	}
+	return &auth, nil
 }

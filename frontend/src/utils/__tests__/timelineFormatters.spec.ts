@@ -70,6 +70,11 @@ describe('timelineFormatters unit tests', () => {
     expect(formatRelativeVisitTime('2026-11-01T08:00:00Z', now)).toBe('13天前')
     expect(formatRelativeVisitTime(undefined, now)).toBe('时间未登记')
 
+    // 跨午夜边界：昨晚 23:00 与今晨 08:00（间隔仅 9 小时）应按自然日计为「昨日」
+    const yesterdayLate = new Date(2026, 10, 13, 23, 0, 0).toISOString()
+    const todayMorningMs = new Date(2026, 10, 14, 8, 0, 0).getTime()
+    expect(formatRelativeVisitTime(yesterdayLate, todayMorningMs)).toBe('昨日')
+
     expect(computeVisitGapLabel('2026-11-14T08:00:00Z', '2026-11-02T08:00:00Z')).toBe('间隔 12 天')
     expect(computeVisitGapLabel('2026-11-14T08:00:00Z', '2026-11-14T07:00:00Z')).toBe('同日复诊/连续就诊')
     expect(computeVisitGapLabel(undefined, '2026-11-01T00:00:00Z')).toBe('')

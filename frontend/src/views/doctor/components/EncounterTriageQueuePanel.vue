@@ -1,30 +1,46 @@
 <template>
   <!-- 视图一：就诊记录列表与统计看板 (LIST) — WP-16: 从 DoctorRecordsView 抽取 -->
   <div class="records-list-wrapper">
-    <!-- 顶部状态统计卡片 -->
+    <!-- 顶部状态统计卡片（点击可联动快捷筛选） -->
     <div class="stats-grid">
-      <div class="stat-card blue">
+      <div
+        class="stat-card blue is-clickable"
+        :class="{ 'is-active-stat': statusFilterModel === 'ALL' }"
+        @click="statusFilterModel = 'ALL'"
+      >
         <div class="stat-icon"><el-icon><OfficeBuilding /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ records.length }}</div>
           <div class="stat-label">累计接诊记录</div>
         </div>
       </div>
-      <div class="stat-card yellow">
+      <div
+        class="stat-card yellow is-clickable"
+        :class="{ 'is-active-stat': statusFilterModel === 'WAITING_EXAM' }"
+        @click="statusFilterModel = 'WAITING_EXAM'"
+      >
         <div class="stat-icon"><el-icon><Timer /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ waitingExamCount }}</div>
           <div class="stat-label">待医技检查 (申请中)</div>
         </div>
       </div>
-      <div class="stat-card cyan">
+      <div
+        class="stat-card cyan is-clickable"
+        :class="{ 'is-active-stat': statusFilterModel === 'EXAM_COMPLETED' }"
+        @click="statusFilterModel = 'EXAM_COMPLETED'"
+      >
         <div class="stat-icon"><el-icon><Document /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ examCompletedCount }}</div>
           <div class="stat-label">检查完成 (待下确诊)</div>
         </div>
       </div>
-      <div class="stat-card green">
+      <div
+        class="stat-card green is-clickable"
+        :class="{ 'is-active-stat': statusFilterModel === 'COMPLETED' }"
+        @click="statusFilterModel = 'COMPLETED'"
+      >
         <div class="stat-icon"><el-icon><CircleCheckFilled /></el-icon></div>
         <div class="stat-info">
           <div class="stat-value">{{ completedCount }}</div>
@@ -157,15 +173,15 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="就诊流转状态" width="140">
+        <el-table-column label="就诊流转状态" width="145">
           <template #default="{ row }">
             <ChainVerifyBadge v-if="row.is_tampered" status="tampered" label="存在篡改" />
-            <el-tag v-else-if="row.status === 'WAITING_EXAM'" type="warning" effect="dark">待医技检查</el-tag>
-            <el-tag v-else-if="row.status === 'PROCESSING_EXAM'" type="primary" effect="dark">检查进行中</el-tag>
-            <el-tag v-else-if="row.status === 'EXAM_COMPLETED'" type="info" effect="dark" class="status-ready-tag">检查完成/待确诊</el-tag>
-            <el-tag v-else-if="row.status === 'INITIAL_DIAGNOSIS'" type="info">初诊完成/待确诊</el-tag>
-            <el-tag v-else-if="row.status === 'COMPLETED' || row.status === '已接诊' || row.status === '已归档存证' || row.diagnosis" type="success" effect="plain">已归档存证</el-tag>
-            <el-tag v-else size="small">{{ row.status }}</el-tag>
+            <el-tag v-else-if="row.status === 'WAITING_EXAM'" type="warning" effect="light">待医技检查</el-tag>
+            <el-tag v-else-if="row.status === 'PROCESSING_EXAM'" type="primary" effect="light">检查进行中</el-tag>
+            <el-tag v-else-if="row.status === 'EXAM_COMPLETED'" type="primary" effect="light">检查完成/待确诊</el-tag>
+            <el-tag v-else-if="row.status === 'INITIAL_DIAGNOSIS'" type="info" effect="light">初诊完成/待确诊</el-tag>
+            <el-tag v-else-if="row.status === 'COMPLETED' || row.status === '已接诊' || row.status === '已归档存证' || row.diagnosis" type="success" effect="light">已归档存证</el-tag>
+            <el-tag v-else size="small" effect="light">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
 

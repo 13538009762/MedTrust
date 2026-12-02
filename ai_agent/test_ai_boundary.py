@@ -165,5 +165,142 @@ class TestWP06_SoapRoleIsolationAndSecretFallback(unittest.TestCase):
             tools.extract_jwt_claims(forged)
 
 
+class TestBatch1P0_PythonHardening(unittest.TestCase):
+    """Batch 1B 回归：空角色 Fail-Closed、bool ID 拒绝、Pydantic 参数校验与后置诊疗守卫"""
+
+    def test_validate_record_id_rejects_bool_and_float(self):
+        with self.assertRaises(ValueError):
+            tools.validate_record_id(True)
+        with self.assertRaises(ValueError):
+            tools.validate_record_id(False)
+        with self.assertRaises(ValueError):
+            tools.validate_record_id(1.5)
+        self.assertEqual(tools.validate_record_id(12), 12)
+        self.assertEqual(tools.validate_record_id("12"), 12)
+
+    def test_empty_role_token_fails_closed(self):
+        import agent as agent_module
+        importlib.reload(agent_module)
+        saved = tools.MEDTRUST_JWT_SECRET
+        tools.MEDTRUST_JWT_SECRET = "batch1-test-secret"
+        try:
+            empty_role_tok = _make_signed_jwt(tools.MEDTRUST_JWT_SECRET, {"user_id": 9, "role": ""})
+            ag = agent_module.MedTrustAgent()
+            for prompt in ("核验病历 1 的完整性", "查询高风险审计日志", "查看我的授权列表", "查询患者张三的病历"):
+                res = ag.run(prompt, empty_role_tok)
+                self.assertEqual(res["tool_status"], "INTERCEPTED", f"empty role must be intercepted for prompt={prompt}")
+        finally:
+            tools.MEDTRUST_JWT_SECRET = saved
+
+    def test_controlled_tools_context_closes_session_and_post_guard(self):
+        import agent as agent_module
+        importlib.reload(agent_module)
+
+        with tools.ControlledMedicalTools("dummy-token") as ctools:
+            res_bad = agent_module._execute_controlled_tool(ctools, "summarize_patient_soap", {"patient_id": True})
+            self.assertEqual(res_bad["code"], 400)
+            res_neg = agent_module._execute_controlled_tool(ctools, "summarize_patient_soap", {"patient_id": -5})
+            self.assertEqual(res_neg["code"], 400)
+
+        guarded, blocked = agent_module._post_guard_non_diagnostic("建议服用阿司匹林肠溶片 100mg qd。")
+        self.assertTrue(blocked)
+        self.assertIn("安全合规后置拦截", guarded)
+
+
+class TestBatch2B_RetryAndSessionReuse(unittest.TestCase):
+    """Batch 2B 回归：外部 LLM 有限次退避重试 + session_verified 跳过重复网关校验"""
+
+    def test_llm_retries_transient_503_and_skips_duplicate_session_verify(self):
+        import agent as agent_module
+        from unittest.mock import MagicMock, patch
+
+        importlib.reload(agent_module)
+        saved_secret = tools.MEDTRUST_JWT_SECRET
+        tools.MEDTRUST_JWT_SECRET = "batch2-test-secret"
+        try:
+            doc_tok = _make_signed_jwt(tools.MEDTRUST_JWT_SECRET, {"user_id": 7, "role": "doctor", "username": "doc_li"})
+            ag = agent_module.MedTrustAgent()
+
+            resp_503 = MagicMock()
+            resp_503.status_code = 503
+            resp_200 = MagicMock()
+            resp_200.status_code = 200
+            resp_200.json.return_value = {
+                "choices": [{"message": {"content": "已为您定位已授权历史档案，请指定需检索的患者关键词。"}}]
+            }
+
+            with patch.object(agent_module, "_LLM_API_KEY", "test-key"), \
+                 patch.object(agent_module, "_LLM_API_URL", "https://llm.local/v1"), \
+                 patch.object(agent_module, "verify_session_with_gateway") as mock_verify, \
+                 patch("requests.post", side_effect=[resp_503, resp_200]) as mock_post, \
+                 patch("time.sleep") as mock_sleep:
+                res = ag.run("查询患者病历", doc_tok, session_verified=True)
+
+            mock_verify.assert_not_called()
+            self.assertEqual(mock_post.call_count, 2)
+            mock_sleep.assert_called_once_with(0.5)
+            self.assertEqual(res["tool_status"], "SKIPPED")
+            self.assertIn("已为您定位", res["reply"])
+        finally:
+            tools.MEDTRUST_JWT_SECRET = saved_secret
+
+
+class TestBatch3A_RequestIDAndErrorEnvelope(unittest.TestCase):
+    """Batch 3A 回归：FastAPI X-Request-ID 全链路透传与 HTTPException 统一信封格式"""
+
+    def test_missing_auth_returns_unified_envelope_and_request_id(self):
+        from fastapi.testclient import TestClient
+        import main as main_module
+
+        client = TestClient(main_module.app)
+        resp = client.post(
+            "/api/v1/ai/chat",
+            json={"message": "查询记录"},
+            headers={"X-Request-ID": "trace-3a-001"},
+        )
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp.headers.get("X-Request-ID"), "trace-3a-001")
+        body = resp.json()
+        self.assertEqual(body.get("code"), 401)
+        self.assertIn("message", body)
+        self.assertIn("detail", body)
+        self.assertIsNone(body.get("data"))
+
+    def test_chat_forwards_sanitized_request_id_to_gateway_and_agent(self):
+        from fastapi.testclient import TestClient
+        from unittest.mock import patch
+        import main as main_module
+
+        saved_secret = tools.MEDTRUST_JWT_SECRET
+        tools.MEDTRUST_JWT_SECRET = "batch3a-test-secret"
+        try:
+            doc_tok = _make_signed_jwt(
+                tools.MEDTRUST_JWT_SECRET,
+                {"user_id": 88, "role": "doctor", "username": "doc_trace"},
+            )
+            client = TestClient(main_module.app)
+            with patch.object(
+                main_module,
+                "verify_session_with_gateway",
+                return_value=(True, 200, ""),
+            ) as mock_verify, patch.object(
+                main_module.agent,
+                "run",
+                return_value={"reply": "ok", "tool_called": None, "tool_status": "SKIPPED", "tool_trace": []},
+            ) as mock_run:
+                resp = client.post(
+                    "/api/v1/ai/chat",
+                    json={"message": "查询本院近期接诊记录"},
+                    headers={"Authorization": f"Bearer {doc_tok}", "X-Request-ID": "trace-xyz-789"},
+                )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.headers.get("X-Request-ID"), "trace-xyz-789")
+            mock_verify.assert_called_once_with(doc_tok, "trace-xyz-789")
+            mock_run.assert_called_once_with("查询本院近期接诊记录", doc_tok, True, "trace-xyz-789")
+            self.assertEqual(resp.json().get("data", {}).get("request_id"), "trace-xyz-789")
+        finally:
+            tools.MEDTRUST_JWT_SECRET = saved_secret
+
+
 if __name__ == "__main__":
     unittest.main()

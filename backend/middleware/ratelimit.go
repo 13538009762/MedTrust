@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -36,6 +37,11 @@ func NewMemoryRateLimiter(limit int, window time.Duration) *MemoryRateLimiter {
 
 	// 启动定期清理过期 IP 桶的后台协程，防止内存泄露
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[RateLimit] ⚠️ cleanup goroutine panic recovered: %v", r)
+			}
+		}()
 		ticker := time.NewTicker(2 * window)
 		defer ticker.Stop()
 		for {

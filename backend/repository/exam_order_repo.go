@@ -76,6 +76,19 @@ func (r *ExamOrderRepository) FindExamOrdersByPatientID(patientID uint64) ([]mod
 	return orders, err
 }
 
+// FindExamOrdersByPatientIDs 按患者集合批量查询检查单，消除列表中循环排查传染病风险的 N+1
+func (r *ExamOrderRepository) FindExamOrdersByPatientIDs(patientIDs []uint64) ([]model.MedicalExamOrder, error) {
+	if err := r.db(); err != nil {
+		return nil, err
+	}
+	if len(patientIDs) == 0 {
+		return []model.MedicalExamOrder{}, nil
+	}
+	var orders []model.MedicalExamOrder
+	err := DB.Where("patient_id IN ?", patientIDs).Order("patient_id asc, id asc").Find(&orders).Error
+	return orders, err
+}
+
 // FindFileIDsByCIDs 按 IPFS CID 批量查询附件 ID 映射
 func (r *ExamOrderRepository) FindFileIDsByCIDs(cids []string) (map[string]uint64, error) {
 	result := make(map[string]uint64)

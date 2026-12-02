@@ -45,8 +45,9 @@ func CommitAssetWithCompensation(businessType, businessID string, payload map[st
 
 		// 2. 幂等插入补偿任务（同业务单号已有 PENDING_RETRY 任务时不重复入队）
 		var existing model.ConsistencyTask
-		if err2 := repository.DB.Where("business_type = ? AND business_id = ? AND status = ?",
-			businessType, businessID, "PENDING_RETRY").First(&existing).Error; err2 != nil {
+		err2 := repository.DB.Where("business_type = ? AND business_id = ? AND status = ?",
+			businessType, businessID, "PENDING_RETRY").First(&existing).Error
+		if repository.IsRecordNotFound(err2) {
 			task := model.ConsistencyTask{
 				BusinessType: businessType,
 				BusinessID:   businessID,
@@ -62,6 +63,8 @@ func CommitAssetWithCompensation(businessType, businessID string, payload map[st
 			} else {
 				log.Printf("[ChainCompensation] 📌 已登记链上补偿任务 task_id=%d business_type=%s business_id=%s", task.ID, businessType, businessID)
 			}
+		} else if err2 != nil {
+			log.Printf("[ChainCompensation] ⚠️ 查询补偿任务状态失败 business_id=%s err=%v", businessID, err2)
 		}
 	}
 

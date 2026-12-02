@@ -158,6 +158,17 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 	if err != nil {
 		return nil, fmt.Errorf("IPFS 存储失败: %w", err)
 	}
+	// 一旦密文写入 IPFS，无论后续上链或 DB 落库哪一步失败，均需清理孤儿密文防存储泄漏
+	dbCommitted := false
+	defer func() {
+		if !dbCommitted {
+			if delErr := s.ipfsService.Delete(cid); delErr != nil {
+				log.Printf("[UploadCleanup] ⚠️ 上传失败后清理 IPFS 孤儿密文失败 cid=%s err=%v（需人工核查存储泄漏）", cid, delErr)
+			} else {
+				log.Printf("[UploadCleanup] 已清理 IPFS 孤儿密文 cid=%s（上链或 DB 落库失败，链上锚点保留待对账）", cid)
+			}
+		}
+	}()
 
 	// 4. 联盟链交易锚定: 提交 MedicalAsset 智能合约存证
 	txID, height, err := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", recordNo, map[string]interface{}{
@@ -175,18 +186,6 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 	if err != nil {
 		return nil, fmt.Errorf("区块链存证失败: %w", err)
 	}
-	// 上链成功但后续 DB 落库可能失败：注册一个回滚钩子，DB 失败时清理 IPFS 孤儿密文。
-	// 说明：链上存证按设计不可撤销，此处只保证"无 DB 记录却留密文"的存储泄漏被消除。
-	dbCommitted := false
-	defer func() {
-		if !dbCommitted {
-			if delErr := s.ipfsService.Delete(cid); delErr != nil {
-				log.Printf("[UploadCleanup] ⚠️ 上传失败后清理 IPFS 孤儿密文失败 cid=%s err=%v（需人工核查存储泄漏）", cid, delErr)
-			} else {
-				log.Printf("[UploadCleanup] 已清理 IPFS 孤儿密文 cid=%s（DB 落库失败，链上锚点保留待对账）", cid)
-			}
-		}
-	}()
 
 	// 5. 写入 MySQL 数据库
 	record := model.MedicalRecord{

@@ -3,6 +3,7 @@ import { ref, type Ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { downloadRecordApi, getPatientInfectionRisksApi } from '@/api'
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl, buildSecureFileUrl } from '@/utils/secureFileUrl'
+import { isErrorToastShown } from '@/utils/passwordPolicy'
 import type { MedicalRecordRow } from '@/types/clinical'
 
 export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null>) {
@@ -14,11 +15,20 @@ export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null
   const imageModalTitle = ref('')
   const imageModalFileId = ref<number | null>(null)
 
+  let pdfPreviewSeq = 0
+
   async function openImageModal(file: { id: number; file_name?: string }) {
-    imageModalFileId.value = file.id
-    imageModalUrl.value = await buildMedicalFileViewUrl(file.id)
-    imageModalTitle.value = file.file_name || '医学检查图像'
-    imageModalVisible.value = true
+    try {
+      imageModalFileId.value = file.id
+      imageModalUrl.value = await buildMedicalFileViewUrl(file.id)
+      imageModalTitle.value = file.file_name || '医学检查图像'
+      imageModalVisible.value = true
+    } catch (err: unknown) {
+      if (!isErrorToastShown(err)) {
+        const e = err as { message?: string }
+        ElMessage.error(e?.message || '加载医学图像预览失败，请稍后重试')
+      }
+    }
   }
 
   // 一次性票据只能消费一次：下载时重新申领，不能复用 <img> 已用过的 URL。
@@ -26,8 +36,15 @@ export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null
   async function downloadImageFile(file?: { id: number; file_name?: string }) {
     const fileId = file?.id ?? imageModalFileId.value
     if (fileId === null || fileId === undefined) return
-    const url = await buildMedicalFileDownloadUrl(fileId)
-    downloadFileDirect(url, file?.file_name || imageModalTitle.value)
+    try {
+      const url = await buildMedicalFileDownloadUrl(fileId)
+      downloadFileDirect(url, file?.file_name || imageModalTitle.value)
+    } catch (err: unknown) {
+      if (!isErrorToastShown(err)) {
+        const e = err as { message?: string }
+        ElMessage.error(e?.message || '下载医学附件失败，请稍后重试')
+      }
+    }
   }
 
   function downloadFileDirect(url: string, fileName?: string) {
@@ -42,15 +59,22 @@ export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null
 
   async function openPdfPreview(rec: MedicalRecordRow | null) {
     if (!rec) return
-    previewingRecord.value = rec
-    if (!previewingRecord.value.infection_alert && previewingRecord.value.patient_id) {
+    const seq = ++pdfPreviewSeq
+    const clonedRec: MedicalRecordRow = { ...rec }
+    previewingRecord.value = clonedRec
+    if (!clonedRec.infection_alert && clonedRec.patient_id) {
       try {
-        const riskRes = await getPatientInfectionRisksApi(previewingRecord.value.patient_id)
+        const riskRes = await getPatientInfectionRisksApi(clonedRec.patient_id)
+        if (seq !== pdfPreviewSeq) return
         if (riskRes.code === 200 && riskRes.data?.has_risk) {
-          previewingRecord.value.infection_alert = riskRes.data as unknown as typeof previewingRecord.value.infection_alert
+          previewingRecord.value = {
+            ...clonedRec,
+            infection_alert: riskRes.data as unknown as typeof clonedRec.infection_alert,
+          }
         }
       } catch {}
     }
+    if (seq !== pdfPreviewSeq) return
     pdfPreviewVisible.value = true
   }
 
@@ -59,18 +83,23 @@ export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null
     downloadRecordApi(recordId)
       .then((res) => {
         const blob = new Blob([res], { type: 'application/pdf;charset=utf-8' })
+        const objectUrl = window.URL.createObjectURL(blob)
         const link = document.createElement('a')
-        link.href = window.URL.createObjectURL(blob)
+        link.href = objectUrl
         const rNo = previewingRecord.value?.record_no || releasedRecord.value?.record_no || recordId
         link.download = `临床就诊规范归档凭据_${rNo}.pdf`
         document.body.appendChild(link)
         link.click()
         document.body.removeChild(link)
-        window.URL.revokeObjectURL(link.href)
+        setTimeout(() => window.URL.revokeObjectURL(objectUrl), 60_000)
         ElMessage.success('已成功下载解密归档凭据！')
       })
       .catch(async () => {
-        window.open(await buildSecureFileUrl(`/medical-records/${recordId}/download`), '_blank')
+        try {
+          window.open(await buildSecureFileUrl(`/medical-records/${recordId}/download`), '_blank')
+        } catch {
+          ElMessage.error('生成安全下载链接失败，请稍后重试')
+        }
       })
   }
 

@@ -11,11 +11,11 @@ export function loginApi(data: LoginReq): Promise<ApiEnvelope<LoginResp>> {
   return client.post('/auth/login', data)
 }
 
-export function registerApi(data: Record<string, any>): Promise<ApiEnvelope<any>> {
+export function registerApi(data: Record<string, unknown>): Promise<ApiEnvelope<User>> {
   return client.post('/auth/register', data)
 }
 
-export function logoutApi(): Promise<ApiEnvelope<any>> {
+export function logoutApi(): Promise<ApiEnvelope<unknown>> {
   return client.post('/auth/logout')
 }
 
@@ -28,22 +28,22 @@ export function getCaptchaApi(): Promise<ApiEnvelope<CaptchaResp>> {
 }
 
 export function getMeApi(): Promise<ApiEnvelope<User>> {
-  return client.get('/auth/me')
+  return client.get('/auth/profile')
 }
 
-export function updatePasswordApi(data: { old_password?: string; new_password: string }): Promise<ApiEnvelope<any>> {
+export function updatePasswordApi(data: { old_password?: string; new_password: string }): Promise<ApiEnvelope<unknown>> {
   return client.put('/auth/password', data)
 }
 
-export function updateMedicalKeyApi(data: { old_key?: string; new_key?: string; medical_key?: string }): Promise<ApiEnvelope<any>> {
+export function updateMedicalKeyApi(data: { old_key?: string; new_key: string }): Promise<ApiEnvelope<unknown>> {
   return client.put('/auth/medical-key', data)
 }
 
-export function updateProfileApi(data: Record<string, any>): Promise<ApiEnvelope<any>> {
+export function updateProfileApi(data: Record<string, unknown>): Promise<ApiEnvelope<User>> {
   return client.put('/auth/profile', data)
 }
 
-export function updateAvatarApi(data: { avatar: string } | string): Promise<ApiEnvelope<any>> {
+export function updateAvatarApi(data: { avatar: string } | string): Promise<ApiEnvelope<User>> {
   const payload = typeof data === 'string' ? { avatar: data } : data
   return client.put('/auth/avatar', payload)
 }

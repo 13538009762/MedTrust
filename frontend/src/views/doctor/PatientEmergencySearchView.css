@@ -1,15 +1,15 @@
 .patient-emergency-container {
-  padding: 16px 20px 60px;
-  background: var(--edms-body-bg, #f8fafc);
+  padding: 4px 4px 60px;
+  background: var(--mt-bg-canvas, #f4f6f9);
   min-height: calc(100vh - 70px);
 }
 
 /* 顶部检索卡片 */
 .search-header-card {
   background: #ffffff;
-  border-radius: 8px;
-  padding: 16px 20px;
-  box-shadow: var(--mt-shadow-sm, 0 1px 2px rgba(15, 23, 42, 0.04));
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 18px 22px;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.04));
   border: 1px solid var(--mt-border-base, #e2e8f0);
   margin-bottom: 16px;
 }
@@ -231,12 +231,13 @@
 
 .profile-hero-strip {
   background: #ffffff;
-  border-radius: 8px;
-  padding: 14px 18px;
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 16px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   border: 1px solid #e2e8f0;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.04));
   margin-bottom: 12px;
 }
 
@@ -340,17 +341,20 @@
 
 .bento-card {
   background: #ffffff;
-  border-radius: 6px;
-  padding: 10px 12px;
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 12px 14px;
   border: 1px solid #e2e8f0;
+  box-shadow: var(--mt-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.03));
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   min-height: 88px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .bento-card:hover {
   border-color: #cbd5e1;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.05));
 }
 
 .bento-header {
@@ -495,9 +499,9 @@
 
 .contact-phone-num {
   font-size: 14px;
-  font-family: monospace;
+  font-family: var(--mt-font-mono, monospace);
   font-weight: 700;
-  color: #2563eb;
+  color: var(--mt-primary, #0284c7);
 }
 
 /* 生命体征 */
@@ -721,8 +725,9 @@
 .deck-main-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 12px 18px;
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 14px 18px;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.04));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1174,33 +1179,33 @@
 .mt-3 { margin-top: 12px; }
 .mt-4 { margin-top: 16px; }
 
-/* 强制露出高对比度、宽 10px 的醒目水平滚动条 */
+/* 精致轻量化表格水平滚动条 */
 :deep(.patient-records-table .el-scrollbar__bar.is-horizontal) {
-  height: 10px !important;
-  opacity: 1 !important;
+  height: 6px !important;
+  opacity: 0.85 !important;
   display: block !important;
-  background: rgba(226, 232, 240, 0.95) !important;
-  border-radius: 6px !important;
+  background: transparent !important;
+  border-radius: 9999px !important;
   z-index: 10 !important;
-  bottom: 0 !important;
+  bottom: 2px !important;
 }
 
 :deep(.patient-records-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb) {
-  background: #64748b !important;
-  border-radius: 6px !important;
-  height: 10px !important;
+  background: #cbd5e1 !important;
+  border-radius: 9999px !important;
+  height: 6px !important;
   cursor: grab !important;
 }
 
 :deep(.patient-records-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb:hover) {
-  background: #334155 !important;
+  background: #94a3b8 !important;
 }
 
 :deep(.patient-records-table .el-table__body-wrapper),
 :deep(.patient-records-table .el-scrollbar__wrap) {
   overflow-x: auto !important;
   scrollbar-width: thin !important;
-  scrollbar-color: #64748b #f1f5f9 !important;
+  scrollbar-color: #cbd5e1 transparent !important;
 }
 
 /* Responsive deck handled via flex */
@@ -1233,8 +1238,8 @@
 }
 
 .captcha-img-container:hover {
-  border-color: #10b981;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.2);
+  border-color: var(--mt-primary, #0284c7);
+  box-shadow: var(--mt-focus-ring, 0 0 0 3px rgba(2, 132, 199, 0.12));
   transform: translateY(-1px);
 }
 
@@ -1246,7 +1251,7 @@
 
 .captcha-loading {
   font-size: 12px;
-  color: #10b981;
+  color: var(--mt-primary, #0284c7);
   font-weight: 500;
 }
 

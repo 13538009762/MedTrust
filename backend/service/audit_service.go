@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -20,29 +21,74 @@ type auditChainJob struct {
 }
 
 var (
-	auditChainQueue = make(chan auditChainJob, 1024)
-	auditWorkerOnce sync.Once
+	auditChainQueue    = make(chan auditChainJob, 1024)
+	auditWorkerOnce    sync.Once
+	auditWorkerWG      sync.WaitGroup
+	auditQueueMu       sync.RWMutex
+	auditWorkersClosed bool
 )
+
+func runAuditChainJobSafe(job auditChainJob) {
+	defer func() {
+		if r := recover(); r != nil {
+			stdlog.Printf("[AuditChain] ⚠️ worker job panic recovered log_id=%s err=%v", job.logID, r)
+		}
+	}()
+	if blockchain.DefaultService == nil {
+		return
+	}
+	txID, _, cErr := CommitAssetWithCompensation("AUDIT", job.logID, job.payload)
+	if txID != "" {
+		_ = repository.DefaultAuditRepository.UpdateFabricTxID(job.logRecordID, txID)
+	} else if cErr != nil {
+		stdlog.Printf("[AuditChain] ⚠️ 审计存证上链失败，已入补偿队列 log_id=%s err=%v", job.logID, cErr)
+	}
+}
 
 func ensureAuditChainWorkers() {
 	auditWorkerOnce.Do(func() {
 		const workers = 4
 		for i := 0; i < workers; i++ {
+			auditWorkerWG.Add(1)
 			go func() {
+				defer auditWorkerWG.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						stdlog.Printf("[AuditChain] ⚠️ worker goroutine panic recovered: %v", r)
+					}
+				}()
 				for job := range auditChainQueue {
-					if blockchain.DefaultService == nil {
-						continue
-					}
-					txID, _, cErr := CommitAssetWithCompensation("AUDIT", job.logID, job.payload)
-					if txID != "" {
-						_ = repository.DefaultAuditRepository.UpdateFabricTxID(job.logRecordID, txID)
-					} else if cErr != nil {
-						stdlog.Printf("[AuditChain] ⚠️ 审计存证上链失败，已入补偿队列 log_id=%s err=%v", job.logID, cErr)
-					}
+					runAuditChainJobSafe(job)
 				}
 			}()
 		}
 	})
+}
+
+// ShutdownAuditWorkers 在优雅停机阶段关闭队列通道并等待在途异步审计存证工作协程排空
+func ShutdownAuditWorkers(ctx context.Context) {
+	auditQueueMu.Lock()
+	if !auditWorkersClosed {
+		auditWorkersClosed = true
+		close(auditChainQueue)
+	}
+	auditQueueMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		auditWorkerWG.Wait()
+		close(done)
+	}()
+
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		stdlog.Printf("[AuditChain] ⚠️ 停机等待超时，部分未排空审计日志已留存数据库待补偿对账")
+	}
 }
 
 type AuditEntry struct {
@@ -145,10 +191,14 @@ func (s *AuditService) LogDetailed(entry AuditEntry) {
 				"timestamp":   time.Now().Format(time.RFC3339),
 			},
 		}
-		select {
-		case auditChainQueue <- job:
-		default:
-			stdlog.Printf("[AuditChain] ⚠️ 异步上链队列已满 (1024)，审计流水 %s 已保留于数据库待后续补偿对账", logID)
+		auditQueueMu.RLock()
+		if !auditWorkersClosed {
+			select {
+			case auditChainQueue <- job:
+			default:
+				stdlog.Printf("[AuditChain] ⚠️ 异步上链队列已满 (1024)，审计流水 %s 已保留于数据库待后续补偿对账", logID)
+			}
 		}
+		auditQueueMu.RUnlock()
 	}
 }

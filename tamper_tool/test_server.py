@@ -1,6 +1,7 @@
 import hashlib
 import json
 import unittest
+from unittest.mock import MagicMock, patch
 
 import server
 
@@ -9,6 +10,24 @@ class TestTamperServerSecurity(unittest.TestCase):
     def setUp(self):
         server.app.config["TESTING"] = True
         self.client = server.app.test_client()
+
+    def test_get_records_requires_session_token(self):
+        resp_missing = self.client.get("/api/records")
+        self.assertEqual(resp_missing.status_code, 403, "/api/records without token must return 403")
+        resp_bad = self.client.get("/api/records", headers={"X-Tamper-Token": "wrong-token"})
+        self.assertEqual(resp_bad.status_code, 403, "/api/records with invalid token must return 403")
+
+        mock_cur = MagicMock()
+        mock_cur.fetchall.return_value = []
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+        with patch.object(server, "get_db", return_value=mock_conn):
+            resp_ok = self.client.get("/api/records", headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN})
+            self.assertEqual(resp_ok.status_code, 200)
+            self.assertEqual(resp_ok.get_json(), [])
+            sql_executed = mock_cur.execute.call_args[0][0]
+            self.assertIn("LIMIT 200", sql_executed)
+            mock_conn.close.assert_called_once()
 
     def test_mutating_endpoints_require_session_token(self):
         for path, body in (

@@ -96,7 +96,7 @@ export function usePrescriptionPresets(
 
   // ── 常规高血压门诊处方示例 ──
   function fillQuickDirectPreset() {
-    const cardioPreset = prescriptionPresets.find((p) => p.key === 'cardio_htn') || prescriptionPresets[0]
+    const cardioPreset = prescriptionPresets.find((p) => p.key === 'cardio') || prescriptionPresets[0]
     if (cardioPreset) {
       applyPrescriptionPreset(cardioPreset, 'DIRECT')
     }

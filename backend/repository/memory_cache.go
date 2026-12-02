@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"log"
 	"sync"
 	"time"
 )
@@ -12,8 +13,9 @@ type memoryCacheItem struct {
 
 // MemoryCache 用于在无 Redis 环境下的内存降级容灾实现 (具备惰性淘汰与后台 Ticker 定期回收机制，杜绝内存泄漏)
 type MemoryCache struct {
-	data sync.Map
-	stop chan struct{}
+	data      sync.Map
+	stop      chan struct{}
+	closeOnce sync.Once
 }
 
 func NewMemoryCache(cleanInterval time.Duration) *MemoryCache {
@@ -21,20 +23,32 @@ func NewMemoryCache(cleanInterval time.Duration) *MemoryCache {
 		stop: make(chan struct{}),
 	}
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[MemoryCache] ⚠️ cleanup goroutine panic recovered: %v", r)
+			}
+		}()
 		ticker := time.NewTicker(cleanInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				now := time.Now()
-				c.data.Range(func(k, v interface{}) bool {
-					if item, ok := v.(memoryCacheItem); ok {
-						if now.After(item.expireAt) {
-							c.data.Delete(k)
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							log.Printf("[MemoryCache] ⚠️ sweep tick panic recovered: %v", r)
 						}
-					}
-					return true
-				})
+					}()
+					now := time.Now()
+					c.data.Range(func(k, v interface{}) bool {
+						if item, ok := v.(memoryCacheItem); ok {
+							if now.After(item.expireAt) {
+								c.data.Delete(k)
+							}
+						}
+						return true
+					})
+				}()
 			case <-c.stop:
 				return
 			}
@@ -87,9 +101,12 @@ func (c *MemoryCache) GetAndDelete(key string) (interface{}, bool) {
 }
 
 func (c *MemoryCache) Close() {
-	select {
-	case <-c.stop:
-	default:
-		close(c.stop)
+	if c == nil {
+		return
 	}
+	c.closeOnce.Do(func() {
+		if c.stop != nil {
+			close(c.stop)
+		}
+	})
 }

@@ -71,8 +71,9 @@ func (r *MedicalRepository) ListRecords(patientID, doctorID, hospitalID uint64, 
 		query = query.Where("data_type = ?", dataType)
 	}
 	if keyword != "" {
+		like := "%" + escapeLikePattern(keyword) + "%"
 		query = query.Where("record_no LIKE ? OR title LIKE ? OR diagnosis LIKE ? OR chief_complaint LIKE ?",
-			"%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%")
+			like, like, like, like)
 	}
 	var records []model.MedicalRecord
 	err := query.Order("created_at DESC").Find(&records).Error
@@ -200,6 +201,32 @@ func (r *MedicalRepository) FindRecordsByPatient(patientID uint64) ([]model.Medi
 	}
 	var records []model.MedicalRecord
 	err := DB.Where("patient_id = ?", patientID).Find(&records).Error
+	return records, err
+}
+
+// FindRecordsByPatients 按患者 ID 集合批量查询历史病历（不预加载 Files，用于列表传染病风险批量聚合）
+func (r *MedicalRepository) FindRecordsByPatients(patientIDs []uint64) ([]model.MedicalRecord, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	if len(patientIDs) == 0 {
+		return []model.MedicalRecord{}, nil
+	}
+	var records []model.MedicalRecord
+	err := DB.Where("patient_id IN ?", patientIDs).Find(&records).Error
+	return records, err
+}
+
+// FindRecordsSimpleByIDs 按病历 ID 集合批量查询精简病历主体（不预加载 Files）
+func (r *MedicalRepository) FindRecordsSimpleByIDs(ids []uint64) ([]model.MedicalRecord, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	if len(ids) == 0 {
+		return []model.MedicalRecord{}, nil
+	}
+	var records []model.MedicalRecord
+	err := DB.Where("id IN ?", ids).Find(&records).Error
 	return records, err
 }
 

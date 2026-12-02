@@ -15,6 +15,7 @@
       v-if="copyable && hasValue"
       type="button"
       class="mt-hash-copy-btn"
+      :class="{ 'is-copied': copied }"
       :title="`复制${label}`"
       :aria-label="`复制${label}`"
       @click.stop="handleCopy"
@@ -97,14 +98,20 @@ async function handleCopy() {
   gap: 6px;
   max-width: 100%;
   padding: 2px 8px;
-  background-color: var(--mt-bg-subtle, #f1f5f9);
-  border: 1px solid var(--mt-border-strong, #cbd5e1);
-  border-radius: var(--mt-radius-xs, 4px);
+  background-color: var(--mt-bg-muted, #f8fafc);
+  border: 1px solid var(--mt-border-base, #e2e8f0);
+  border-radius: var(--mt-radius-sm, 6px);
   font-family: var(--mt-font-mono, monospace);
   font-size: var(--mt-text-xs, 12px);
   line-height: 1.4;
   color: var(--mt-text-regular, #334155);
   vertical-align: middle;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.mt-hash-capsule:hover {
+  background-color: var(--mt-bg-subtle, #f1f5f9);
+  border-color: var(--mt-border-strong, #cbd5e1);
 }
 
 .mt-hash-capsule.is-empty {
@@ -143,5 +150,10 @@ async function handleCopy() {
 .mt-hash-copy-btn:hover {
   color: var(--mt-primary, #0284c7);
   background-color: var(--mt-border-base, #e2e8f0);
+}
+
+.mt-hash-copy-btn.is-copied {
+  color: var(--mt-success, #059669);
+  background-color: var(--mt-success-soft, #ecfdf5);
 }
 </style>

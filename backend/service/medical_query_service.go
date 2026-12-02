@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/risk"
 	"medtrust-backend/repository"
 	"strconv"
 	"strings"
@@ -47,11 +48,22 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 			}
 		}
 
-		privAuths, _ := repository.DefaultAuthPolicyRepository.ListPrivAuthsByTime(now, now)
-		for _, pa := range privAuths {
-			if pa.RecordID > 0 {
-				if existing, ok := privAuthMap[pa.RecordID]; !ok || repository.IsAuthorizationNewerThan(pa, existing) {
-					privAuthMap[pa.RecordID] = pa
+		docAuthRecIDs := make([]uint64, 0, len(docAuths))
+		for _, a := range docAuths {
+			if a.ScopeType == "SINGLE" && a.RecordID > 0 {
+				docAuthRecIDs = append(docAuthRecIDs, a.RecordID)
+			}
+		}
+		if len(docAuthRecIDs) > 0 {
+			privAuths, privErr := repository.DefaultAuthPolicyRepository.ListPrivAuthsByRecordIDs(docAuthRecIDs, now)
+			if privErr != nil {
+				return nil, fmt.Errorf("查询患者隐私锁策略失败: %w", privErr)
+			}
+			for _, pa := range privAuths {
+				if pa.RecordID > 0 {
+					if existing, ok := privAuthMap[pa.RecordID]; !ok || repository.IsAuthorizationNewerThan(pa, existing) {
+						privAuthMap[pa.RecordID] = pa
+					}
 				}
 			}
 		}
@@ -191,6 +203,25 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 		}
 	}
 
+	// 按本页涉及患者集合精准加载 PRIVATE 隐私锁，避免全库扫描 authorizations 表
+	if currentUserID > 0 && currentUser.Role == "doctor" && len(patIDMap) > 0 {
+		pagePatIDs := make([]uint64, 0, len(patIDMap))
+		for id := range patIDMap {
+			pagePatIDs = append(pagePatIDs, id)
+		}
+		pagePrivAuths, privErr := repository.DefaultAuthPolicyRepository.ListPrivAuthsByPatients(pagePatIDs, now)
+		if privErr != nil {
+			return nil, fmt.Errorf("查询本页患者隐私锁策略失败: %w", privErr)
+		}
+		for _, pa := range pagePrivAuths {
+			if pa.RecordID > 0 {
+				if existing, ok := privAuthMap[pa.RecordID]; !ok || repository.IsAuthorizationNewerThan(pa, existing) {
+					privAuthMap[pa.RecordID] = pa
+				}
+			}
+		}
+	}
+
 	allHospIDs := make([]uint64, 0, len(hospIDMap))
 	for id := range hospIDMap {
 		allHospIDs = append(allHospIDs, id)
@@ -205,6 +236,11 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 	}
 
 	// 补充外联展示信息与区块链实时动态核验及权限标记
+	type riskEvalCacheKey struct {
+		patientID uint64
+		isCross   bool
+	}
+	riskEvalCache := make(map[riskEvalCacheKey]risk.RiskEvaluation)
 	filtered := make([]model.MedicalRecord, 0, len(list))
 	for i := range list {
 		if pat, ok := userMap[list[i].PatientID]; ok {
@@ -416,7 +452,13 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 				// 对齐 AccessEngine 动态多因子风控：非经治本人且非破窗通道达到 HIGH 风险时阻断明文展示
 				if list[i].HasAccess && list[i].DoctorID != currentUserID && list[i].AccessType != "BREAK_GLASS" {
 					if DefaultAccessEngine != nil && DefaultAccessEngine.GetRiskEngine() != nil {
-						eval := DefaultAccessEngine.GetRiskEngine().Evaluate(currentUser.ID, list[i].PatientID, list[i].HospitalID != currentUser.HospitalID, true, false)
+						isCross := list[i].HospitalID != currentUser.HospitalID
+						cacheKey := riskEvalCacheKey{patientID: list[i].PatientID, isCross: isCross}
+						eval, cached := riskEvalCache[cacheKey]
+						if !cached {
+							eval = DefaultAccessEngine.GetRiskEngine().Evaluate(currentUser.ID, list[i].PatientID, isCross, true, false)
+							riskEvalCache[cacheKey] = eval
+						}
 						if eval.Level == "HIGH" {
 							list[i].HasAccess = false
 							list[i].AccessType = "UNAUTHORIZED"
@@ -517,12 +559,7 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 	}
 	if len(authRecordIDsByPatient) > 0 {
 		infectionSvc := GetInfectionService()
-		alertCache := make(map[uint64]*model.InfectionRiskAlert, len(authRecordIDsByPatient))
-		for patID, authSet := range authRecordIDsByPatient {
-			if alert, err := infectionSvc.AnalyzePatientRisksWithScope(patID, authSet); err == nil && alert != nil && alert.HasRisk {
-				alertCache[patID] = alert
-			}
-		}
+		alertCache := infectionSvc.AnalyzePatientsRisksBatchWithScope(authRecordIDsByPatient)
 		for i := range list {
 			if list[i].HasAccess {
 				if alert, ok := alertCache[list[i].PatientID]; ok {

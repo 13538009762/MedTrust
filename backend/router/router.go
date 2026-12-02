@@ -11,6 +11,7 @@ import (
 
 func SetupRouter() *gin.Engine {
 	r := gin.Default()
+	r.Use(middleware.RequestIDMiddleware())
 	r.Use(middleware.CORSMiddleware())
 	r.Use(middleware.SecurityHeadersMiddleware())
 
@@ -67,9 +68,9 @@ func SetupRouter() *gin.Engine {
 			authGroup.POST("/ai/diagnostic-assist", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.DiagnosticAssist)
 
 			// 医技检查中心模块 (检验科/放射科/医生)
-			authGroup.GET("/exam-orders", controller.DefaultMedicalController.ListExamOrders)
-			authGroup.POST("/exam-orders/:id/process", middleware.RequireRoles("doctor", "admin"), controller.DefaultMedicalController.ProcessExamOrder)
-			authGroup.POST("/exam-orders/:id/complete", middleware.RequireRoles("doctor", "admin"), controller.DefaultMedicalController.CompleteExamOrder)
+			authGroup.GET("/exam-orders", middleware.RequireRoles("doctor", "patient", "admin", "supervisor"), controller.DefaultMedicalController.ListExamOrders)
+			authGroup.POST("/exam-orders/:id/process", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.ProcessExamOrder)
+			authGroup.POST("/exam-orders/:id/complete", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.CompleteExamOrder)
 
 			// 跨院与访问控制模块
 			authGroup.POST("/access/requests", middleware.RequireRoles("doctor"), controller.DefaultAccessController.RequestAccess)

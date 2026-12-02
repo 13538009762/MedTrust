@@ -65,7 +65,7 @@
             <div class="sc-head">
               <span class="sc-num">阶段 {{ idx + 1 }}</span>
               <span class="sc-name">{{ st.title }}</span>
-              <el-tag size="small" :type="st.passed ? 'success' : 'danger'" effect="dark">
+              <el-tag size="small" :type="st.passed ? 'success' : 'danger'" :effect="st.passed ? 'light' : 'dark'">
                 {{ st.passed ? '通过 (Pass)' : '失配 (Alert)' }}
               </el-tag>
             </div>
@@ -343,8 +343,8 @@ async function restoreTamper() {
   margin-bottom: 20px;
 }
 .page-title {
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 20px;
+  font-weight: 750;
   color: #0f172a;
 }
 .page-sub {
@@ -353,7 +353,7 @@ async function restoreTamper() {
   margin-top: 4px;
 }
 .box-card {
-  border-radius: 14px;
+  border-radius: var(--mt-radius-md, 10px);
 }
 .mb-4 {
   margin-bottom: 16px;
@@ -468,7 +468,7 @@ async function restoreTamper() {
   flex-shrink: 0;
 }
 .vc {
-  font-family: monospace;
+  font-family: var(--mt-font-mono, monospace);
   word-break: break-all;
   color: #0f172a;
 }
@@ -538,7 +538,7 @@ async function restoreTamper() {
 }
 .ra-json-code {
   margin: 0;
-  font-family: 'Fira Code', monospace;
+  font-family: var(--mt-font-mono, monospace);
   font-size: 12px;
   line-height: 1.5;
   color: #a7f3d0;

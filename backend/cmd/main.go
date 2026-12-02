@@ -99,7 +99,9 @@ func main() {
 		}
 	}
 	// 默认不信任任何代理头（防本机直连伪造 X-Forwarded-For），仅在容器/反向代理拓扑下显式通过 TRUSTED_PROXIES 声明
-	_ = r.SetTrustedProxies(trustedProxies)
+	if err := r.SetTrustedProxies(trustedProxies); err != nil {
+		log.Fatalf("Configure SetTrustedProxies failed: %v", err)
+	}
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	srv := &http.Server{
@@ -130,6 +132,7 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Fatalf("Server forced to shutdown: %v", err)
 	}
+	service.ShutdownAuditWorkers(ctx)
 	if closer, ok := blockchain.DefaultService.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}

@@ -18,31 +18,31 @@ export function listAuthorizationsApi(): Promise<ApiEnvelope<Authorization[]>> {
   return client.get('/authorizations')
 }
 
-export function createAuthorizationApi(payload: Record<string, any>): Promise<ApiEnvelope<Authorization>> {
+export function createAuthorizationApi(payload: Record<string, unknown>): Promise<ApiEnvelope<Authorization>> {
   return client.post('/authorizations', payload)
 }
 
-export function revokeAuthorizationApi(id: number): Promise<ApiEnvelope<any>> {
+export function revokeAuthorizationApi(id: number): Promise<ApiEnvelope<unknown>> {
   return client.delete(`/authorizations/${id}`)
 }
 
-export function revokeAllAuthorizationsApi(): Promise<ApiEnvelope<any>> {
+export function revokeAllAuthorizationsApi(): Promise<ApiEnvelope<unknown>> {
   return client.delete('/authorizations/revoke-all')
 }
 
-export function retryRevokeApi(id: number): Promise<ApiEnvelope<any>> {
+export function retryRevokeApi(id: number): Promise<ApiEnvelope<unknown>> {
   return client.post(`/authorizations/${id}/retry-revoke`)
 }
 
-export function retryAllFailedRevokesApi(): Promise<ApiEnvelope<any>> {
+export function retryAllFailedRevokesApi(): Promise<ApiEnvelope<unknown>> {
   return client.post('/authorizations/retry-failed-revokes')
 }
 
-export function setRecordAccessPolicyApi(id: number, data: SetRecordAccessPolicyReq): Promise<ApiEnvelope<any>> {
+export function setRecordAccessPolicyApi(id: number, data: SetRecordAccessPolicyReq): Promise<ApiEnvelope<unknown>> {
   return client.post(`/medical-records/${id}/access-policy`, data)
 }
 
-export function setBatchAccessPolicyApi(data: SetAllAccessPolicyReq): Promise<ApiEnvelope<any>> {
+export function setBatchAccessPolicyApi(data: SetAllAccessPolicyReq): Promise<ApiEnvelope<unknown>> {
   return client.post('/medical-records/batch-access-policy', data)
 }
 
@@ -54,19 +54,19 @@ export function createAccessRequestApi(data: CreateAccessRequestReq): Promise<Ap
   return client.post('/access/requests', data)
 }
 
-export function applyConsentRequestApi(data: Record<string, any>): Promise<ApiEnvelope<any>> {
+export function applyConsentRequestApi(data: Record<string, unknown>): Promise<ApiEnvelope<unknown>> {
   return client.post('/access/requests/apply-consent', data)
 }
 
-export function batchConsentRequestApi(data: BatchAccessRequestReq | Record<string, any>): Promise<ApiEnvelope<any>> {
+export function batchConsentRequestApi(data: BatchAccessRequestReq | Record<string, unknown>): Promise<ApiEnvelope<unknown>> {
   return client.post('/access/batch-consent', data)
 }
 
-export function approveAccessRequestApi(id: number): Promise<ApiEnvelope<any>> {
+export function approveAccessRequestApi(id: number): Promise<ApiEnvelope<unknown>> {
   return client.post(`/access/requests/${id}/approve`)
 }
 
-export function rejectAccessRequestApi(id: number): Promise<ApiEnvelope<any>> {
+export function rejectAccessRequestApi(id: number): Promise<ApiEnvelope<unknown>> {
   return client.post(`/access/requests/${id}/reject`)
 }
 
@@ -94,22 +94,22 @@ export function batchRejectAccessRequestsApi(data: BatchProcessConsentReq): Prom
   return client.post('/access/requests/batch-reject', data)
 }
 
-export function unlockByKeyApi(data: KeyUnlockVerifyRecordReq): Promise<ApiEnvelope<any>> {
+export function unlockByKeyApi(data: KeyUnlockVerifyRecordReq): Promise<ApiEnvelope<unknown>> {
   return client.post('/access/requests/unlock-by-key', data)
 }
 
-export function unlockPatientKeyApi(data: KeyUnlockVerifyReq): Promise<ApiEnvelope<any>> {
+export function unlockPatientKeyApi(data: KeyUnlockVerifyReq): Promise<ApiEnvelope<unknown>> {
   return client.post('/access/unlock-patient-key', data)
 }
 
-export function breakGlassAccessApi(data: EmergencySingleUnlockReq | Record<string, any>): Promise<ApiEnvelope<any>> {
+export function breakGlassAccessApi(data: EmergencySingleUnlockReq | Record<string, unknown>): Promise<ApiEnvelope<unknown>> {
   return client.post('/access/break-glass', data)
 }
 
-export function breakGlassEmergencyBatchApi(data: EmergencyUnlockReq | Record<string, any>): Promise<ApiEnvelope<any>> {
+export function breakGlassEmergencyBatchApi(data: EmergencyUnlockReq | Record<string, unknown>): Promise<ApiEnvelope<unknown>> {
   return client.post('/access/emergency-batch', data)
 }
 
-export function submitBreakGlassFeedbackApi(data: PatientEmergencyFeedbackReq | Record<string, any>): Promise<ApiEnvelope<any>> {
+export function submitBreakGlassFeedbackApi(data: PatientEmergencyFeedbackReq | Record<string, unknown>): Promise<ApiEnvelope<unknown>> {
   return client.post('/access/break-glass/patient-feedback', data)
 }

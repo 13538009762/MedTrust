@@ -33,7 +33,7 @@
       <div class="items-list">
         <div
           v-for="(_, index) in localData.disposals"
-          :key="'disp-' + index"
+          :key="rowKeys.disposals[index] || 'disp-' + index"
           class="item-row"
         >
           <span class="item-index">{{ index + 1 }}.</span>
@@ -89,7 +89,7 @@
       <div class="items-list">
         <div
           v-for="(_, index) in localData.orders"
-          :key="'order-' + index"
+          :key="rowKeys.orders[index] || 'order-' + index"
           class="item-row"
         >
           <span class="item-index">{{ index + 1 }}.</span>
@@ -145,7 +145,7 @@
       <div class="items-list">
         <div
           v-for="(_, index) in localData.prescriptions"
-          :key="'rx-' + index"
+          :key="rowKeys.prescriptions[index] || 'rx-' + index"
           class="rx-cpoe-card-item"
         >
           <div class="item-row rx-row">
@@ -188,38 +188,38 @@
           </div>
 
           <!-- 结构化医嘱 CPOE 标签徽标栏（仅展示实际识别出的剂量/途径/频次，严禁无中生有编造默认频次） -->
-          <div v-if="getParsedRx(localData.prescriptions[index])" class="rx-cpoe-tags-row">
+          <div v-if="parsedPrescriptions[index]" class="rx-cpoe-tags-row">
             <span class="cpoe-label">结构化解析：</span>
-            <span class="cpoe-drug-badge">{{ getParsedRx(localData.prescriptions[index])?.name }}</span>
+            <span class="cpoe-drug-badge">{{ parsedPrescriptions[index]?.name }}</span>
             <el-tag
-              v-if="getParsedRx(localData.prescriptions[index])?.dose"
+              v-if="parsedPrescriptions[index]?.dose"
               size="small"
               type="primary"
               effect="plain"
               class="cpoe-tag font-mono"
             >
-              {{ getParsedRx(localData.prescriptions[index])?.dose }}
+              {{ parsedPrescriptions[index]?.dose }}
             </el-tag>
             <el-tag
-              v-if="getParsedRx(localData.prescriptions[index])?.route"
+              v-if="parsedPrescriptions[index]?.route"
               size="small"
               type="success"
               effect="plain"
               class="cpoe-tag"
             >
-              {{ getParsedRx(localData.prescriptions[index])?.route }}
+              {{ parsedPrescriptions[index]?.route }}
             </el-tag>
             <el-tag
-              v-if="getParsedRx(localData.prescriptions[index])?.freq"
+              v-if="parsedPrescriptions[index]?.freq"
               size="small"
               type="warning"
               effect="plain"
               class="cpoe-tag"
             >
-              {{ getParsedRx(localData.prescriptions[index])?.freq }}
+              {{ parsedPrescriptions[index]?.freq }}
             </el-tag>
-            <span v-if="getParsedRx(localData.prescriptions[index])?.instructions" class="cpoe-inst">
-              {{ getParsedRx(localData.prescriptions[index])?.instructions }}
+            <span v-if="parsedPrescriptions[index]?.instructions" class="cpoe-inst">
+              {{ parsedPrescriptions[index]?.instructions }}
             </span>
           </div>
         </div>
@@ -269,6 +269,33 @@ const localData = ref<TreatmentData>({
   orders: [''],
   prescriptions: ['']
 })
+
+let rowKeySeq = 0
+const nextRowKey = (prefix: string) => `${prefix}-${++rowKeySeq}`
+const rowKeys = ref<TreatmentData>({
+  disposals: [nextRowKey('disp')],
+  orders: [nextRowKey('order')],
+  prescriptions: [nextRowKey('rx')]
+})
+
+function syncRowKeys(kind: keyof TreatmentData, prefix: string, targetLen: number, reset = false) {
+  const count = Math.max(1, targetLen)
+  if (reset) {
+    rowKeys.value[kind] = Array.from({ length: count }, () => nextRowKey(prefix))
+    return
+  }
+  const keys = rowKeys.value[kind]
+  while (keys.length < count) {
+    keys.push(nextRowKey(prefix))
+  }
+  if (keys.length > count) {
+    keys.splice(count)
+  }
+}
+
+const parsedPrescriptions = computed(() =>
+  localData.value.prescriptions.map((item) => getParsedRx(item))
+)
 
 const showPreview = ref(false)
 
@@ -634,82 +661,61 @@ function handleDrugSelect(index: number, item: DrugEntry) {
   handleUpdate()
 }
 
+const sectionPrefixes: Record<keyof TreatmentData, string> = {
+  disposals: 'disp',
+  orders: 'order',
+  prescriptions: 'rx'
+}
+
+function resetAllRowKeys() {
+  syncRowKeys('disposals', 'disp', localData.value.disposals.length, true)
+  syncRowKeys('orders', 'order', localData.value.orders.length, true)
+  syncRowKeys('prescriptions', 'rx', localData.value.prescriptions.length, true)
+}
+
+function addSectionRow(kind: keyof TreatmentData) {
+  localData.value[kind].push('')
+  rowKeys.value[kind].push(nextRowKey(sectionPrefixes[kind]))
+}
+
+function removeSectionRow(kind: keyof TreatmentData, index: number) {
+  const list = localData.value[kind]
+  const keys = rowKeys.value[kind]
+  if (list.length > 1) {
+    list.splice(index, 1)
+    keys.splice(index, 1)
+  } else {
+    list[0] = ''
+    keys[0] = nextRowKey(sectionPrefixes[kind])
+  }
+  handleUpdate()
+}
+
+function insertSectionItem(kind: keyof TreatmentData, value: string) {
+  const list = localData.value[kind]
+  if (list.length === 1 && !list[0].trim()) {
+    list[0] = value
+  } else if (!list[list.length - 1].trim()) {
+    list[list.length - 1] = value
+  } else {
+    list.push(value)
+    rowKeys.value[kind].push(nextRowKey(sectionPrefixes[kind]))
+  }
+  handleUpdate()
+}
+
 // 增删行控制
-function addDisposalRow() {
-  localData.value.disposals.push('')
-}
+const addDisposalRow = () => addSectionRow('disposals')
+const removeDisposalRow = (index: number) => removeSectionRow('disposals', index)
+const insertDisposal = (tip: string) => insertSectionItem('disposals', tip)
 
-function removeDisposalRow(index: number) {
-  if (localData.value.disposals.length > 1) {
-    localData.value.disposals.splice(index, 1)
-  } else {
-    localData.value.disposals[0] = ''
-  }
-  handleUpdate()
-}
+const addOrderRow = () => addSectionRow('orders')
+const removeOrderRow = (index: number) => removeSectionRow('orders', index)
+const insertOrder = (tip: string) => insertSectionItem('orders', tip)
 
-function insertDisposal(tip: string) {
-  // 如果最后一行是空的，直接填入；否则追加一行
-  const list = localData.value.disposals
-  if (list.length === 1 && !list[0].trim()) {
-    list[0] = tip
-  } else if (!list[list.length - 1].trim()) {
-    list[list.length - 1] = tip
-  } else {
-    list.push(tip)
-  }
-  handleUpdate()
-}
-
-function addOrderRow() {
-  localData.value.orders.push('')
-}
-
-function removeOrderRow(index: number) {
-  if (localData.value.orders.length > 1) {
-    localData.value.orders.splice(index, 1)
-  } else {
-    localData.value.orders[0] = ''
-  }
-  handleUpdate()
-}
-
-function insertOrder(tip: string) {
-  const list = localData.value.orders
-  if (list.length === 1 && !list[0].trim()) {
-    list[0] = tip
-  } else if (!list[list.length - 1].trim()) {
-    list[list.length - 1] = tip
-  } else {
-    list.push(tip)
-  }
-  handleUpdate()
-}
-
-function addPrescriptionRow() {
-  localData.value.prescriptions.push('')
-}
-
-function removePrescriptionRow(index: number) {
-  if (localData.value.prescriptions.length > 1) {
-    localData.value.prescriptions.splice(index, 1)
-  } else {
-    localData.value.prescriptions[0] = ''
-  }
-  handleUpdate()
-}
-
-function insertPrescription(fullDrugText: string) {
-  const list = localData.value.prescriptions
-  if (list.length === 1 && !list[0].trim()) {
-    list[0] = fullDrugText
-  } else if (!list[list.length - 1].trim()) {
-    list[list.length - 1] = fullDrugText
-  } else {
-    list.push(fullDrugText)
-  }
-  handleUpdate()
-}
+const addPrescriptionRow = () => addSectionRow('prescriptions')
+const removePrescriptionRow = (index: number) => removeSectionRow('prescriptions', index)
+const insertPrescription = (fullDrugText: string) => insertSectionItem('prescriptions', fullDrugText)
 
 // 统计有效录入项
 const validCount = computed(() => {
@@ -756,6 +762,7 @@ function parseTextToData(text: string) {
       orders: [''],
       prescriptions: ['']
     }
+    resetAllRowKeys()
     return
   }
 
@@ -782,6 +789,7 @@ function parseTextToData(text: string) {
       orders: oList.length > 0 ? oList : [''],
       prescriptions: pList.length > 0 ? pList : ['']
     }
+    resetAllRowKeys()
     return
   }
 
@@ -810,6 +818,7 @@ function parseTextToData(text: string) {
     orders: oList.length > 0 ? oList : [''],
     prescriptions: pList.length > 0 ? pList : ['']
   }
+  resetAllRowKeys()
 }
 
 // 监听外部 modelValue 变动
@@ -830,6 +839,7 @@ function setStructuredData(data: { disposals?: string[]; orders?: string[]; pres
     orders: data.orders && data.orders.length > 0 ? [...data.orders] : [''],
     prescriptions: data.prescriptions && data.prescriptions.length > 0 ? [...data.prescriptions] : ['']
   }
+  resetAllRowKeys()
   handleUpdate()
 }
 

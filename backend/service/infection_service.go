@@ -386,6 +386,51 @@ func (s *InfectionService) AnalyzePatientRisksWithScope(patientID uint64, author
 	return s.evaluateRisksWithScope(records, examOrders, authorizedRecordIDs)
 }
 
+// AnalyzePatientsRisksBatchWithScope 按患者集合批量查询历史病历与检验单，将列表接口中的 O(P*2) 次查询收敛为 O(1) 批量查询
+func (s *InfectionService) AnalyzePatientsRisksBatchWithScope(patientAuthSets map[uint64]map[uint64]bool) map[uint64]*model.InfectionRiskAlert {
+	result := make(map[uint64]*model.InfectionRiskAlert, len(patientAuthSets))
+	if len(patientAuthSets) == 0 {
+		return result
+	}
+	patientIDs := make([]uint64, 0, len(patientAuthSets))
+	for pid := range patientAuthSets {
+		if pid > 0 {
+			patientIDs = append(patientIDs, pid)
+		}
+	}
+	if len(patientIDs) == 0 {
+		return result
+	}
+
+	records, err := repository.DefaultMedicalRepository.FindRecordsByPatients(patientIDs)
+	if err != nil {
+		return result
+	}
+	examOrders, err := repository.DefaultExamOrderRepository.FindExamOrdersByPatientIDs(patientIDs)
+	if err != nil {
+		examOrders = nil
+	}
+
+	recsByPatient := make(map[uint64][]model.MedicalRecord, len(patientIDs))
+	for _, r := range records {
+		recsByPatient[r.PatientID] = append(recsByPatient[r.PatientID], r)
+	}
+	ordersByPatient := make(map[uint64][]model.MedicalExamOrder, len(patientIDs))
+	for _, o := range examOrders {
+		ordersByPatient[o.PatientID] = append(ordersByPatient[o.PatientID], o)
+	}
+
+	for pid, authSet := range patientAuthSets {
+		if pid == 0 {
+			continue
+		}
+		if alert, evalErr := s.evaluateRisksWithScope(recsByPatient[pid], ordersByPatient[pid], authSet); evalErr == nil && alert != nil && alert.HasRisk {
+			result[pid] = alert
+		}
+	}
+	return result
+}
+
 // AnalyzeRecordRisks 分析某单张病历与其患者历史背景（自动对未获该单据以外的跨院来源单号/机构脱敏，防止越权元数据泄露）
 func (s *InfectionService) AnalyzeRecordRisks(recordID uint64) (*model.InfectionRiskAlert, error) {
 	record, err := repository.DefaultMedicalRepository.FindRecordSimpleByID(recordID)

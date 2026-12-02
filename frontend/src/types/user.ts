@@ -55,7 +55,8 @@ export interface ChangePasswordReq {
 }
 
 export interface SetMedicalKeyReq {
-  medical_key: string
+  old_key?: string
+  new_key: string
 }
 
 export interface CreateUserReq {

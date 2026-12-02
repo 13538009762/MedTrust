@@ -5,6 +5,7 @@ import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { listRecordsApi, getRecordDetailApi, getPatientInfectionRisksApi } from '@/api'
+import { isErrorToastShown } from '@/utils/passwordPolicy'
 import type { MedicalRecordRow } from '@/types/clinical'
 
 export interface UseDoctorRecordListOptions {
@@ -114,8 +115,10 @@ export function useDoctorRecordList() {
         })
       }
     } catch (err: unknown) {
-      const e = err as { message?: string }
-      ElMessage.error('获取就诊档案失败: ' + (e.message || '网络异常'))
+      if (!isErrorToastShown(err)) {
+        const e = err as { message?: string }
+        ElMessage.error('获取就诊档案失败: ' + (e.message || '网络异常'))
+      }
     } finally {
       loading.value = false
     }
@@ -150,41 +153,51 @@ export function useDoctorRecordList() {
 
   // ── 详情调阅 / PDF 预览 / 链上核验 ──
   const detailRecord = ref<MedicalRecordRow | null>(null)
+  let detailRequestSeq = 0
 
   async function openViewDetail(
     row: MedicalRecordRow,
     setView: (view: 'LIST' | 'CREATE' | 'FINAL' | 'DETAIL') => void,
     promptTamperedRecordWarning: (record: MedicalRecordRow) => void
   ) {
+    const seq = ++detailRequestSeq
     try {
       const res = await getRecordDetailApi(row.id)
+      if (seq !== detailRequestSeq) return
       if (res.code === 200) {
-        detailRecord.value = res.data as MedicalRecordRow
-        if (!detailRecord.value.patient_name || detailRecord.value.patient_name === '患者' || detailRecord.value.patient_name.startsWith('患者#')) {
-          detailRecord.value.patient_name = formatPatientName(detailRecord.value)
+        const cloned: MedicalRecordRow = { ...(res.data as MedicalRecordRow) }
+        if (!cloned.patient_name || cloned.patient_name === '患者' || cloned.patient_name.startsWith('患者#')) {
+          cloned.patient_name = formatPatientName(cloned)
         }
-        if (!detailRecord.value.doctor_name) {
-          detailRecord.value.doctor_name = '李建国医生'
+        if (!cloned.doctor_name) {
+          cloned.doctor_name = '李建国医生'
         }
-        if (detailRecord.value.status === '已接诊' || detailRecord.value.status === '已归档存证' || detailRecord.value.diagnosis) {
-          detailRecord.value.status = 'COMPLETED'
+        if (cloned.status === '已接诊' || cloned.status === '已归档存证' || cloned.diagnosis) {
+          cloned.status = 'COMPLETED'
         }
-        if (!detailRecord.value.infection_alert && detailRecord.value.patient_id) {
+        detailRecord.value = cloned
+        if (!cloned.infection_alert && cloned.patient_id) {
           try {
-            const riskRes = await getPatientInfectionRisksApi(detailRecord.value.patient_id)
+            const riskRes = await getPatientInfectionRisksApi(cloned.patient_id)
+            if (seq !== detailRequestSeq) return
             if (riskRes.code === 200 && riskRes.data?.has_risk) {
-              detailRecord.value.infection_alert = riskRes.data as never
+              cloned.infection_alert = riskRes.data as never
+              detailRecord.value = { ...cloned }
             }
           } catch {}
         }
+        if (seq !== detailRequestSeq) return
         setView('DETAIL')
         if (detailRecord.value.is_tampered) {
           promptTamperedRecordWarning(detailRecord.value)
         }
       }
     } catch (err: unknown) {
-      const e = err as { message?: string }
-      ElMessage.error(e.message || '获取病历详情失败')
+      if (seq !== detailRequestSeq) return
+      if (!isErrorToastShown(err)) {
+        const e = err as { message?: string }
+        ElMessage.error(e.message || '获取病历详情失败')
+      }
     }
   }
 

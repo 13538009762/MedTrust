@@ -12,37 +12,57 @@ type NotifyEvent struct {
 	Payload interface{} `json:"payload"` // 附带业务载荷
 }
 
+const (
+	maxConnsPerUser = 8
+	maxTotalConns   = 10000
+)
+
 // Hub 全局 SSE 客户端连接管理器
 type Hub struct {
-	mu      sync.RWMutex
-	clients map[uint64]map[chan NotifyEvent]bool
+	mu         sync.RWMutex
+	clients    map[uint64]map[chan NotifyEvent]bool
+	totalConns int
 }
 
 var Default = &Hub{
 	clients: make(map[uint64]map[chan NotifyEvent]bool),
 }
 
-// Subscribe 注册一个用户的 SSE 接收通道
+// Subscribe 注册一个用户的 SSE 接收通道（受单用户及全局最大连接数保护，超限返回 nil）
 func (h *Hub) Subscribe(userID uint64) chan NotifyEvent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	ch := make(chan NotifyEvent, 32)
-	if h.clients[userID] == nil {
-		h.clients[userID] = make(map[chan NotifyEvent]bool)
+	if h.totalConns >= maxTotalConns {
+		return nil
 	}
-	h.clients[userID][ch] = true
+	userClients := h.clients[userID]
+	if len(userClients) >= maxConnsPerUser {
+		return nil
+	}
+
+	ch := make(chan NotifyEvent, 32)
+	if userClients == nil {
+		userClients = make(map[chan NotifyEvent]bool)
+		h.clients[userID] = userClients
+	}
+	userClients[ch] = true
+	h.totalConns++
 	return ch
 }
 
 // Unsubscribe 注销并关闭用户的 SSE 通道 (带重复关闭保护)
 func (h *Hub) Unsubscribe(userID uint64, ch chan NotifyEvent) {
+	if ch == nil {
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	if userClients, ok := h.clients[userID]; ok {
 		if userClients[ch] {
 			delete(userClients, ch)
+			h.totalConns--
 			close(ch)
 		}
 		if len(userClients) == 0 {
@@ -51,50 +71,33 @@ func (h *Hub) Unsubscribe(userID uint64, ch chan NotifyEvent) {
 	}
 }
 
-// Publish 向指定用户的所有在线客户端广播事件 (读锁快照 + recover 安全投递)
+// Publish 向指定用户的所有在线客户端广播事件 (在读锁保护下非阻塞投递，彻底消除发送/关闭竞态)
 func (h *Hub) Publish(userID uint64, event NotifyEvent) {
 	h.mu.RLock()
-	var targets []chan NotifyEvent
-	if userClients, ok := h.clients[userID]; ok {
-		targets = make([]chan NotifyEvent, 0, len(userClients))
-		for ch := range userClients {
-			targets = append(targets, ch)
-		}
-	}
-	h.mu.RUnlock()
+	defer h.mu.RUnlock()
 
-	for _, ch := range targets {
-		safeSend(ch, event)
+	if userClients, ok := h.clients[userID]; ok {
+		for ch := range userClients {
+			select {
+			case ch <- event:
+			default:
+			}
+		}
 	}
 }
 
-// BroadcastAll 向全平台所有在线连接广播（例如全局公告或高危预警）
+// BroadcastAll 向全平台所有在线连接广播（在读锁保护下非阻塞投递，彻底消除发送/关闭竞态）
 func (h *Hub) BroadcastAll(event NotifyEvent) {
 	h.mu.RLock()
-	var targets []chan NotifyEvent
+	defer h.mu.RUnlock()
+
 	for _, userClients := range h.clients {
 		for ch := range userClients {
-			targets = append(targets, ch)
+			select {
+			case ch <- event:
+			default:
+			}
 		}
-	}
-	h.mu.RUnlock()
-
-	for _, ch := range targets {
-		safeSend(ch, event)
-	}
-}
-
-// safeSend 规避向关闭通道发送引发的进程级崩溃
-func safeSend(ch chan NotifyEvent, event NotifyEvent) {
-	defer func() {
-		if r := recover(); r != nil {
-			// 安全吸收并发极少数情况下通道关闭后的发送 panic，保证主业务进程绝对不崩溃
-		}
-	}()
-	select {
-	case ch <- event:
-	default:
-		// 缓冲区已满时非阻塞丢弃，避免阻塞业务主协程
 	}
 }
 
@@ -103,9 +106,5 @@ func (h *Hub) OnlineCount() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
-	total := 0
-	for _, userClients := range h.clients {
-		total += len(userClients)
-	}
-	return total
+	return h.totalConns
 }

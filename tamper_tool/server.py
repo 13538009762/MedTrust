@@ -37,7 +37,10 @@ DB_CONFIG = {
     'password': os.environ.get('MYSQL_PASSWORD', ''),
     'database': os.environ.get('MYSQL_DATABASE', 'medtrust'),
     'charset': 'utf8mb4',
-    'autocommit': True
+    'autocommit': True,
+    'connect_timeout': 5,
+    'read_timeout': 10,
+    'write_timeout': 10,
 }
 
 ORIGINAL_RECORD_1 = {
@@ -615,9 +618,15 @@ HTML_TEMPLATE = """
 
     async function fetchRecords() {
       try {
-        const res = await fetch('/api/records');
+        const res = await fetch('/api/records', {
+          headers: { 'X-Tamper-Token': TAMPER_TOKEN }
+        });
         const data = await res.json();
         const tbody = document.getElementById('recordsTbody');
+        if (!res.ok || !Array.isArray(data)) {
+          tbody.innerHTML = `<tr><td colspan="8">${escapeHtml(data?.message || '鉴权或加载失败')}</td></tr>`;
+          return;
+        }
         if (!data.length) {
           tbody.innerHTML = '<tr><td colspan="8">暂无记录</td></tr>';
           return;
@@ -717,17 +726,21 @@ def index():
 
 @app.route('/api/records', methods=['GET'])
 def get_records():
+    auth_err = _require_tamper_token()
+    if auth_err is not None:
+        return auth_err
     conn = get_db()
     try:
-        cur = conn.cursor(pymysql.cursors.DictCursor)
-        cur.execute("""
-            SELECT r.*, f.file_hash, u.real_name as patient_name 
-            FROM medical_records r 
-            LEFT JOIN medical_files f ON f.record_id = r.id 
-            LEFT JOIN users u ON u.id = r.patient_id
-            ORDER BY r.id ASC
-        """)
-        rows = cur.fetchall()
+        with conn.cursor(pymysql.cursors.DictCursor) as cur:
+            cur.execute("""
+                SELECT r.*, f.file_hash, u.real_name as patient_name 
+                FROM medical_records r 
+                LEFT JOIN medical_files f ON f.record_id = r.id 
+                LEFT JOIN users u ON u.id = r.patient_id
+                ORDER BY r.id ASC
+                LIMIT 200
+            """)
+            rows = cur.fetchall()
     finally:
         conn.close()
 
@@ -761,12 +774,12 @@ def attack():
         return auth_err
     conn = get_db()
     try:
-        cur = conn.cursor()
-        cur.execute("""
-            UPDATE medical_records 
-            SET etiology = %s, treatment_plan = %s, diagnosis = %s 
-            WHERE record_no = 'REC20250501001' OR id = 1
-        """, (TAMPERED_RECORD_1['etiology'], TAMPERED_RECORD_1['treatment_plan'], TAMPERED_RECORD_1['diagnosis']))
+        with conn.cursor() as cur:
+            cur.execute("""
+                UPDATE medical_records 
+                SET etiology = %s, treatment_plan = %s, diagnosis = %s 
+                WHERE record_no = 'REC20250501001' OR id = 1
+            """, (TAMPERED_RECORD_1['etiology'], TAMPERED_RECORD_1['treatment_plan'], TAMPERED_RECORD_1['diagnosis']))
     finally:
         conn.close()
     return jsonify({
@@ -781,38 +794,38 @@ def rollback():
         return auth_err
     conn = get_db()
     try:
-        cur = conn.cursor(pymysql.cursors.DictCursor)
-        cur.execute("SELECT id, record_no FROM medical_records WHERE record_no = 'REC20250501001' OR id = 1 ORDER BY id ASC LIMIT 1")
-        target = cur.fetchone()
-        if target and target.get('record_no') == 'REC202609001':
-            cur.execute("""
-                UPDATE medical_records 
-                SET onset_time = %s, duration = %s, symptoms = %s, etiology = %s, treatment_plan = %s, vital_signs = %s, diagnosis = %s 
-                WHERE id = %s
-            """, (
-                LEGACY_RECORD_1['onset_time'],
-                LEGACY_RECORD_1['duration'],
-                LEGACY_RECORD_1['symptoms'],
-                LEGACY_RECORD_1['etiology'],
-                LEGACY_RECORD_1['treatment_plan'],
-                LEGACY_RECORD_1['vital_signs'],
-                LEGACY_RECORD_1['diagnosis'],
-                target['id']
-            ))
-        else:
-            cur.execute("""
-                UPDATE medical_records 
-                SET onset_time = %s, duration = %s, symptoms = %s, chief_complaint = %s, etiology = %s, treatment_plan = %s, diagnosis = %s 
-                WHERE record_no = 'REC20250501001' OR id = 1
-            """, (
-                ORIGINAL_RECORD_1['onset_time'],
-                ORIGINAL_RECORD_1['duration'],
-                ORIGINAL_RECORD_1['symptoms'],
-                ORIGINAL_RECORD_1['chief_complaint'],
-                ORIGINAL_RECORD_1['etiology'],
-                ORIGINAL_RECORD_1['treatment_plan'],
-                ORIGINAL_RECORD_1['diagnosis']
-            ))
+        with conn.cursor(pymysql.cursors.DictCursor) as cur:
+            cur.execute("SELECT id, record_no FROM medical_records WHERE record_no = 'REC20250501001' OR id = 1 ORDER BY id ASC LIMIT 1")
+            target = cur.fetchone()
+            if target and target.get('record_no') == 'REC202609001':
+                cur.execute("""
+                    UPDATE medical_records 
+                    SET onset_time = %s, duration = %s, symptoms = %s, etiology = %s, treatment_plan = %s, vital_signs = %s, diagnosis = %s 
+                    WHERE id = %s
+                """, (
+                    LEGACY_RECORD_1['onset_time'],
+                    LEGACY_RECORD_1['duration'],
+                    LEGACY_RECORD_1['symptoms'],
+                    LEGACY_RECORD_1['etiology'],
+                    LEGACY_RECORD_1['treatment_plan'],
+                    LEGACY_RECORD_1['vital_signs'],
+                    LEGACY_RECORD_1['diagnosis'],
+                    target['id']
+                ))
+            else:
+                cur.execute("""
+                    UPDATE medical_records 
+                    SET onset_time = %s, duration = %s, symptoms = %s, chief_complaint = %s, etiology = %s, treatment_plan = %s, diagnosis = %s 
+                    WHERE record_no = 'REC20250501001' OR id = 1
+                """, (
+                    ORIGINAL_RECORD_1['onset_time'],
+                    ORIGINAL_RECORD_1['duration'],
+                    ORIGINAL_RECORD_1['symptoms'],
+                    ORIGINAL_RECORD_1['chief_complaint'],
+                    ORIGINAL_RECORD_1['etiology'],
+                    ORIGINAL_RECORD_1['treatment_plan'],
+                    ORIGINAL_RECORD_1['diagnosis']
+                ))
     finally:
         conn.close()
     return jsonify({
@@ -850,10 +863,10 @@ def custom_tamper():
 
     conn = get_db()
     try:
-        cur = conn.cursor()
-        cur.execute(sql, (val, rec_id))
-        if cur.rowcount == 0:
-            return jsonify({'code': 404, 'message': f'记录 ID={rec_id} 不存在或值未变更'}), 404
+        with conn.cursor() as cur:
+            cur.execute(sql, (val, rec_id))
+            if cur.rowcount == 0:
+                return jsonify({'code': 404, 'message': f'记录 ID={rec_id} 不存在或值未变更'}), 404
     finally:
         conn.close()
     return jsonify({

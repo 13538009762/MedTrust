@@ -47,14 +47,14 @@
 .privacy-sovereignty-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-left: 4px solid #059669;
-  border-radius: 8px;
-  padding: 14px 18px;
+  border-left: 3px solid #059669;
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 16px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  box-shadow: none;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.04));
 }
 .psc-left {
   display: flex;
@@ -131,10 +131,10 @@
 /* 时间线容器 */
 .timeline-wrapper {
   background: #ffffff;
-  border-radius: 8px;
+  border-radius: var(--mt-radius-md, 10px);
   border: 1px solid #e2e8f0;
-  padding: 20px 20px 10px 20px;
-  box-shadow: none;
+  padding: 22px 22px 12px 22px;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.04));
 }
 .med-timeline-node {
   padding-bottom: 16px;
@@ -142,16 +142,16 @@
 
 /* 就诊卡片主体 */
 .record-glass-card {
-  border-radius: 6px;
+  border-radius: var(--mt-radius-md, 10px);
   border: 1px solid #e2e8f0;
   background: #ffffff;
-  padding: 14px 18px;
-  box-shadow: none;
-  transition: border-color 0.2s ease;
+  padding: 16px 20px;
+  box-shadow: var(--mt-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.03));
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .record-glass-card:hover {
-  border-color: #94a3b8;
-  box-shadow: none;
+  border-color: #7dd3fc;
+  box-shadow: var(--mt-shadow-card, 0 2px 8px rgba(2, 132, 199, 0.08));
 }
 
 /* 卡片头部 */
@@ -281,10 +281,10 @@
 
 /* 诊断结论 */
 .diagnosis-callout {
-  background: #f1f5f9;
-  border-left: 3px solid #3b82f6;
-  padding: 8px 14px;
-  border-radius: 0 6px 6px 0;
+  background: #f8fafc;
+  border-left: 3px solid var(--mt-primary, #0284c7);
+  padding: 9px 14px;
+  border-radius: 0 8px 8px 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -293,7 +293,7 @@
 .diag-label {
   font-size: 12px;
   font-weight: 700;
-  color: #1e40af;
+  color: var(--mt-primary-hover, #0369a1);
 }
 .diag-value {
   font-size: 14px;
@@ -325,7 +325,7 @@
   color: #94a3b8;
 }
 .meta-code {
-  font-family: monospace;
+  font-family: var(--mt-font-mono, monospace);
   color: #334155;
   font-weight: 600;
 }
@@ -333,7 +333,7 @@
   color: #cbd5e1;
 }
 .tx-hash {
-  color: #2563eb;
+  color: var(--mt-primary, #0284c7);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -341,7 +341,7 @@
   transition: color 0.2s;
 }
 .tx-hash:hover {
-  color: #1d4ed8;
+  color: var(--mt-primary-hover, #0369a1);
   text-decoration: underline;
 }
 .copy-icon {

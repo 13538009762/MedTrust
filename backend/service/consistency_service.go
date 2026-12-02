@@ -250,10 +250,17 @@ func (s *ConsistencyService) CreateRecordWithConsistency(p UploadRecordParams, i
 		record.SyncError = fmt.Sprintf("Fabric 上链背书失败: %v", err)
 		if repository.DB != nil {
 			record.Files = nil
-			_ = repository.DB.Create(&record)
-			fileRecord.RecordID = record.ID
-			_ = repository.DB.Create(&fileRecord)
-			record.Files = []model.MedicalFile{fileRecord}
+			if txErr := repository.Transaction(func(tx *repository.TxRunner) error {
+				if err := tx.Create(&record); err != nil {
+					return err
+				}
+				fileRecord.RecordID = record.ID
+				return tx.Create(&fileRecord)
+			}); txErr != nil {
+				log.Printf("[ConsistencyService] ⚠️ 记录上链待补偿病历失败 record_no=%s err=%v", recordNo, txErr)
+			} else {
+				record.Files = []model.MedicalFile{fileRecord}
+			}
 		}
 		return nil, fmt.Errorf("阶段二 Fabric 上链失败(已置为 RETRYING 待补偿): %w", err)
 	}
@@ -262,40 +269,39 @@ func (s *ConsistencyService) CreateRecordWithConsistency(p UploadRecordParams, i
 	record.BlockHeight = height
 	record.SyncStatus = SyncStatusFabricSuccess
 
-	// 阶段 3: 本地 MySQL 数据库持久化
+	// 阶段 3 & 4: 统一使用 repository.Transaction 保证本地 MySQL 持久化与终态更新的原子性及 panic 回滚安全
 	if repository.DB != nil {
-		tx := repository.DB.Begin()
 		record.SyncStatus = SyncStatusDBSuccess
 		record.Files = nil
-		if err := tx.Create(&record).Error; err != nil {
-			tx.Rollback()
-			record.SyncStatus = SyncStatusFailed
-			record.SyncError = fmt.Sprintf("DB 写入事务失败: %v", err)
-			return nil, fmt.Errorf("阶段三 DB 写入失败: %w", err)
+		if err := repository.Transaction(func(tx *repository.TxRunner) error {
+			if err := tx.Create(&record); err != nil {
+				record.SyncStatus = SyncStatusFailed
+				record.SyncError = fmt.Sprintf("DB 写入事务失败: %v", err)
+				return fmt.Errorf("阶段三 DB 写入失败: %w", err)
+			}
+			fileRecord.RecordID = record.ID
+			if err := tx.Create(&fileRecord); err != nil {
+				return fmt.Errorf("保存病历附件失败: %w", err)
+			}
+			return tx.Model(&model.MedicalRecord{}).Where("id = ?", record.ID).Updates(map[string]interface{}{
+				"sync_status": SyncStatusCompleted,
+				"sync_error":  "",
+			})
+		}); err != nil {
+			return nil, err
 		}
-
-		fileRecord.RecordID = record.ID
-		if err := tx.Create(&fileRecord).Error; err != nil {
-			tx.Rollback()
-			return nil, fmt.Errorf("保存病历附件失败: %w", err)
-		}
-		tx.Commit()
 		record.Files = []model.MedicalFile{fileRecord}
-	}
+		record.SyncStatus = SyncStatusCompleted
+		record.SyncError = ""
 
-	// 阶段 4: 终态确认 (COMPLETED)
-	record.SyncStatus = SyncStatusCompleted
-	record.SyncError = ""
-	if repository.DB != nil {
-		repository.DB.Model(&model.MedicalRecord{}).Where("id = ?", record.ID).Updates(map[string]interface{}{
-			"sync_status": SyncStatusCompleted,
-			"sync_error":  "",
-		})
 		uploadIP := p.ClientIP
 		if uploadIP == "" {
 			uploadIP = "SYSTEM_INTERNAL"
 		}
 		DefaultAuditService.Log(p.DoctorID, "UPLOAD", "RECORD", recordNo, doc.HospitalID, "SUCCESS", "LOW", uploadIP)
+	} else {
+		record.SyncStatus = SyncStatusCompleted
+		record.SyncError = ""
 	}
 
 	return &record, nil

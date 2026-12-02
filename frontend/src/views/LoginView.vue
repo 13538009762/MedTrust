@@ -31,7 +31,7 @@
 
           <div class="feature-list">
             <div class="feature-item" v-for="(f, i) in features" :key="i">
-              <div class="feature-icon" :style="{ background: f.bg }">
+              <div class="feature-icon" :class="f.accent" :style="{ background: f.bg }">
                 <el-icon><component :is="f.icon" /></el-icon>
               </div>
               <div class="feature-info">
@@ -44,9 +44,16 @@
           <!-- 左下角系统介绍卡片 -->
           <div class="system-intro-card">
             <div class="intro-card-left">
-              <h3>医疗数据可信共享平台 2.0</h3>
+              <div class="intro-card-head">
+                <h3>医疗数据可信共享平台 2.0</h3>
+                <div class="consortium-nodes">
+                  <span class="node-pill">第一人民医院 · 总院</span>
+                  <span class="node-pill">省立中心医院 · 跨域互认</span>
+                  <span class="node-pill">协和医学中心 · 协作分部</span>
+                </div>
+              </div>
               <p>
-                面向第一人民医院（总院）、省立中心医院（跨域互认中心）、协和医学中心（远程协作分部）等多方参与的医联体协作网络。通过 AES-256-GCM 客户端加密与 IPFS 结合，有效规避账本膨胀；以统一安全网关收口权限校验，提供合规可溯源的急救访问闭环。
+                面向多方参与的医联体协作网络。通过 AES-256-GCM 客户端加密与 IPFS 结合，有效规避账本膨胀；以统一安全网关收口权限校验，提供合规可溯源的急救访问闭环。
               </p>
             </div>
             <img src="/emblem.png" class="intro-card-emblem" alt="MedTrust 3D Shield" />
@@ -257,7 +264,8 @@ import { ref, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { 
   User, Lock, Lock as KeyIcon, CircleCheck, Share,
-  CreditCard, Iphone, Edit, Finished, Loading, Refresh
+  CreditCard, Iphone, Edit, Finished, Loading, Refresh,
+  FirstAidKit, Search
 } from '@element-plus/icons-vue'
 import { ElMessage, ElNotification, ElMessageBox } from 'element-plus'
 import { getCaptchaApi, loginApi, registerApi } from '../api'
@@ -296,8 +304,7 @@ const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
 
-onMounted(async () => {
-  await fetchCaptcha()
+onMounted(() => {
   const savedUser = localStorage.getItem('medtrust_remembered_username')
   if (savedUser) {
     username.value = savedUser
@@ -305,7 +312,7 @@ onMounted(async () => {
   }
 })
 
-// 监听路由进入/回到登录页时自动刷新验证码
+// 监听路由进入/回到登录页时自动刷新验证码（包含首次挂载 immediate: true，避免与 onMounted 重复请求两次验证码）
 watch(
   () => route.fullPath,
   (newPath) => {
@@ -332,7 +339,7 @@ function handleForgotPwd() {
       type: 'info',
       customClass: 'security-notice-box'
     }
-  )
+  ).catch(() => {})
 }
 
 const regForm = ref({
@@ -348,26 +355,30 @@ const features = [
   {
     title: '链下密文存储与 IPFS',
     desc: '医疗影像及病历附件经客户端本地对称加密后推至分布式 IPFS 节点，杜绝明文上云与网络账本膨胀。',
-    icon: CircleCheck,
+    icon: Lock,
     bg: '#f0f9ff',
+    accent: 'is-blue',
   },
   {
     title: 'Fabric 联盟链不可篡改锚定',
     desc: '核心数据指纹、智能合约授权凭证及生命周期事件均实时上链存证，确保医疗全链路可溯源抗抵赖。',
     icon: Share,
-    bg: '#f0f9ff',
+    bg: '#f0fdfa',
+    accent: 'is-teal',
   },
   {
     title: '急诊抢救破窗放行',
     desc: '急危重症患者抢救时启动紧急访问通道，即时解密放行，并同步上链记录生成闭环监管审计工单。',
-    icon: KeyIcon,
+    icon: FirstAidKit,
     bg: '#fef2f2',
+    accent: 'is-danger',
   },
   {
     title: '受控医疗数据检索助理',
     desc: '严守医疗数据权限与合规边界，仅在当前登录身份获权范围内辅助检索病历与汇总临床线索。',
-    icon: CircleCheck,
+    icon: Search,
     bg: '#f0f9ff',
+    accent: 'is-blue',
   },
 ]
 
@@ -509,6 +520,7 @@ async function handleRegister() {
 .login-container {
   min-height: 100vh;
   width: 100vw;
+  background-color: var(--mt-bg-canvas, #f4f6f9);
   background-image: url('/images/v1.png');
   background-size: cover;
   background-position: center;
@@ -519,7 +531,20 @@ async function handleRegister() {
   overflow-x: hidden;
 }
 
+.login-container::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(rgba(2, 132, 199, 0.085) 1px, transparent 1px),
+    linear-gradient(135deg, rgba(244, 246, 249, 0.88) 0%, rgba(255, 255, 255, 0.74) 52%, rgba(240, 249, 255, 0.86) 100%);
+  background-size: 24px 24px, 100% 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
 .top-nav {
+  position: relative;
   height: 72px;
   padding: 22px 72px 0;
   max-width: 1720px;
@@ -531,7 +556,7 @@ async function handleRegister() {
   justify-content: space-between;
   background: transparent;
   border: none;
-  z-index: 10;
+  z-index: 2;
 }
 
 .logo-section {
@@ -544,8 +569,8 @@ async function handleRegister() {
 .app-logo {
   width: 40px;
   height: 40px;
-  border-radius: 6px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  border-radius: 8px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
   object-fit: contain;
 }
 
@@ -563,29 +588,31 @@ async function handleRegister() {
 }
 
 .divider {
-  color: #94a3b8;
+  color: #cbd5e1;
   font-weight: 300;
   font-size: 16px;
 }
 
 .app-name {
-  font-size: 16px;
-  font-weight: 650;
-  color: #1e293b;
-  letter-spacing: 0.2px;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: #334155;
+  letter-spacing: 0.1px;
 }
 
 .main-content {
+  position: relative;
+  z-index: 2;
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 24px 72px 36px;
+  padding: 20px 72px 40px;
   max-width: 1720px;
   margin: 0 auto;
   width: 100%;
   box-sizing: border-box;
-  gap: 52px;
+  gap: 56px;
 }
 
 .hero-area {
@@ -599,19 +626,19 @@ async function handleRegister() {
   align-items: center;
   gap: 8px;
   padding: 6px 14px 6px 10px;
-  background: #ffffff;
+  background: rgba(255, 255, 255, 0.94);
   border: 1px solid var(--mt-primary-border, #bae6fd);
-  border-radius: 6px;
+  border-radius: 9999px;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--mt-primary, #0284c7);
+  color: var(--mt-primary-hover, #0369a1);
   margin-bottom: 18px;
-  box-shadow: var(--mt-shadow-sm, 0 1px 2px rgba(15, 23, 42, 0.04));
+  box-shadow: var(--mt-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.03));
 }
 
 .hero-pill-icon {
-  width: 20px;
-  height: 20px;
+  width: 19px;
+  height: 19px;
   object-fit: contain;
 }
 
@@ -620,16 +647,17 @@ async function handleRegister() {
   height: 6px;
   border-radius: 50%;
   background: var(--mt-success, #059669);
+  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.15);
   display: inline-block;
 }
 
 .hero-title {
-  font-size: 38px;
+  font-size: 40px;
   font-weight: 800;
   color: #0f172a;
-  line-height: 1.25;
+  line-height: 1.24;
   margin-bottom: 16px;
-  letter-spacing: -0.5px;
+  letter-spacing: -0.6px;
 }
 
 .text-gradient {
@@ -646,8 +674,8 @@ async function handleRegister() {
 .feature-list {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  margin-bottom: 28px;
+  gap: 15px;
+  margin-bottom: 26px;
 }
 
 .feature-item {
@@ -657,9 +685,9 @@ async function handleRegister() {
 }
 
 .feature-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: 6px;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -667,13 +695,22 @@ async function handleRegister() {
   font-size: 18px;
   flex-shrink: 0;
   border: 1px solid var(--mt-primary-border, #bae6fd);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.feature-icon.is-teal {
+  color: var(--mt-teal, #0d9488);
+  border-color: var(--mt-teal-border, #99f6e4);
+}
+.feature-icon.is-danger {
+  color: var(--mt-danger, #dc2626);
+  border-color: var(--mt-danger-border, #fecaca);
 }
 
 .feature-info h3 {
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 700;
   color: #0f172a;
-  margin: 0 0 4px 0;
+  margin: 0 0 3px 0;
 }
 
 .feature-info p {
@@ -689,34 +726,60 @@ async function handleRegister() {
   justify-content: space-between;
   gap: 20px;
   padding: 18px 22px;
-  background: #ffffff;
+  background: rgba(255, 255, 255, 0.96);
   border: 1px solid var(--mt-border-base, #e2e8f0);
-  border-left: 4px solid var(--mt-primary, #0284c7);
-  border-radius: 8px;
-  box-shadow: var(--mt-shadow-sm, 0 1px 2px rgba(15, 23, 42, 0.04));
+  border-left: 3px solid var(--mt-primary, #0284c7);
+  border-radius: 10px;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.05));
 }
 
 .intro-card-left {
   flex: 1;
 }
 
+.intro-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .system-intro-card h3 {
   font-size: 15px;
   font-weight: 700;
   color: #0f172a;
-  margin-bottom: 6px;
+  margin: 0;
+}
+
+.consortium-nodes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.node-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: #0369a1;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  padding: 2px 8px;
+  border-radius: 9999px;
 }
 
 .system-intro-card p {
-  font-size: 13px;
+  font-size: 12.5px;
   color: #475569;
   line-height: 1.55;
   margin: 0;
 }
 
 .intro-card-emblem {
-  width: 64px;
-  height: 64px;
+  width: 60px;
+  height: 60px;
   object-fit: contain;
   flex-shrink: 0;
 }
@@ -726,13 +789,25 @@ async function handleRegister() {
 }
 
 .login-glass-card {
+  position: relative;
+  overflow: hidden;
   width: clamp(400px, 32vw, 460px);
-  padding: 32px 30px 26px;
+  padding: 34px 32px 28px;
   background: #ffffff !important;
   border: 1px solid var(--mt-border-base, #e2e8f0) !important;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06) !important;
-  border-radius: 8px;
+  box-shadow: 0 12px 32px -8px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.03) !important;
+  border-radius: 14px;
   box-sizing: border-box;
+}
+
+.login-glass-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #0284c7 0%, #0d9488 100%);
 }
 
 .card-header-emblem-wrap {
@@ -749,15 +824,16 @@ async function handleRegister() {
 
 .card-header h2 {
   font-size: 22px;
-  font-weight: 700;
+  font-weight: 750;
   color: #0f172a;
   margin: 0 0 4px 0;
+  letter-spacing: -0.3px;
 }
 
 .card-header p {
   font-size: 13px;
   color: #64748b;
-  margin: 0 0 10px 0;
+  margin: 0 0 12px 0;
 }
 
 .security-badges-row {
@@ -771,13 +847,13 @@ async function handleRegister() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 8px;
+  padding: 3px 9px;
   background: var(--mt-primary-soft, #f0f9ff);
   border: 1px solid var(--mt-primary-border, #bae6fd);
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--mt-primary, #0284c7);
+  color: var(--mt-primary-hover, #0369a1);
 }
 
 .sec-badge .el-icon {
@@ -821,22 +897,23 @@ async function handleRegister() {
 
 .login-btn {
   width: 100%;
-  height: 42px;
-  border-radius: 6px;
+  height: 44px;
+  border-radius: 8px;
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 1px;
   background: var(--mt-primary, #0284c7) !important;
   border: 1px solid var(--mt-primary, #0284c7) !important;
-  box-shadow: none !important;
+  box-shadow: 0 2px 6px rgba(2, 132, 199, 0.22) !important;
   color: #ffffff !important;
-  transition: background-color 0.2s ease;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease, transform 0.15s ease;
   margin-top: 8px;
 }
 
 .login-btn:hover {
   background: var(--mt-primary-hover, #0369a1) !important;
   border-color: var(--mt-primary-hover, #0369a1) !important;
+  box-shadow: 0 4px 12px rgba(2, 132, 199, 0.3) !important;
 }
 
 .register-footer {
@@ -898,7 +975,7 @@ async function handleRegister() {
   width: 124px;
   height: 40px;
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: 7px;
   overflow: hidden;
   border: 1px solid #e2e8f0;
   display: flex;
@@ -911,8 +988,8 @@ async function handleRegister() {
 }
 
 .captcha-img-container:hover {
-  border-color: #10b981;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.2);
+  border-color: var(--mt-primary, #0284c7);
+  box-shadow: var(--mt-focus-ring, 0 0 0 3px rgba(2, 132, 199, 0.12));
   transform: translateY(-1px);
 }
 
@@ -924,7 +1001,7 @@ async function handleRegister() {
 
 .captcha-loading {
   font-size: 12px;
-  color: #10b981;
+  color: var(--mt-primary, #0284c7);
   font-weight: 500;
 }
 

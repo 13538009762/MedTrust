@@ -225,6 +225,11 @@ func (s *FabricGatewayService) tryConnect() error {
 func (s *FabricGatewayService) startReconnectLoop() {
 	s.reconnectOnce.Do(func() {
 		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[FabricGateway] ⚠️ reconnect loop panic recovered: %v", r)
+				}
+			}()
 			ticker := time.NewTicker(3 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -232,15 +237,22 @@ func (s *FabricGatewayService) startReconnectLoop() {
 				case <-s.stopChan:
 					return
 				case <-ticker.C:
-					s.mu.RLock()
-					connected := s.connected
-					s.mu.RUnlock()
+					func() {
+						defer func() {
+							if r := recover(); r != nil {
+								log.Printf("[FabricGateway] ⚠️ reconnect tick panic recovered: %v", r)
+							}
+						}()
+						s.mu.RLock()
+						connected := s.connected
+						s.mu.RUnlock()
 
-					if !connected {
-						if err := s.tryConnect(); err == nil {
-							log.Printf("[FabricGateway] 🔄 后台自愈引擎已成功恢复与 Hyperledger Fabric 2.5 Gateway 连接")
+						if !connected {
+							if err := s.tryConnect(); err == nil {
+								log.Printf("[FabricGateway] 🔄 后台自愈引擎已成功恢复与 Hyperledger Fabric 2.5 Gateway 连接")
+							}
 						}
-					}
+					}()
 				}
 			}
 		}()
@@ -418,10 +430,6 @@ func (s *FabricGatewayService) Close() error {
 }
 
 func (s *FabricGatewayService) GetBlockchainStatus() BlockchainStatusDTO {
-	if !s.IsLiveFabric() {
-		_ = s.tryConnect()
-	}
-
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -430,14 +438,14 @@ func (s *FabricGatewayService) GetBlockchainStatus() BlockchainStatusDTO {
 		Connected:   s.connected,
 		Network:     s.cfg.ChannelID,
 		Chaincode:   s.cfg.ChaincodeID,
-		Peer:        s.cfg.GatewayPeer,
 		LatestBlock: s.blockCount,
 	}
 
 	if s.connected {
+		status.Peer = s.cfg.GatewayPeer
 		status.Message = "Fabric Network Running"
 	} else {
-		status.Message = "Fabric Unavailable: " + s.statusMessage
+		status.Message = "Fabric Unavailable"
 	}
 
 	return status

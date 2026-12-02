@@ -38,12 +38,19 @@ func setupTicketTestRouter() *gin.Engine {
 			authGroup.GET("/medical-files/:id/view", func(c *gin.Context) {
 				c.JSON(http.StatusOK, gin.H{"user_id": c.GetUint64("user_id"), "username": c.GetString("username")})
 			})
+			authGroup.GET("/medical-records/:id/download", func(c *gin.Context) {
+				c.JSON(http.StatusOK, gin.H{"user_id": c.GetUint64("user_id"), "record_id": c.Param("id")})
+			})
 		}
 	}
 	return r
 }
 
 func TestSSETicket_Lifecycle_CreateAndSingleUse(t *testing.T) {
+	origDB := repository.DB
+	repository.DB = nil
+	defer func() { repository.DB = origDB }()
+
 	config.AppConfig.Server.JWTSecret = "medtrust_secure_jwt_secret_key_2026"
 	config.AppConfig.Server.JWTExpireHours = 24
 	repository.InitRedis()
@@ -160,7 +167,26 @@ func TestSSETicket_Lifecycle_CreateAndSingleUse(t *testing.T) {
 		t.Fatalf("GET /medical-files/:id/view 携带合法 Ticket 预期 200，实际: %d (%s)", viewW.Code, viewW.Body.String())
 	}
 
+	// 验证 ?ticket= 可直接访问 GET /medical-records/:id/download
+	recTktReq := httptest.NewRequest("POST", "/api/v1/auth/ticket", nil)
+	recTktReq.Header.Set("Authorization", "Bearer "+pipeToken)
+	wRecTkt := httptest.NewRecorder()
+	router.ServeHTTP(wRecTkt, recTktReq)
+	var recTktResp struct {
+		Data struct {
+			Ticket string `json:"ticket"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(wRecTkt.Body.Bytes(), &recTktResp)
+	recDownReq := httptest.NewRequest("GET", "/api/v1/medical-records/12/download?ticket="+recTktResp.Data.Ticket, nil)
+	recDownW := httptest.NewRecorder()
+	router.ServeHTTP(recDownW, recDownReq)
+	if recDownW.Code != http.StatusOK {
+		t.Fatalf("GET /medical-records/:id/download 携带合法 Ticket 预期 200，实际: %d (%s)", recDownW.Code, recDownW.Body.String())
+	}
+
 	// 7. DISABLED 用户在缓存失效时使用 Ticket 也必须经由 MySQL 兜底被 403 拦截
+	repository.DB = origDB
 	if _, dbErr := repository.InitDB(); dbErr == nil && repository.DB != nil {
 		ts := time.Now().UnixNano()
 		disabledPat := model.User{

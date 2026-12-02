@@ -50,7 +50,7 @@
             <el-tag
               :type="chainStatus.mode === 'fabric' ? (chainStatus.connected ? 'success' : 'danger') : 'warning'"
               size="small"
-              effect="dark"
+              effect="light"
             >
               {{ chainStatus.mode === 'fabric' ? 'Fabric 2.5' : 'Sandbox 沙箱节点' }}
             </el-tag>
@@ -216,7 +216,7 @@
           <template #header>
             <div class="chart-header-row">
               <span class="chart-title">零信任数据主权与闭环监管合规效能</span>
-              <el-tag size="small" type="success" effect="dark">GDPR / 个人信息保护法</el-tag>
+              <el-tag size="small" type="success" effect="light">GDPR / 个人信息保护法</el-tag>
             </div>
           </template>
           <div class="compliance-content">
@@ -250,7 +250,7 @@
                 <span>患者知情核准率（核准 / 初筛通过）：</span>
                 <strong class="mono">{{ funnelStats.handled ? ((funnelStats.approved / funnelStats.handled) * 100).toFixed(1) : '0.0' }}%</strong>
               </div>
-              <el-progress :percentage="funnelStats.handled ? Math.min(100, Math.round((funnelStats.approved / funnelStats.handled) * 100)) : 0" :show-text="false" color="#8b5cf6" :stroke-width="10" />
+              <el-progress :percentage="funnelStats.handled ? Math.min(100, Math.round((funnelStats.approved / funnelStats.handled) * 100)) : 0" :show-text="false" color="#0d9488" :stroke-width="10" />
             </div>
             <div class="comp-summary-note mt-3">
               <el-icon class="mr-1 text-emerald-600"><CircleCheckFilled /></el-icon>
@@ -313,7 +313,7 @@
         <el-table-column prop="target_id" label="目标病历/事件" min-width="160" />
         <el-table-column label="系统决策结果" width="110">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.result === 'SUCCESS' || row.result === 'ALLOWED' ? 'success' : 'danger'" effect="dark">
+            <el-tag size="small" :type="row.result === 'SUCCESS' || row.result === 'ALLOWED' ? 'success' : 'danger'" effect="light">
               {{ row.result === 'SUCCESS' || row.result === 'ALLOWED' ? '核准放行' : '阻断/告警' }}
             </el-tag>
           </template>
@@ -344,7 +344,7 @@
         <div class="chart-header-row stream-header-wrap">
           <div class="stream-title-box">
             <span class="chart-title">联盟链实时交易账本与共识日志 (Blockchain Ledger Transactions)</span>
-            <el-tag size="small" type="success" effect="dark">Fabric 共识已锚定</el-tag>
+            <el-tag size="small" type="success" effect="light">Fabric 共识已锚定</el-tag>
           </div>
           <div class="stream-filter-box">
             <el-button size="small" type="primary" plain :icon="Refresh" :loading="loadingTx" @click="fetchBlockchainTransactions">
@@ -389,7 +389,7 @@
         </el-table-column>
         <el-table-column label="共识背书状态" width="120" align="center">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'VALID' || row.status === 'CONFIRMED' || row.status === 'SUCCESS' || !row.status ? 'success' : 'danger'" effect="dark">
+            <el-tag size="small" :type="row.status === 'VALID' || row.status === 'CONFIRMED' || row.status === 'SUCCESS' || !row.status ? 'success' : 'danger'" effect="light">
               {{ row.status || 'CONFIRMED' }}
             </el-tag>
           </template>
@@ -420,6 +420,15 @@ import {
   getHospitalFlowApi,
   getAuthFunnelApi
 } from '../../api'
+import {
+  CLINICAL_PALETTE,
+  CLINICAL_RISK_PALETTE,
+  CLINICAL_HEATMAP_RAMP,
+  CLINICAL_TOOLTIP_STYLE,
+  CLINICAL_AXIS_LINE,
+  CLINICAL_SPLIT_LINE,
+  CLINICAL_AXIS_LABEL,
+} from '../../utils/echartsTheme'
 
 interface BlockchainStatus {
   mode: string
@@ -613,13 +622,31 @@ function getTxFunctionTagType(fn?: string) {
   return 'info'
 }
 
+let isUnmounted = false
+let resizeTimer: ReturnType<typeof setTimeout> | null = null
+
+function handleWindowResize() {
+  if (resizeTimer) return
+  resizeTimer = setTimeout(() => {
+    resizeTimer = null
+    if (isUnmounted) return
+    chartInstances.forEach(c => {
+      try {
+        c && c.resize()
+      } catch {}
+    })
+  }, 150)
+}
+
 onMounted(async () => {
+  isUnmounted = false
+  window.addEventListener('resize', handleWindowResize)
   fetchBlockchainStatus()
   fetchSecurityEvents()
   fetchBlockchainTransactions()
   // 静默后台轮询且在标签页不可见时暂停，避免每 10 秒闪现表格 Loading 遮罩打断阅读
   pollTimer = setInterval(() => {
-    if (document.hidden) return
+    if (document.hidden || isUnmounted) return
     fetchSecurityEvents(true)
     fetchBlockchainStatus()
     fetchBlockchainTransactions(true)
@@ -627,12 +654,14 @@ onMounted(async () => {
 
   try {
     const res: any = await getSupervisorOverviewApi()
+    if (isUnmounted) return
     if (res.code === 200) {
       stats.value = res.data
       if (chainStatus.value.latest_block > 0) {
         stats.value.block_height = chainStatus.value.latest_block
       }
       await nextTick()
+      if (isUnmounted) return
       renderCharts(res.data)
     }
   } catch (err) {
@@ -640,23 +669,20 @@ onMounted(async () => {
   }
 
   // 加载专项三新增的高级可视化图表（时空热力图、跨院桑基图、授权闭环漏斗）
-  await loadAdvancedCharts()
-
-  window.addEventListener('resize', handleWindowResize)
+  if (!isUnmounted) {
+    await loadAdvancedCharts()
+  }
 })
 
-function handleWindowResize() {
-  chartInstances.forEach(c => {
-    try {
-      c && c.resize()
-    } catch {}
-  })
-}
-
 onUnmounted(() => {
+  isUnmounted = true
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
+  }
+  if (resizeTimer) {
+    clearTimeout(resizeTimer)
+    resizeTimer = null
   }
   window.removeEventListener('resize', handleWindowResize)
   chartInstances.forEach(c => {
@@ -676,23 +702,25 @@ function renderCharts(data: any) {
     const intercepts = trend.map((t: any) => t.intercept_count)
 
     cTrend.setOption({
-      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-      legend: { data: ['业务调阅流转总量', '安全风险拦截次数'], bottom: 0 },
-      grid: { left: '3%', right: '4%', bottom: '12%', top: '10%', containLabel: true },
-      xAxis: { type: 'category', data: dates },
-      yAxis: [{ type: 'value', name: '次/日', minInterval: 1 }],
+      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, ...CLINICAL_TOOLTIP_STYLE },
+      legend: { data: ['业务调阅流转总量', '安全风险拦截次数'], bottom: 0, textStyle: { color: '#475569', fontSize: 12 } },
+      grid: { left: '3%', right: '4%', bottom: '12%', top: '12%', containLabel: true },
+      xAxis: { type: 'category', data: dates, axisLine: CLINICAL_AXIS_LINE, axisLabel: CLINICAL_AXIS_LABEL },
+      yAxis: [{ type: 'value', name: '次/日', minInterval: 1, splitLine: CLINICAL_SPLIT_LINE, axisLabel: CLINICAL_AXIS_LABEL, nameTextStyle: { color: '#64748b', fontSize: 11 } }],
       graphic: dates.length === 0 ? [{ type: 'text', left: 'center', top: 'middle', style: { text: '暂无趋势统计数据', fill: '#94a3b8', fontSize: 13 } }] : [],
       series: [
         {
           name: '业务调阅流转总量',
           type: 'line',
           smooth: true,
+          symbolSize: 6,
           data: flows,
-          itemStyle: { color: '#3b82f6' },
+          itemStyle: { color: '#0284c7' },
+          lineStyle: { width: 2.5 },
           areaStyle: {
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: 'rgba(59,130,246,0.35)' },
-              { offset: 1, color: 'rgba(59,130,246,0.02)' }
+              { offset: 0, color: 'rgba(2, 132, 199, 0.26)' },
+              { offset: 1, color: 'rgba(2, 132, 199, 0.02)' }
             ])
           }
         },
@@ -701,7 +729,7 @@ function renderCharts(data: any) {
           type: 'bar',
           barWidth: '24%',
           data: intercepts,
-          itemStyle: { color: '#ef4444', borderRadius: [4, 4, 0, 0] }
+          itemStyle: { color: '#e11d48', borderRadius: [5, 5, 0, 0] }
         }
       ]
     }, true)
@@ -727,9 +755,9 @@ function renderCharts(data: any) {
             lineStyle: {
               width: 16,
               color: [
-                [0.7, '#ef4444'],
-                [0.9, '#f59e0b'],
-                [1, '#10b981']
+                [0.7, '#e11d48'],
+                [0.9, '#d97706'],
+                [1, '#059669']
               ]
             }
           },
@@ -737,10 +765,12 @@ function renderCharts(data: any) {
           title: { offsetCenter: [0, '35%'], fontSize: 13, color: '#64748b' },
           detail: {
             fontSize: 26,
+            fontWeight: 700,
+            fontFamily: 'JetBrains Mono, monospace',
             offsetCenter: [0, '65%'],
             valueAnimation: true,
             formatter: `${passRate}%`,
-            color: passRate >= 90 ? '#10b981' : (passRate >= 70 ? '#f59e0b' : '#ef4444')
+            color: passRate >= 90 ? '#059669' : (passRate >= 70 ? '#d97706' : '#e11d48')
           },
           data: [{ value: passRate, name: '真实完整率' }]
         }
@@ -756,17 +786,18 @@ function renderCharts(data: any) {
       value: item.count,
     }))
     c1.setOption({
-      tooltip: { trigger: 'item' },
-      legend: { bottom: 0 },
+      tooltip: { trigger: 'item', ...CLINICAL_TOOLTIP_STYLE },
+      legend: { bottom: 0, textStyle: { color: '#475569', fontSize: 11 } },
+      color: [...CLINICAL_PALETTE],
       graphic: hospData.length === 0 ? [{ type: 'text', left: 'center', top: 'middle', style: { text: '暂无机构分布数据', fill: '#94a3b8', fontSize: 13 } }] : [],
       series: [
         {
           name: '存证数量',
           type: 'pie',
-          radius: ['42%', '68%'],
-          center: ['50%', '45%'],
+          radius: ['46%', '70%'],
+          center: ['50%', '44%'],
           avoidLabelOverlap: true,
-          itemStyle: { borderRadius: 8, borderColor: '#fff', borderWidth: 2 },
+          itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 },
           data: hospData,
         },
       ],
@@ -790,19 +821,20 @@ function renderCharts(data: any) {
         value: item.count,
       }))
     c2.setOption({
-      tooltip: { trigger: 'item' },
-      legend: { bottom: 0 },
-      color: ['#10b981', '#f59e0b', '#ef4444', '#8b5cf6'],
+      tooltip: { trigger: 'item', ...CLINICAL_TOOLTIP_STYLE },
+      legend: { bottom: 0, textStyle: { color: '#475569', fontSize: 11 } },
+      color: [...CLINICAL_RISK_PALETTE],
       graphic: riskData.length === 0 ? [{ type: 'text', left: 'center', top: 'middle', style: { text: '暂无风险分布数据', fill: '#94a3b8', fontSize: 13 } }] : [],
       series: [
         {
           name: '风险评级',
           type: 'pie',
-          radius: '62%',
-          center: ['50%', '45%'],
+          radius: ['42%', '68%'],
+          center: ['50%', '44%'],
+          itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 },
           data: riskData,
           emphasis: {
-            itemStyle: { shadowBlur: 10, shadowOffsetX: 0, shadowColor: 'rgba(0, 0, 0, 0.5)' },
+            itemStyle: { shadowBlur: 12, shadowOffsetX: 0, shadowColor: 'rgba(15, 23, 42, 0.16)' },
           },
         },
       ],
@@ -836,6 +868,15 @@ async function loadAdvancedCharts() {
   }
 }
 
+function escapeHtml(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 // 1. 跨院调阅行为时空热力图 (24h × 7天 真实审计频次)
 function renderHeatmapChart(data: [number, number, number][]) {
   if (!heatmapChartRef.value) return
@@ -848,14 +889,15 @@ function renderHeatmapChart(data: [number, number, number][]) {
   chart.setOption({
     tooltip: {
       position: 'top',
+      ...CLINICAL_TOOLTIP_STYLE,
       formatter: (params: any) => {
         const d = params.data
-        return `${days[d[1]]} ${hours[d[0]]}<br/>跨院调阅频次: <b>${d[2]} 次</b>`
+        return `${escapeHtml(days[d[1]])} ${escapeHtml(hours[d[0]])}<br/>跨院调阅频次: <b>${escapeHtml(d[2])} 次</b>`
       }
     },
     grid: { height: '65%', top: '8%', bottom: '20%', left: '8%', right: '5%' },
-    xAxis: { type: 'category', data: hours, splitArea: { show: true }, axisLabel: { interval: 2, fontSize: 10 } },
-    yAxis: { type: 'category', data: days, splitArea: { show: true }, axisLabel: { fontSize: 11 } },
+    xAxis: { type: 'category', data: hours, splitArea: { show: true }, axisLine: CLINICAL_AXIS_LINE, axisLabel: { interval: 2, ...CLINICAL_AXIS_LABEL } },
+    yAxis: { type: 'category', data: days, splitArea: { show: true }, axisLine: CLINICAL_AXIS_LINE, axisLabel: CLINICAL_AXIS_LABEL },
     visualMap: {
       min: 0,
       max: maxVal,
@@ -865,8 +907,9 @@ function renderHeatmapChart(data: [number, number, number][]) {
       bottom: '1%',
       itemWidth: 12,
       itemHeight: 120,
+      textStyle: { color: '#64748b', fontSize: 11 },
       inRange: {
-        color: ['#f8fafc', '#bfdbfe', '#3b82f6', '#1d4ed8', '#7f1d1d']
+        color: [...CLINICAL_HEATMAP_RAMP]
       }
     },
     series: [{
@@ -875,7 +918,7 @@ function renderHeatmapChart(data: [number, number, number][]) {
       data: validData,
       label: { show: false },
       emphasis: {
-        itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0, 0, 0, 0.5)' }
+        itemStyle: { shadowBlur: 10, shadowColor: 'rgba(15, 23, 42, 0.25)' }
       }
     }]
   }, true)
@@ -895,14 +938,16 @@ function renderSankeyChart(flowList: any[]) {
   const nodes = Array.from(nodeSet).map(name => ({ name }))
 
   chart.setOption({
+    color: [...CLINICAL_PALETTE],
     tooltip: {
       trigger: 'item',
       triggerOn: 'mousemove',
+      ...CLINICAL_TOOLTIP_STYLE,
       formatter: (params: any) => {
         if (params.dataType === 'edge') {
-          return `数据调阅流向: <b>${params.data.source}</b> → <b>${params.data.target}</b><br/>共识上链记录: <b>${params.data.value} 份</b>`
+          return `数据调阅流向: <b>${escapeHtml(params.data?.source)}</b> → <b>${escapeHtml(params.data?.target)}</b><br/>共识上链记录: <b>${escapeHtml(params.data?.value)} 份</b>`
         }
-        return `医疗机构节点: <b>${params.name}</b>`
+        return `医疗机构节点: <b>${escapeHtml(params.name)}</b>`
       }
     },
     graphic: flows.length === 0 ? [{ type: 'text', left: 'center', top: 'middle', style: { text: '暂无跨院数据流向记录', fill: '#94a3b8', fontSize: 13 } }] : [],
@@ -918,8 +963,8 @@ function renderSankeyChart(flowList: any[]) {
       right: '16%',
       nodeWidth: 16,
       nodeGap: 16,
-      itemStyle: { borderWidth: 1, borderColor: '#cbd5e1' },
-      lineStyle: { color: 'gradient', curveness: 0.5, opacity: 0.45 },
+      itemStyle: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 3 },
+      lineStyle: { color: 'gradient', curveness: 0.5, opacity: 0.42 },
       label: { color: '#0f172a', fontSize: 11, fontWeight: 'bold' }
     }] : []
   }, true)
@@ -940,6 +985,7 @@ function renderFunnelChart(funnelData: any) {
   chart.setOption({
     tooltip: {
       trigger: 'item',
+      ...CLINICAL_TOOLTIP_STYLE,
       formatter: '{a} <br/>{b} : <b>{c} 笔</b>'
     },
     legend: {
@@ -947,7 +993,7 @@ function renderFunnelChart(funnelData: any) {
       bottom: 0,
       itemWidth: 12,
       itemHeight: 12,
-      textStyle: { fontSize: 11 }
+      textStyle: { fontSize: 11, color: '#475569' }
     },
     series: [{
       name: '知情授权闭环漏斗',
@@ -971,12 +1017,12 @@ function renderFunnelChart(funnelData: any) {
         fontWeight: 'bold'
       },
       labelLine: { length: 10, lineStyle: { width: 1, type: 'solid' } },
-      itemStyle: { borderColor: '#fff', borderWidth: 1.5 },
+      itemStyle: { borderColor: '#fff', borderWidth: 1.5, borderRadius: 4 },
       data: [
-        { value: f.total, name: '发起跨院申请', itemStyle: { color: '#3b82f6' } },
-        { value: f.handled, name: '风控初筛通过', itemStyle: { color: '#8b5cf6' } },
-        { value: f.approved, name: '患者知情核准', itemStyle: { color: '#10b981' } },
-        { value: f.active, name: '链上授权固化', itemStyle: { color: '#f59e0b' } },
+        { value: f.total, name: '发起跨院申请', itemStyle: { color: '#0284c7' } },
+        { value: f.handled, name: '风控初筛通过', itemStyle: { color: '#0d9488' } },
+        { value: f.approved, name: '患者知情核准', itemStyle: { color: '#059669' } },
+        { value: f.active, name: '链上授权固化', itemStyle: { color: '#d97706' } },
       ]
     }]
   }, true)
@@ -992,8 +1038,8 @@ function renderFunnelChart(funnelData: any) {
   margin-bottom: 18px;
 }
 .page-title {
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 20px;
+  font-weight: 750;
   color: #0f172a;
 }
 .page-sub {
@@ -1005,7 +1051,7 @@ function renderFunnelChart(funnelData: any) {
   margin-bottom: 16px;
 }
 .metric-card {
-  border-radius: 8px;
+  border-radius: var(--mt-radius-md, 10px);
 }
 .metric-title {
   font-size: 13px;
@@ -1016,10 +1062,12 @@ function renderFunnelChart(funnelData: any) {
 .metric-num {
   font-size: 28px;
   font-weight: 800;
+  font-family: var(--mt-font-mono, monospace);
+  font-variant-numeric: tabular-nums;
   margin-bottom: 6px;
 }
 .text-primary { color: #0284c7; }
-.text-purple { color: #0369a1; }
+.text-purple { color: #0d9488; }
 .text-danger { color: #dc2626; }
 .text-success { color: #059669; }
 .metric-foot {
@@ -1027,7 +1075,7 @@ function renderFunnelChart(funnelData: any) {
   color: #64748b;
 }
 .chart-card {
-  border-radius: 8px;
+  border-radius: var(--mt-radius-md, 10px);
 }
 .chart-header-row {
   display: flex;
@@ -1052,11 +1100,11 @@ function renderFunnelChart(funnelData: any) {
 }
 
 .blockchain-status-card {
-  border-radius: 6px;
+  border-radius: var(--mt-radius-md, 10px);
   background: #ffffff;
   color: #0f172a;
   border: 1px solid #e2e8f0;
-  border-left: 4px solid var(--mt-primary, #0284c7);
+  border-left: 3px solid var(--mt-primary, #0284c7);
 }
 .mb-4 {
   margin-bottom: 16px;
@@ -1238,7 +1286,7 @@ function renderFunnelChart(funnelData: any) {
   border: 1px solid #a7f3d0;
   line-height: 1.5;
 }
-.text-amber { color: #f59e0b; }
+.text-amber { color: #d97706; }
 
 @keyframes pulse-green {
   0%, 100% {

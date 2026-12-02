@@ -1,12 +1,15 @@
 import asyncio
 import os
+import re
 import threading
 import time
+import uuid
 from typing import Any, Dict, List
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from agent import MedTrustAgent
 from tools import (
@@ -21,6 +24,33 @@ app = FastAPI(
     version="2.0.0",
 )
 
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    raw_id = (request.headers.get("X-Request-ID") or "").strip()
+    req_id = raw_id if _REQUEST_ID_PATTERN.match(raw_id) else uuid.uuid4().hex
+    request.state.request_id = req_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = req_id
+    return response
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request: Request, exc: HTTPException):
+    detail_str = str(exc.detail)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "code": exc.status_code,
+            "message": detail_str,
+            "detail": detail_str,
+            "data": None,
+        },
+    )
+
+
 # WP-04: 收紧 CORS——禁止 allow_origins=["*"] 与 allow_credentials=True 组合
 _default_origins = ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:8080"]
 _origins_raw = os.environ.get("MEDTRUST_CORS_ORIGINS", "")
@@ -33,7 +63,8 @@ app.add_middleware(
     allow_origins=allow_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
 
 agent = MedTrustAgent()
@@ -98,15 +129,20 @@ async def chat(req: ChatRequest, request: Request, authorization: str | None = H
     if not _check_rate_limit(rate_key):
         raise HTTPException(status_code=429, detail="AI 对话请求过于频繁，请稍后再试")
 
+    request_id = getattr(request.state, "request_id", "")
+
     # 3. 向 Go 统一安全网关实时核验会话有效性（拦截已登出黑名单、改密撤销与封禁账号）
-    ok, status_code, err_msg = await asyncio.to_thread(verify_session_with_gateway, token)
+    ok, status_code, err_msg = await asyncio.to_thread(verify_session_with_gateway, token, request_id)
     if not ok:
         raise HTTPException(status_code=status_code, detail=err_msg)
 
-    # 在工作线程中运行同步后端网关请求，防止阻塞 FastAPI 事件循环
-    res = await asyncio.to_thread(agent.run, req.message, token)
+    # 在工作线程中运行同步后端网关请求，防止阻塞 FastAPI 事件循环（入口已核验会话，透传 session_verified=True 避免重复请求）
+    res = await asyncio.to_thread(agent.run, req.message, token, True, request_id)
     if res.get("tool_status") == "AUTH_REJECTED":
         raise HTTPException(status_code=401, detail=res.get("reply", "Unauthorized"))
+
+    if isinstance(res, dict) and request_id:
+        res.setdefault("request_id", request_id)
 
     return {
         "code": 200,

@@ -117,6 +117,11 @@ func (r *EmergencyRepository) CountPendingAudits() int64 {
 }
 
 func (r *EmergencyRepository) ListEventsWithFilter(status string) ([]model.EmergencyAccessEvent, error) {
+	return r.ListEventsByFilter(status, 0, 500)
+}
+
+// ListEventsByFilter 查询紧急访问事件列表，支持 SQL 级 patientID 下推与安全返回上限
+func (r *EmergencyRepository) ListEventsByFilter(status string, patientID uint64, limit int) ([]model.EmergencyAccessEvent, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
@@ -124,8 +129,16 @@ func (r *EmergencyRepository) ListEventsWithFilter(status string) ([]model.Emerg
 	if status != "" {
 		query = query.Where("audit_status = ?", status)
 	}
+	if patientID > 0 {
+		query = query.Where("patient_id = ?", patientID)
+	}
+	if limit <= 0 {
+		limit = 500
+	} else if limit > 1000 {
+		limit = 1000
+	}
 	var list []model.EmergencyAccessEvent
-	err := query.Order("id desc").Find(&list).Error
+	err := query.Order("id desc").Limit(limit).Find(&list).Error
 	return list, err
 }
 
@@ -167,7 +180,7 @@ func (r *EmergencyRepository) FindRecentActiveEvent(doctorID, patientID, recordI
 		return nil, errors.New("database not initialized")
 	}
 	var activeEvt model.EmergencyAccessEvent
-	if err := DB.Where("doctor_id = ? AND patient_id = ? AND record_id = ? AND created_at >= ? AND audit_status != 'CLOSED_VIOLATION'",
+	if err := DB.Where("doctor_id = ? AND patient_id = ? AND record_id = ? AND created_at >= ? AND audit_status != 'CLOSED_VIOLATION' AND patient_feedback != 'OBJECTED'",
 		doctorID, patientID, recordID, windowStart).First(&activeEvt).Error; err != nil {
 		return nil, err
 	}

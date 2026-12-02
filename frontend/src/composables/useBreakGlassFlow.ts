@@ -6,6 +6,7 @@
  */
 import { ref, computed, watch, type Ref } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
+import { isErrorToastShown } from '../utils/passwordPolicy'
 import {
   createAccessRequestApi,
   getCaptchaApi,
@@ -40,6 +41,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
   const riskDecisionReason = ref('')
   const riskDecisionReqNo = ref('')
 
+  const submittingAccess = ref(false)
   const submittingBG = ref(false)
   const submittingConsent = ref(false)
 
@@ -118,6 +120,8 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
    * allowed → 直接放行；PENDING_CONFIRM → 知情/密钥；REJECTED → 仅破窗。
    */
   async function submitAccessRequest(row: MedicalRecordRow, accessPurpose = '跨机构连续性病史调阅与急诊救治') {
+    if (submittingAccess.value) return
+    submittingAccess.value = true
     target.value = row
     interceptRiskEval.value = null
 
@@ -203,9 +207,11 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
         interceptRiskEval.value = catchEval
         patientKey.value = ''
         breakGlassVisible.value = true
-      } else {
+      } else if (!isErrorToastShown(err)) {
         ElMessage.error(err?.message || '访问控制请求失败')
       }
+    } finally {
+      submittingAccess.value = false
     }
   }
 
@@ -248,7 +254,9 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
       }
     } catch (err: any) {
       fetchUnlockCaptcha()
-      ElMessage.error(err?.response?.data?.message || err?.message || '患者授权密钥或验证码校验失败')
+      if (!isErrorToastShown(err)) {
+        ElMessage.error(err?.response?.data?.message || err?.message || '患者授权密钥或验证码校验失败')
+      }
     } finally {
       unlockingByKey.value = false
     }
@@ -278,7 +286,9 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
         breakGlassVisible.value = false
       }
     } catch (err: any) {
-      ElMessage.error(err?.message || '发起知情授权申请失败')
+      if (!isErrorToastShown(err)) {
+        ElMessage.error(err?.message || '发起知情授权申请失败')
+      }
     } finally {
       submittingConsent.value = false
     }
@@ -318,11 +328,23 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
         options.onRefresh?.()
       }
     } catch (err: any) {
-      ElMessage.error(err?.message || '紧急放行申请失败')
+      if (!isErrorToastShown(err)) {
+        ElMessage.error(err?.message || '紧急放行申请失败')
+      }
     } finally {
       submittingBG.value = false
     }
   }
+
+  watch(breakGlassVisible, (visible) => {
+    if (!visible) {
+      patientKey.value = ''
+      unlockCaptchaAnswer.value = ''
+      bgForm.value.description = ''
+      bgForm.value.doctor_confirmed = false
+      consentForm.value.purpose = '门诊专科联合随访评估与既往慢病复核，需调阅外院历史健康档案与用药史'
+    }
+  })
 
   return {
     breakGlassVisible,
@@ -331,6 +353,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
     riskDecisionReason,
     riskDecisionReqNo,
     displayRiskScore,
+    submittingAccess,
     submittingBG,
     submittingConsent,
     accessChannel,

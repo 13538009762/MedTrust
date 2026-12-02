@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
@@ -76,14 +77,14 @@ func (ctrl *SupervisorController) ListEmergencyEvents(c *gin.Context) {
 	status := c.Query("status")
 	role := c.GetString("role")
 	userID := c.GetUint64("user_id")
-	rawList, _ := repository.DefaultEmergencyRepository.ListEventsWithFilter(status)
-
-	var list []model.EmergencyAccessEvent
-	for _, ev := range rawList {
-		if role == "patient" && ev.PatientID != userID {
-			continue
-		}
-		list = append(list, ev)
+	var patientFilterID uint64
+	if role == "patient" {
+		patientFilterID = userID
+	}
+	list, err := repository.DefaultEmergencyRepository.ListEventsByFilter(status, patientFilterID, 500)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "查询紧急访问事件失败: " + err.Error()})
+		return
 	}
 
 	// WP-13: 先单遍收集外键 ID，再批量 WHERE id IN 查询，内存组装展示字段 (消除 N+1)
@@ -106,19 +107,29 @@ func (ctrl *SupervisorController) ListEmergencyEvents(c *gin.Context) {
 	recMap := loadRecordsBatch(recordIDSet)
 	hospMap := loadHospitalsBatch(hospIDSet)
 
-	// WP-13: 基于已加载的内存切片预计算每位医生在各事件点 1 小时窗口内的破窗次数，
-	// 供零 SQL 版规则初筛 EvaluateRulePreScreenWithCount 使用（消除循环内逐条 COUNT(*) 查询）
+	// Batch 2: 按医生分组时间排序后双指针滑窗，在 O(N log N) 内计算每位医生在 [t-1h, t] 窗口期内的破窗次数
 	burstCountMap := make(map[int]int64, len(list)*2)
+	docEvents := make(map[uint64][]int)
 	for i := range list {
-		windowStart := list[i].CreatedAt.Add(-1 * time.Hour)
-		var bursts int64
-		for j := range list {
-			if list[j].DoctorID == list[i].DoctorID &&
-				!list[j].CreatedAt.Before(windowStart) && !list[j].CreatedAt.After(list[i].CreatedAt) {
-				bursts++
+		docEvents[list[i].DoctorID] = append(docEvents[list[i].DoctorID], i)
+	}
+	for _, indices := range docEvents {
+		sort.Slice(indices, func(a, b int) bool {
+			return list[indices[a]].CreatedAt.Before(list[indices[b]].CreatedAt)
+		})
+		left := 0
+		upper := 0
+		for pos := 0; pos < len(indices); pos++ {
+			curTime := list[indices[pos]].CreatedAt
+			windowStart := curTime.Add(-1 * time.Hour)
+			for left < len(indices) && list[indices[left]].CreatedAt.Before(windowStart) {
+				left++
 			}
+			for upper < len(indices) && !list[indices[upper]].CreatedAt.After(curTime) {
+				upper++
+			}
+			burstCountMap[indices[pos]] = int64(upper - left)
 		}
-		burstCountMap[i] = bursts
 	}
 
 	for i := range list {

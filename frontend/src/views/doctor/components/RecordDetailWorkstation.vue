@@ -182,7 +182,7 @@
               <span class="crypto-dot" />
               <span>区块链存证与信封加密凭证 (数字证书)</span>
             </div>
-            <el-tag size="small" type="success" effect="dark" class="crypto-tag">联盟链共识已上链</el-tag>
+            <el-tag size="small" type="success" effect="light" class="crypto-tag">联盟链共识已上链</el-tag>
           </div>
 
           <div class="crypto-body">

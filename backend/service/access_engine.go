@@ -3,7 +3,9 @@ package service
 import (
 	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"medtrust-backend/model"
@@ -67,17 +69,22 @@ func (p *DBAccessHistoryProvider) GetHistoricalViolationCount(doctorID uint64, d
 
 func (p *DBAccessHistoryProvider) GetDoctorStatus(doctorID uint64) string {
 	if !isRepoInit() {
-		return "NORMAL"
+		return "RESTRICTED"
 	}
 	status, err := repository.DefaultUserRepository.FindUserStatusByID(doctorID)
 	if err != nil {
-		return "NORMAL"
+		if repository.IsRecordNotFound(err) {
+			return "NORMAL"
+		}
+		log.Printf("[AccessEngine] ⚠️ 查询医生状态失败 (fail-closed -> RESTRICTED) doctor_id=%d err=%v", doctorID, err)
+		return "RESTRICTED"
 	}
 	return status
 }
 
 type AccessEngine struct {
 	riskEngine *risk.RiskEngine
+	clockMu    sync.RWMutex
 	nowFunc    func() time.Time
 }
 
@@ -100,10 +107,25 @@ func (e *AccessEngine) SetClock(fn func() time.Time) {
 	if e == nil {
 		return
 	}
+	e.clockMu.Lock()
 	e.nowFunc = fn
+	e.clockMu.Unlock()
 	if e.riskEngine != nil {
 		e.riskEngine.SetClock(fn)
 	}
+}
+
+func (e *AccessEngine) currentTime() time.Time {
+	if e == nil {
+		return time.Now()
+	}
+	e.clockMu.RLock()
+	fn := e.nowFunc
+	e.clockMu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
 }
 
 func (e *AccessEngine) GetRiskEngine() *risk.RiskEngine {
@@ -323,13 +345,25 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 	// Decision D1 (ABAC 环境属性校验): 医疗机构启停状态核验
 	if user.HospitalID > 0 {
 		docHosp, hospErr := repository.DefaultUserRepository.FindHospitalByID(user.HospitalID)
-		if hospErr == nil && docHosp.Status == 0 {
+		if hospErr != nil {
+			if repository.IsRecordNotFound(hospErr) {
+				return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "机构状态异常：调阅医生所属医疗机构不存在"}, nil
+			}
+			return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "机构状态核验异常，为保障安全已拒绝访问"}, fmt.Errorf("核验调阅医生所属医疗机构失败: %w", hospErr)
+		}
+		if docHosp == nil || docHosp.Status == 0 {
 			return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "机构已停用：调阅医生所属医疗机构已暂停接入"}, nil
 		}
 	}
 	if record.HospitalID > 0 {
 		recHosp, hospErr2 := repository.DefaultUserRepository.FindHospitalByID(record.HospitalID)
-		if hospErr2 == nil && recHosp.Status == 0 {
+		if hospErr2 != nil {
+			if repository.IsRecordNotFound(hospErr2) {
+				return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "机构状态异常：目标病历归属医疗机构不存在"}, nil
+			}
+			return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "机构状态核验异常，为保障安全已拒绝访问"}, fmt.Errorf("核验病历归属医疗机构失败: %w", hospErr2)
+		}
+		if recHosp == nil || recHosp.Status == 0 {
 			return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "机构已停用：目标病历归属医疗机构已暂停接入"}, nil
 		}
 	}
@@ -352,13 +386,10 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "该医生账号已被监管限制跨机构调阅权限"}, nil
 	}
 
-	now := time.Now()
-	if e.nowFunc != nil {
-		now = e.nowFunc()
-	}
+	now := e.currentTime()
 	auths, authsErr := repository.DefaultAuthPolicyRepository.ListAuthorizations(record.PatientID, "ACTIVE")
 	if authsErr != nil {
-		auths = []model.Authorization{}
+		return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "授权策略校验异常，为保障隐私安全拒绝访问"}, fmt.Errorf("查询患者有效授权策略失败: %w", authsErr)
 	}
 	hasConsent, isAllDoctorsConsent := repository.EvaluateConsentInAuthorizations(auths, user.ID, user.HospitalID, req.RecordID, now)
 

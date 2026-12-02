@@ -117,8 +117,8 @@
 }
 
 .box-card {
-  border-radius: 6px;
-  border: 1px solid rgba(226, 232, 240, 0.8);
+  border-radius: var(--mt-radius-md, 10px);
+  border: 1px solid var(--mt-border-base, #e2e8f0);
 }
 
 .mb-4 {
@@ -164,7 +164,7 @@
 
 .search-tip {
   font-size: 12px;
-  color: #6366f1;
+  color: var(--mt-primary, #0284c7);
 }
 
 .patient-cell {
@@ -244,11 +244,11 @@
 
 .p-name {
   font-weight: 700;
-  color: #4f46e5;
+  color: var(--mt-primary-hover, #0369a1);
 }
 
 .mono {
-  font-family: monospace;
+  font-family: var(--mt-font-mono, monospace);
 }
 
 .clinical-structured-table {
@@ -298,11 +298,11 @@
 
 .full-summary-pre {
   white-space: pre-wrap;
-  background: #faf5ff;
-  border: 1px solid #f3e8ff;
-  padding: 10px;
-  border-radius: 6px;
-  color: #581c87;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: #075985;
   font-family: inherit;
   margin: 0;
   line-height: 1.6;
@@ -318,8 +318,8 @@
 }
 
 .tx-hash {
-  font-family: monospace;
-  color: #4338ca;
+  font-family: var(--mt-font-mono, monospace);
+  color: var(--mt-primary-hover, #0369a1);
   font-weight: 600;
 }
 
@@ -340,8 +340,8 @@
 
 /* 患者历史所有检查单与影像概览卡片 */
 .patient-exams-card {
-  border-radius: 6px;
-  border: 1px solid #c7d2fe;
+  border-radius: var(--mt-radius-md, 10px);
+  border: 1px solid #bae6fd;
   background: #ffffff;
 }
 
@@ -357,7 +357,7 @@
   display: flex;
   align-items: center;
   font-size: 15px;
-  color: #1e1b4b;
+  color: #0f172a;
 }
 
 .pec-icon {
@@ -379,21 +379,21 @@
 
 .pec-item-card {
   border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 14px 16px;
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 15px 17px;
   background: #ffffff;
   cursor: pointer;
-  transition: all 0.25s ease;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.04);
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.04));
 }
 
 .pec-item-card:hover {
   transform: translateY(-2px);
-  border-color: #6366f1;
-  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.12);
+  border-color: var(--mt-primary, #0284c7);
+  box-shadow: 0 6px 18px rgba(2, 132, 199, 0.1);
 }
 
 .pec-item-card.has-access {
@@ -622,21 +622,21 @@
 
 .findings-toggle-btn {
   font-size: 11px;
-  color: #4f46e5;
+  color: var(--mt-primary, #0284c7);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(79, 70, 229, 0.05);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #f0f9ff;
   transition: all 0.2s;
   user-select: none;
 }
 
 .findings-toggle-btn:hover {
-  background: rgba(79, 70, 229, 0.12);
-  color: #3730a3;
+  background: #e0f2fe;
+  color: var(--mt-primary-hover, #0369a1);
 }
 
 .findings-list-panel {
@@ -866,7 +866,7 @@
 
 /* 表格头部与自定义列工具条 */
 .table-wrapper-card {
-  border-radius: 6px;
+  border-radius: var(--mt-radius-md, 10px);
 }
 
 .table-pagination-wrapper {
@@ -884,27 +884,27 @@
   border-radius: 8px;
 }
 
-/* 强制露出高对比度、宽 10px 的醒目水平滚动条，小屏和笔记本缩放下随时可直接抓取拖拽 */
+/* 精致轻量化水平滚动条 */
 :deep(.cross-query-table .el-scrollbar__bar.is-horizontal) {
-  height: 10px !important;
-  opacity: 1 !important;
+  height: 6px !important;
+  opacity: 0.85 !important;
   display: block !important;
-  background: rgba(226, 232, 240, 0.95) !important;
-  border-radius: 6px !important;
+  background: transparent !important;
+  border-radius: 9999px !important;
   z-index: 10 !important;
-  bottom: 0 !important;
+  bottom: 2px !important;
 }
 
 :deep(.cross-query-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb) {
-  background: #64748b !important;
-  border-radius: 6px !important;
-  height: 10px !important;
+  background: #cbd5e1 !important;
+  border-radius: 9999px !important;
+  height: 6px !important;
   cursor: grab !important;
 }
 
 :deep(.cross-query-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb:hover),
 :deep(.cross-query-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb:active) {
-  background: #334155 !important;
+  background: #94a3b8 !important;
   cursor: grabbing !important;
 }
 
@@ -912,19 +912,19 @@
 :deep(.cross-query-table .el-scrollbar__wrap) {
   overflow-x: auto !important;
   scrollbar-width: thin !important;
-  scrollbar-color: #64748b #f1f5f9 !important;
+  scrollbar-color: #cbd5e1 transparent !important;
 }
 
 :deep(.cross-query-table .el-table__body-wrapper::-webkit-scrollbar),
 :deep(.cross-query-table .el-scrollbar__wrap::-webkit-scrollbar) {
-  height: 10px !important;
-  background-color: #f1f5f9 !important;
+  height: 6px !important;
+  background-color: transparent !important;
 }
 
 :deep(.cross-query-table .el-table__body-wrapper::-webkit-scrollbar-thumb),
 :deep(.cross-query-table .el-scrollbar__wrap::-webkit-scrollbar-thumb) {
-  background-color: #64748b !important;
-  border-radius: 6px !important;
+  background-color: #cbd5e1 !important;
+  border-radius: 9999px !important;
 }
 
 .cross-search-input {
@@ -945,7 +945,7 @@
   display: flex;
   align-items: center;
   font-size: 15px;
-  color: #1e1b4b;
+  color: #0f172a;
 }
 
 .tch-icon {
@@ -1148,8 +1148,8 @@
 }
 
 .pk-captcha-img-container:hover {
-  border-color: #10b981;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.2);
+  border-color: var(--mt-primary, #0284c7);
+  box-shadow: var(--mt-focus-ring, 0 0 0 3px rgba(2, 132, 199, 0.12));
   transform: translateY(-1px);
 }
 
@@ -1161,7 +1161,7 @@
 
 .pk-captcha-loading {
   font-size: 12px;
-  color: #10b981;
+  color: var(--mt-primary, #0284c7);
   font-weight: 500;
 }
 

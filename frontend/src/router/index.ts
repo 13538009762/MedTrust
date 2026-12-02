@@ -80,6 +80,21 @@ router.beforeEach((to, _from, next) => {
       return
     }
   }
+  // 首次登录/临时密码账号强制引导至个人中心完成改密
+  if (auth.token && auth.user?.must_change_pwd && to.path !== '/personal' && to.name !== 'login') {
+    next('/personal')
+    return
+  }
+  // 医技账号（tech_*）仅开放检验影像回传工作台，禁止进入临床接诊与跨院调阅页面
+  if (
+    auth.token &&
+    auth.user?.role === 'doctor' &&
+    auth.user?.username?.startsWith('tech_') &&
+    ['doctor-records', 'doctor-patient-search', 'doctor-query-scope'].includes(String(to.name || ''))
+  ) {
+    next('/doctor/lab-center')
+    return
+  }
   // 角色准入：路由声明了 meta.roles 时，非授权角色一律重定向到自己的工作台。
   // 注意这只是 UX 层防护，数据安全仍由后端 RBAC 兜底（后端拒绝时接口返回 403）。
   const allowedRoles = to.meta.roles as string[] | undefined

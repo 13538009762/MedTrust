@@ -199,18 +199,9 @@
             <div v-if="auth.user?.role === 'patient'" class="field-item">
               <span class="field-label">跨院病历调阅专属密钥</span>
               <div class="field-val contact-val">
-                <span class="font-mono font-bold" :style="{ color: showKeyPlain ? '#059669' : '#64748b' }">
-                  {{ showKeyPlain ? (auth.user?.medical_key || '已加密保护（未保存明文）') : '••••••' }}
+                <span class="font-mono font-bold" style="color: #64748b">
+                  {{ auth.user?.has_medical_key ? '已开启加密保护（未保存明文）' : '••••••' }}
                 </span>
-                <el-button
-                  v-if="auth.user?.medical_key"
-                  link
-                  type="primary"
-                  size="small"
-                  :icon="showKeyPlain ? View : Hide"
-                  @click="showKeyPlain = !showKeyPlain"
-                  :title="showKeyPlain ? '隐藏密钥' : '显示明文密钥'"
-                />
                 <el-button
                   type="success"
                   link
@@ -285,6 +276,7 @@
       width="540px"
       class="personal-edit-dialog"
       :close-on-click-modal="false"
+      @close="editFormRef?.clearValidate()"
     >
       <el-alert
         title="提示：更新手机号或身份证号后，跨机构就诊检索与急救调阅推送将立即同步更新生效。"
@@ -294,12 +286,12 @@
         class="mb-3"
       />
 
-      <el-form :model="editForm" label-position="top" class="edit-form">
-        <el-form-item label="真实姓名" required>
+      <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-position="top" class="edit-form">
+        <el-form-item label="真实姓名" prop="real_name" required>
           <el-input v-model="editForm.real_name" placeholder="请输入真实姓名" :prefix-icon="User" />
         </el-form-item>
 
-        <el-form-item label="18位居民身份证号（跨院防同名混淆精准主键）" required>
+        <el-form-item label="18位居民身份证号（跨院防同名混淆精准主键）" prop="id_card" required>
           <el-input 
             v-model="editForm.id_card" 
             placeholder="请输入18位身份证号" 
@@ -309,7 +301,7 @@
           <div class="form-tip">用于跨医院就诊调阅时精准唯一定位健康档案，杜绝同名混淆</div>
         </el-form-item>
 
-        <el-form-item label="11位手机号码（接收 Break-Glass 抢救知情推送）" required>
+        <el-form-item label="11位手机号码（接收 Break-Glass 抢救知情推送）" prop="phone" required>
           <el-input 
             v-model="editForm.phone" 
             placeholder="请输入11位手机号" 
@@ -339,6 +331,7 @@
       width="460px"
       class="personal-pass-dialog"
       :close-on-click-modal="false"
+      @close="resetPassForm"
     >
       <el-form :model="passForm" label-position="top">
         <el-form-item label="原登录密码" required>
@@ -387,6 +380,7 @@
       width="480px"
       class="personal-pass-dialog"
       :close-on-click-modal="false"
+      @close="resetMedicalKeyForm"
     >
       <el-alert
         title="关于跨院病历调阅专属密钥"
@@ -653,10 +647,10 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { 
-  User, Edit, Lock, Camera, CopyDocument, CreditCard, Iphone, Key, View, Hide, 
+  User, Edit, Lock, Camera, CopyDocument, CreditCard, Iphone, Key, 
   UploadFilled, RefreshRight, Refresh, Picture, Check, InfoFilled 
 } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { updateAvatarApi, updateProfileApi, updatePasswordApi, updateMedicalKeyApi } from '../api'
 import { getRoleTagType, getRoleName, presetAvatars } from '@/utils/userProfileUtils'
 import { validatePasswordStrength, isErrorToastShown, extractApiErrorMessage } from '@/utils/passwordPolicy'
@@ -730,9 +724,23 @@ function handleFileDrop(event: DragEvent) {
   }
 }
 
+const ALLOWED_AVATAR_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+])
+
 function processSelectedImage(file: File) {
-  if (!file.type.startsWith('image/')) {
-    ElMessage.warning('请选择图片格式文件 (PNG, JPG, WebP, GIF 等)')
+  const lowerName = (file.name || '').toLowerCase()
+  const mime = (file.type || '').toLowerCase()
+  if (mime === 'image/svg+xml' || lowerName.endsWith('.svg') || lowerName.endsWith('.svgz')) {
+    ElMessage.warning('出于安全合规要求，禁止上传 SVG 矢量图像，请选择 PNG、JPG、WebP 或 GIF 图片')
+    return
+  }
+  if (!ALLOWED_AVATAR_MIME_TYPES.has(mime)) {
+    ElMessage.warning('仅支持上传 PNG、JPG、WebP、GIF 格式图片')
     return
   }
   if (file.size > 8 * 1024 * 1024) {
@@ -896,6 +904,7 @@ async function copyText(text?: string, label = '内容') {
 
 // ── 编辑个人资料 ─────────────────────────────
 const editVisible = ref(false)
+const editFormRef = ref<FormInstance>()
 const savingProfile = ref(false)
 const editForm = ref({
   real_name: '',
@@ -904,24 +913,37 @@ const editForm = ref({
   title: '',
 })
 
+const ID_CARD_REGEX = /^[1-9]\d{5}(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]$/
+const PHONE_REGEX = /^1[3-9]\d{9}$/
+
+const editRules: FormRules = {
+  real_name: [{ required: true, message: '请输入真实姓名', trigger: 'blur' }],
+  id_card: [
+    { required: true, message: '请输入18位身份证号', trigger: 'blur' },
+    { pattern: ID_CARD_REGEX, message: '请输入合法的18位居民身份证号码', trigger: 'blur' },
+  ],
+  phone: [
+    { required: true, message: '请输入11位手机号', trigger: 'blur' },
+    { pattern: PHONE_REGEX, message: '请输入合法的11位中国大陆手机号码', trigger: 'blur' },
+  ],
+}
+
 function openEditDialog() {
   if (!auth.user) return
   editForm.value = {
     real_name: auth.user.real_name || '',
     phone: auth.user.phone || '',
-    id_card: (auth.user as any).id_card || '',
+    id_card: (auth.user as { id_card?: string }).id_card || '',
     title: auth.user.title || '',
   }
   editVisible.value = true
 }
 
 async function handleSaveProfile() {
-  if (!editForm.value.real_name.trim()) {
-    ElMessage.warning('真实姓名不能为空')
-    return
-  }
-  if (!editForm.value.phone.trim()) {
-    ElMessage.warning('手机号不能为空')
+  try {
+    const valid = await editFormRef.value?.validate()
+    if (valid === false) return
+  } catch {
     return
   }
 
@@ -934,8 +956,10 @@ async function handleSaveProfile() {
       auth.setUser(res.data)
       editVisible.value = false
     }
-  } catch (err: any) {
-    ElMessage.error(err?.message || '更新个人资料失败')
+  } catch (err: unknown) {
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(extractApiErrorMessage(err, '更新个人资料失败'))
+    }
   } finally {
     savingProfile.value = false
   }
@@ -950,12 +974,16 @@ const passForm = ref({
   confirm_password: '',
 })
 
-function openPassDialog() {
+function resetPassForm() {
   passForm.value = {
     old_password: '',
     new_password: '',
     confirm_password: '',
   }
+}
+
+function openPassDialog() {
+  resetPassForm()
   passVisible.value = true
 }
 
@@ -982,6 +1010,9 @@ async function handleSavePassword() {
     })
     if (res.code === 200) {
       ElMessage.success('登录密码已成功更新，请牢记新密码！')
+      if (auth.user) {
+        auth.setUser({ ...auth.user, must_change_pwd: false })
+      }
       passVisible.value = false
     } else {
       ElMessage.error(res?.message || '修改密码失败')
@@ -996,7 +1027,6 @@ async function handleSavePassword() {
 }
 
 // ── 跨院病历调阅专属密钥 ───────────────────
-const showKeyPlain = ref(false)
 const medicalKeyVisible = ref(false)
 const savingMedicalKey = ref(false)
 const medicalKeyForm = ref({
@@ -1005,12 +1035,16 @@ const medicalKeyForm = ref({
   confirm_key: '',
 })
 
-function openMedicalKeyDialog() {
+function resetMedicalKeyForm() {
   medicalKeyForm.value = {
     old_key: '',
     new_key: '',
     confirm_key: '',
   }
+}
+
+function openMedicalKeyDialog() {
+  resetMedicalKeyForm()
   medicalKeyVisible.value = true
 }
 
@@ -1037,7 +1071,7 @@ async function handleSaveMedicalKey() {
     if (res.code === 200) {
       ElMessage.success(res.message || '病历调阅专属密钥已成功更新！')
       if (auth.user) {
-        auth.setUser({ ...auth.user, medical_key: medicalKeyForm.value.new_key })
+        auth.setUser({ ...auth.user, has_medical_key: true })
       }
       medicalKeyVisible.value = false
     } else {

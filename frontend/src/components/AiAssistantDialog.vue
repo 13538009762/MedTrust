@@ -31,7 +31,7 @@
             :class="['chat-bubble', msg.sender === 'user' ? 'user-msg' : 'ai-msg']"
           >
             <div class="sender-avatar">
-              <el-avatar v-if="msg.sender === 'user'" :size="32" :src="auth.user?.avatar" style="background: #8b5cf6">
+              <el-avatar v-if="msg.sender === 'user'" :size="32" :src="auth.user?.avatar" style="background: #0284c7">
                 我
               </el-avatar>
               <img v-else src="/emblem.png" class="ai-msg-avatar" alt="MedTrust AI" />
@@ -43,10 +43,16 @@
               <details v-if="msg.tool_trace && msg.tool_trace.length" class="tool-trace-block mt-3">
                 <summary class="trace-header cursor-pointer">
                   <div class="trace-header-left">
-                    <el-icon class="text-indigo-600 mr-1"><Connection /></el-icon>
+                    <el-icon class="text-sky-600 mr-1"><Connection /></el-icon>
                     <span class="trace-header-title">安全网关鉴权轨迹（共 {{ msg.tool_trace.length }} 步 · 点击展开详情）</span>
                   </div>
-                  <el-tag size="small" type="success" effect="plain">权限校验通过</el-tag>
+                  <el-tag
+                    size="small"
+                    :type="getTraceSummaryBadge(msg.tool_trace).type"
+                    effect="light"
+                  >
+                    {{ getTraceSummaryBadge(msg.tool_trace).text }}
+                  </el-tag>
                 </summary>
                 <div class="trace-items-list mt-2">
                   <div
@@ -60,7 +66,7 @@
                       <el-tag
                         size="small"
                         :type="trace.status_code === 200 ? 'success' : 'danger'"
-                        effect="dark"
+                        :effect="trace.status_code === 200 ? 'light' : 'dark'"
                       >
                         HTTP {{ trace.status_code }} · {{ trace.auth_check === 'PASSED' ? '网关核准' : '网关拦截' }}
                       </el-tag>
@@ -71,18 +77,18 @@
                         <code class="val-mono">{{ trace.endpoint }}</code>
                       </div>
                       <div class="meta-row" v-if="trace.gate1_guard">
-                        <span class="lbl font-bold" style="color: #4338ca;">关卡1 (规则守门):</span>
-                        <span class="val-text" :class="trace.status_code === 200 ? 'text-emerald-700' : 'text-rose-700'">
+                        <span class="lbl font-bold" style="color: #0369a1;">关卡1 (规则守门):</span>
+                        <span class="val-text" :class="trace.status_code === 200 ? 'text-emerald-700' : 'text-red-600'">
                           {{ trace.gate1_guard }}
                         </span>
                       </div>
                       <div class="meta-row" v-if="trace.gate2_semantic">
-                        <span class="lbl font-bold" style="color: #7e22ce;">关卡2 (受控提炼):</span>
-                        <span class="val-text text-purple-800">{{ trace.gate2_semantic }}</span>
+                        <span class="lbl font-bold" style="color: #0d9488;">关卡2 (受控提炼):</span>
+                        <span class="val-text text-slate-700">{{ trace.gate2_semantic }}</span>
                       </div>
                       <div class="meta-row" v-if="trace.gate3_post_check">
-                        <span class="lbl font-bold" style="color: #0f766e;">关卡3 (后置核验):</span>
-                        <span class="val-text text-teal-800">{{ trace.gate3_post_check }}</span>
+                        <span class="lbl font-bold" style="color: #047857;">关卡3 (后置核验):</span>
+                        <span class="val-text text-emerald-700">{{ trace.gate3_post_check }}</span>
                       </div>
                       <div class="meta-row" v-if="!trace.gate1_guard">
                         <span class="lbl">访问控制审查:</span>
@@ -150,6 +156,7 @@
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import axios from 'axios'
 import { Search, CircleCheck, Loading, Connection } from '@element-plus/icons-vue'
+import { aiChatApi } from '../api'
 import { useAuthStore } from '../stores/auth'
 
 const visible = ref(false)
@@ -238,6 +245,19 @@ function cancelRequest() {
   loading.value = false
 }
 
+function getTraceSummaryBadge(traceList?: ToolTraceItem[]): { type: 'success' | 'warning' | 'danger'; text: string } {
+  if (!traceList || traceList.length === 0) {
+    return { type: 'success', text: '全部权限校验通过' }
+  }
+  if (traceList.some((t) => t.status_code !== 200 || t.auth_check?.startsWith('INTERCEPTED'))) {
+    return { type: 'danger', text: '存在合规拦截' }
+  }
+  if (traceList.some((t) => t.auth_check === 'PARTIAL_MASKED_BY_GATEKEEPER')) {
+    return { type: 'warning', text: '部分脱敏放行' }
+  }
+  return { type: 'success', text: '全部权限校验通过' }
+}
+
 onUnmounted(() => {
   cancelRequest()
 })
@@ -262,24 +282,13 @@ async function handleSend() {
   activeAbort = controller
 
   try {
-    const aiChatUrl = `${(import.meta.env.VITE_AI_BASE_URL || '/api/v1/ai').replace(/\/$/, '')}/chat`
-    const res = await axios.post(
-      aiChatUrl,
-      { message: query },
-      {
-        headers: {
-          Authorization: `Bearer ${auth.token}`,
-        },
-        timeout: 30000,
-        signal: controller.signal,
-      }
-    )
+    const res = await aiChatApi(query, { signal: controller.signal })
 
-    if (res.data?.code === 200) {
-      const data = res.data.data || {}
+    if (res?.code === 200) {
+      const data = res.data || {}
       messages.value.push({
         sender: 'ai',
-        text: data.reply || res.data.message || '已处理您的请求',
+        text: data.reply || res.message || '已处理您的请求',
         tool: data.tool_called,
         tool_status: data.tool_status,
         tool_trace: data.tool_trace || [],
@@ -287,24 +296,33 @@ async function handleSend() {
     } else {
       messages.value.push({
         sender: 'ai',
-        text: '抱歉，未能获得响应：' + (res.data?.message || '未知异常'),
+        text: '抱歉，未能获得响应：' + (res?.message || '未知异常'),
       })
     }
   } catch (err: unknown) {
-    if (axios.isCancel(err)) {
+    const apiErr = err as {
+      code?: number | string
+      message?: string
+      detail?: string
+      response?: { status?: number; data?: { detail?: string; message?: string } }
+    }
+    if (axios.isCancel(err) || apiErr?.code === 'ERR_CANCELED') {
       messages.value.push({ sender: 'ai', text: '已停止本次检索请求。' })
       return
     }
     let errMsg = '智能检索服务暂时繁忙或不可达，请稍后重试。'
-    if (axios.isAxiosError(err)) {
-      const detail = err.response?.data?.detail || err.response?.data?.message
-      if (err.response?.status === 401) {
-        errMsg = `会话鉴权未通过 (${detail || '请重新登录后再试'})`
-      } else if (err.response?.status === 403) {
-        errMsg = `当前账号无权执行该项数据查询（${detail || '已由安全网关合规拦截'}）`
-      } else if (detail) {
-        errMsg = `服务提示：${detail}`
-      }
+    const status = apiErr?.response?.status ?? (typeof apiErr?.code === 'number' ? apiErr.code : undefined)
+    const detail =
+      apiErr?.response?.data?.detail ||
+      apiErr?.response?.data?.message ||
+      apiErr?.detail ||
+      apiErr?.message
+    if (status === 401) {
+      errMsg = `会话鉴权未通过 (${detail || '请重新登录后再试'})`
+    } else if (status === 403) {
+      errMsg = `当前账号无权执行该项数据查询（${detail || '已由安全网关合规拦截'}）`
+    } else if (detail) {
+      errMsg = `服务提示：${detail}`
     }
     messages.value.push({
       sender: 'ai',
@@ -336,18 +354,19 @@ function scrollToBottom() {
   z-index: 1999;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
-  background: var(--mt-primary, #0284c7);
+  gap: 7px;
+  padding: 10px 18px;
+  background: linear-gradient(135deg, #0f172a 0%, #0369a1 100%);
   color: #ffffff;
-  border-radius: 6px;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
-  border: 1px solid var(--mt-primary-hover, #0369a1);
+  border-radius: 9999px;
+  box-shadow: 0 8px 24px -4px rgba(2, 132, 199, 0.35), 0 2px 6px rgba(15, 23, 42, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   cursor: pointer;
-  transition: background-color 0.2s ease;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 .ai-float-badge:hover {
-  background: var(--mt-primary-hover, #0369a1);
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px -4px rgba(2, 132, 199, 0.45), 0 4px 10px rgba(15, 23, 42, 0.2);
 }
 .badge-text {
   font-weight: 600;
@@ -358,10 +377,10 @@ function scrollToBottom() {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 8px 12px;
   background: #ecfdf5;
   border: 1px solid #a7f3d0;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #047857;
   font-size: 12px;
   margin-bottom: 12px;
@@ -369,7 +388,7 @@ function scrollToBottom() {
 .chat-messages {
   height: min(380px, 52vh);
   overflow-y: auto;
-  padding: 12px 4px;
+  padding: 12px 6px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -394,10 +413,11 @@ function scrollToBottom() {
 .bubble-content {
   background: #f1f5f9;
   padding: 10px 14px;
-  border-radius: 6px;
+  border-radius: 10px;
   font-size: 13.5px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: #1e293b;
+  box-shadow: var(--mt-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.03));
 }
 .user-msg .bubble-content {
   background: var(--mt-primary, #0284c7);
@@ -500,7 +520,8 @@ function scrollToBottom() {
 }
 .prompt-chip {
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: 9999px;
+  padding: 2px 10px;
   font-size: 12px;
   transition: all 0.2s;
 }

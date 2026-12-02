@@ -130,6 +130,11 @@
           <span>我的信息与设置</span>
         </el-menu-item>
       </el-menu>
+
+      <div v-if="!isCollapse" class="sidebar-trust-footer">
+        <span class="stf-dot"></span>
+        <span class="stf-text">AES-256-GCM · Fabric 2.5 可信底座</span>
+      </div>
     </el-aside>
 
     <el-container class="main-container">
@@ -138,46 +143,76 @@
           <el-icon class="collapse-btn" @click="isCollapse = !isCollapse">
             <component :is="isCollapse ? Expand : Fold" />
           </el-icon>
-          <span class="logo-text full-title">基于区块链的跨机构医疗数据可信共享平台</span>
-          <span class="logo-text short-title">MedTrust 可信共享平台</span>
+          <div class="header-breadcrumb" aria-label="当前工作台位置">
+            <span class="crumb-section">{{ currentSectionLabel }}</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-current">{{ currentPageLabel }}</span>
+          </div>
         </div>
 
         <div class="header-right">
-          <!-- 联盟链与 IPFS 底层实时双状态指示灯 -->
-          <el-tooltip :content="chainTooltip" placement="bottom">
-            <div
-              class="header-chain-badge"
-              :class="[chainBadgeClass, { 'is-clickable': canOpenChainOverview }]"
-              @click="onChainBadgeClick"
-              :title="canOpenChainOverview ? '点击查看底层联盟链运行状态' : '底层联盟链运行状态'"
-            >
-              <span class="mini-pulse-dot" :class="chainDotClass"></span>
-              <span class="chain-badge-text">{{ chainBadgeText }}</span>
-              <span v-if="chainStatus.latest_block" class="chain-block-num">#{{ chainStatus.latest_block }}</span>
-            </div>
-          </el-tooltip>
+          <!-- 统一可信基础设施状态舱（悬停展开 Fabric / IPFS / SSE 详细遥测） -->
+          <el-popover placement="bottom-end" :width="320" trigger="hover" popper-class="trust-telemetry-popover">
+            <template #reference>
+              <div
+                class="trust-telemetry-capsule"
+                :class="[chainBadgeClass, { 'is-clickable': canOpenChainOverview }]"
+                @click="onChainBadgeClick"
+              >
+                <span class="mini-pulse-dot" :class="chainDotClass"></span>
+                <span class="chain-badge-text">{{ shortChainLabel }}</span>
+                <span v-if="chainStatus.latest_block" class="chain-block-num">#{{ chainStatus.latest_block }}</span>
+                <span class="capsule-sep"></span>
+                <span class="capsule-sub-dots" title="IPFS 密文网关与实时通知通道">
+                  <span class="sub-status-chip">
+                    <span class="sub-dot" :class="ipfsOnline ? 'dot-green' : 'dot-amber'"></span>
+                    <span class="sub-lbl">IPFS</span>
+                  </span>
+                  <span class="sub-status-chip">
+                    <span class="sub-dot" :class="isChannelOnline ? 'dot-green' : 'dot-amber'"></span>
+                    <span class="sub-lbl">SSE</span>
+                  </span>
+                </span>
+              </div>
+            </template>
 
-          <el-tooltip :content="ipfsTooltip" placement="bottom">
-            <div class="header-ipfs-badge" :class="{ 'ipfs-offline': !ipfsOnline }">
-              <span class="mini-pulse-dot" :class="ipfsOnline ? 'dot-green' : 'dot-amber'"></span>
-              <span class="ipfs-badge-text">{{ ipfsOnline ? 'IPFS 密文节点 (就绪)' : 'IPFS 存储状态待确认' }}</span>
-              <span class="ipfs-badge-short">{{ ipfsOnline ? 'IPFS (就绪)' : 'IPFS (待确认)' }}</span>
+            <div class="telemetry-popover-card">
+              <div class="tpc-header">
+                <span class="tpc-title">可信基础设施遥测状态</span>
+                <span class="tpc-tag mono">{{ chainStatus.mode === 'mock' ? 'SANDBOX' : 'FABRIC 2.5' }}</span>
+              </div>
+              <div class="tpc-row">
+                <div class="tpc-row-head">
+                  <span class="mini-pulse-dot" :class="chainDotClass"></span>
+                  <strong>{{ chainBadgeText }}</strong>
+                  <span v-if="chainStatus.latest_block" class="tpc-block mono">#{{ chainStatus.latest_block }}</span>
+                </div>
+                <div class="tpc-row-desc">{{ chainTooltip }}</div>
+              </div>
+              <div class="tpc-row">
+                <div class="tpc-row-head">
+                  <span class="mini-pulse-dot" :class="ipfsOnline ? 'dot-green' : 'dot-amber'"></span>
+                  <strong>{{ ipfsOnline ? 'IPFS 密文节点 (就绪)' : 'IPFS 存储状态待确认' }}</strong>
+                </div>
+                <div class="tpc-row-desc">{{ ipfsTooltip }}</div>
+              </div>
+              <div class="tpc-row">
+                <div class="tpc-row-head">
+                  <span class="mini-pulse-dot" :class="isChannelOnline ? 'dot-green' : 'dot-amber'"></span>
+                  <strong>{{ isChannelOnline ? '实时通道已就绪 (SSE)' : '实时通道重连中' }}</strong>
+                </div>
+                <div class="tpc-row-desc">
+                  {{ isChannelOnline ? '实时双向业务通知通道已连接，支持急诊调阅与审批即时提醒' : '实时通知通道连接中或已断开，系统将自动退避重连' }}
+                </div>
+              </div>
+              <div v-if="canOpenChainOverview" class="tpc-footer">点击状态舱可直达全网存证监控大屏 →</div>
             </div>
-          </el-tooltip>
+          </el-popover>
 
-          <!-- 实时消息通知信道状态微件 (实时通道) -->
-          <el-tooltip :content="isChannelOnline ? '实时双向业务通知通道已连接 (SSE 在线)' : '实时通知通道连接中或已断开，系统将自动退避重连'" placement="bottom">
-            <div class="header-sse-badge" :class="isChannelOnline ? 'sse-online' : 'sse-offline'">
-              <span class="sse-pulse-dot" :class="isChannelOnline ? 'dot-green' : 'dot-amber'"></span>
-              <span class="sse-badge-text">{{ isChannelOnline ? '实时通道已就绪' : '实时通道重连中' }}</span>
-              <span class="sse-badge-short">{{ isChannelOnline ? '实时通道' : '重连中' }}</span>
-            </div>
-          </el-tooltip>
-
-          <!-- 角色标签 -->
+          <!-- 角色标签（柔和浅底，避免抢夺视觉焦点） -->
           <el-tag
             :type="getRoleTagType(auth.user?.role)"
-            effect="dark"
+            effect="light"
             class="role-badge"
           >
             {{ getRoleName(auth.user?.role) }}
@@ -320,6 +355,46 @@ const chainBadgeText = computed(() => {
   return `Fabric 节点未连接`
 })
 
+const shortChainLabel = computed(() => {
+  if (chainStatus.value.mode === 'mock') return '沙箱账本'
+  if (chainStatus.value.connected) return 'Fabric 在线'
+  return '链节点离线'
+})
+
+const routeMetaMap = computed<Record<string, { section: string; title: string }>>(() => ({
+  '/doctor/records': { section: '医生临床工作台', title: '就诊记录与初诊录入' },
+  '/doctor/patient-search': { section: '医生临床工作台', title: '患者检索与急救调阅' },
+  '/doctor/lab-center': {
+    section: isLabTechnician.value ? '医技检查工作台' : '医生临床工作台',
+    title: '医技检查中心',
+  },
+  '/doctor/query/authorized': { section: '跨院病历查询', title: '已获授权外院病历' },
+  '/doctor/query/local': { section: '跨院病历查询', title: '本院病历' },
+  '/doctor/query/same': { section: '跨院病历查询', title: '本院病历' },
+  '/doctor/query/pending': { section: '跨院病历查询', title: '待申请外院病历' },
+  '/doctor/query/all': { section: '跨院病历查询', title: '全网联合检索' },
+  '/doctor/query': { section: '跨院病历查询', title: '全网联合检索' },
+  '/doctor/cross-query': { section: '跨院病历查询', title: '全网联合检索' },
+  '/patient/records': { section: '患者健康中心', title: '我的电子健康档案' },
+  '/patient/auth': { section: '患者健康中心', title: '授权策略管理' },
+  '/patient/emergency': { section: '患者健康中心', title: '紧急访问知情面板' },
+  '/supervisor/overview': { section: '医疗监管审计中心', title: '全网存证监控大屏' },
+  '/supervisor/emergency': { section: '医疗监管审计中心', title: '紧急访问事件审核台' },
+  '/supervisor/audits': { section: '医疗监管审计中心', title: '可信审计日志溯源' },
+  '/supervisor/verify': { section: '医疗监管审计中心', title: '动态防篡改核验' },
+  '/admin/users': { section: '系统运维控制台', title: '用户账号与状态惩戒' },
+  '/admin/hospitals': { section: '系统运维控制台', title: '医院与科室字典' },
+  '/personal': { section: '账户与个人中心', title: '我的信息与设置' },
+}))
+
+const currentSectionLabel = computed(() => {
+  return routeMetaMap.value[route.path]?.section || 'MedTrust 2.0'
+})
+
+const currentPageLabel = computed(() => {
+  return routeMetaMap.value[route.path]?.title || '跨机构医疗数据可信共享平台'
+})
+
 const chainTooltip = computed(() => {
   const net = displayChannelName.value
   const cc = chainStatus.value.chaincode === 'medical' ? 'medical_contract' : (chainStatus.value.chaincode || 'medical_contract')
@@ -403,9 +478,15 @@ onUnmounted(() => {
   disconnectSSE()
 })
 
+let lastRouteRefreshAt = 0
+
 watch(() => route.path, () => {
-  checkPendingConsent()
-  fetchChainStatus()
+  const now = Date.now()
+  if (now - lastRouteRefreshAt >= 1500) {
+    lastRouteRefreshAt = now
+    checkPendingConsent()
+    fetchChainStatus()
+  }
   const token = auth.token
   if (token && !isSSEConnected.value) {
     connectSSE(token)
@@ -481,72 +562,124 @@ async function onLogout() {
   height: 100vh;
   width: 100vw;
   display: flex;
-  background: #f8fafc;
+  background: var(--mt-bg-canvas, #f4f6f9);
 }
 .medtrust-sidebar {
   background: #ffffff;
-  border-right: 1px solid rgba(226, 232, 240, 0.8);
+  border-right: 1px solid #e8eef5;
   display: flex;
   flex-direction: column;
-  transition: width 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-  box-shadow: 2px 0 10px rgba(0, 0, 0, 0.02);
+  transition: width 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  box-shadow: 1px 0 8px rgba(15, 23, 42, 0.025);
+  z-index: 20;
 }
 .sidebar-brand {
-  height: 64px;
+  height: 60px;
   display: flex;
   align-items: center;
   padding: 0 16px;
-  gap: 12px;
-  border-bottom: 1px solid rgba(226, 232, 240, 0.8);
+  gap: 11px;
+  border-bottom: 1px solid #eef2f6;
+  flex-shrink: 0;
 }
 .brand-logo {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   object-fit: contain;
-  filter: drop-shadow(0 2px 8px rgba(14, 165, 233, 0.3));
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  filter: drop-shadow(0 2px 6px rgba(2, 132, 199, 0.22));
+  transition: transform 0.25s ease, filter 0.25s ease;
   flex-shrink: 0;
 }
 .brand-logo:hover {
-  transform: scale(1.08) rotate(3deg);
-  filter: drop-shadow(0 4px 12px rgba(14, 165, 233, 0.5));
+  transform: scale(1.06);
+  filter: drop-shadow(0 3px 10px rgba(2, 132, 199, 0.35));
 }
 .brand-info {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 .brand-title {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 800;
-  color: var(--mt-primary, #0284c7);
+  color: #0f172a;
   letter-spacing: -0.4px;
 }
 .brand-badge {
-  font-size: 10px;
+  font-size: 10.5px;
   background: var(--mt-primary-soft, #f0f9ff);
   color: var(--mt-primary, #0284c7);
   border: 1px solid var(--mt-primary-border, #bae6fd);
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: 5px;
   font-weight: 700;
+  white-space: nowrap;
 }
 .menu-category {
   font-size: 11px;
   color: #94a3b8;
   font-weight: 700;
-  padding: 16px 20px 6px;
+  letter-spacing: 0.4px;
+  padding: 14px 18px 6px;
   text-transform: uppercase;
 }
 .medtrust-menu {
   border-right: none;
   flex: 1;
+  padding: 6px 0 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  --el-menu-bg-color: transparent;
+  --el-menu-hover-bg-color: #f4f7fa;
+  --el-menu-active-color: #0284c7;
+  --el-menu-text-color: #475569;
+}
+.medtrust-menu:not(.el-menu--collapse) :deep(.el-menu-item),
+.medtrust-menu:not(.el-menu--collapse) :deep(.el-sub-menu__title) {
+  margin: 3px 10px;
+  height: 40px;
+  line-height: 40px;
+  border-radius: 8px;
+  padding: 0 12px !important;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #475569;
+  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+.medtrust-menu:not(.el-menu--collapse) :deep(.el-sub-menu .el-menu-item) {
+  margin: 2px 10px 2px 18px;
+  height: 36px;
+  line-height: 36px;
+  padding-left: 34px !important;
+  font-size: 13px;
+}
+.medtrust-menu :deep(.el-menu-item:hover),
+.medtrust-menu :deep(.el-sub-menu__title:hover) {
+  background-color: #f4f7fa !important;
+  color: #0f172a !important;
+}
+.medtrust-menu :deep(.el-menu-item.is-active) {
+  background-color: #eff8ff !important;
+  color: #0284c7 !important;
+  font-weight: 650;
+  box-shadow: inset 3px 0 0 #0284c7;
+}
+.medtrust-menu.el-menu--collapse :deep(.el-menu-item),
+.medtrust-menu.el-menu--collapse :deep(.el-sub-menu__title) {
+  margin: 4px 8px;
+  height: 40px;
+  border-radius: 8px;
+  padding: 0 !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .medtrust-menu :deep(.el-menu-item.menu-item-with-badge) {
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
-  padding-right: 16px !important;
+  padding-right: 12px !important;
 }
 .menu-label-text {
   flex: 1;
@@ -566,9 +699,35 @@ async function onLogout() {
   height: 18px;
   line-height: 18px;
   padding: 0 6px;
-  border-radius: 4px;
+  border-radius: 9999px;
   margin-left: auto;
   flex-shrink: 0;
+}
+.sidebar-trust-footer {
+  padding: 12px 16px;
+  border-top: 1px solid #eef2f6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #fafbfd;
+  flex-shrink: 0;
+}
+.stf-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #059669;
+  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.14);
+  flex-shrink: 0;
+}
+.stf-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .main-container {
   flex: 1;
@@ -578,45 +737,66 @@ async function onLogout() {
 }
 .medtrust-header {
   height: 60px;
-  background: #ffffff;
-  border-bottom: 1px solid var(--mt-border-base, #e2e8f0);
+  background: rgba(255, 255, 255, 0.96);
+  border-bottom: 1px solid #e8eef5;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 20px;
+  padding: 0 22px;
   overflow: hidden !important;
   white-space: nowrap !important;
+  z-index: 10;
 }
 .header-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
   flex-shrink: 1;
 }
 .collapse-btn {
-  font-size: 20px;
+  font-size: 18px;
   cursor: pointer;
   color: #64748b;
-  transition: color 0.2s;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.18s ease, background-color 0.18s ease;
   flex-shrink: 0;
 }
 .collapse-btn:hover {
   color: var(--mt-primary, #0284c7);
+  background-color: #f1f5f9;
 }
-.logo-text {
-  font-size: 16px;
+.header-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+.crumb-section {
+  font-size: 13px;
+  font-weight: 500;
+  color: #64748b;
+  white-space: nowrap;
+}
+.crumb-sep {
+  font-size: 13px;
+  color: #cbd5e1;
+  user-select: none;
+}
+.crumb-current {
+  font-size: 14.5px;
   font-weight: 700;
   color: #0f172a;
-  white-space: nowrap !important;
+  letter-spacing: -0.1px;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.logo-text.full-title {
-  display: inline-block;
-}
-.logo-text.short-title {
-  display: none;
 }
 .header-right {
   display: flex;
@@ -636,21 +816,13 @@ async function onLogout() {
 .header-right > * {
   flex-shrink: 0;
 }
-.ipfs-badge-short,
-.sse-badge-short {
-  display: none;
-}
-.ipfs-badge-text,
-.sse-badge-text {
-  display: inline;
-}
 
-.header-chain-badge {
+.trust-telemetry-capsule {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 10px;
-  border-radius: 6px;
+  padding: 5px 12px;
+  border-radius: 9999px;
   font-size: 12px;
   font-weight: 600;
   cursor: default;
@@ -658,32 +830,58 @@ async function onLogout() {
   user-select: none;
   white-space: nowrap;
 }
-.header-chain-badge.is-clickable {
+.trust-telemetry-capsule.is-clickable {
   cursor: pointer;
 }
-.badge-fabric-ok {
-  background: var(--mt-success-soft, #ecfdf5);
-  color: var(--mt-success, #059669);
-  border: 1px solid var(--mt-success-border, #a7f3d0);
+.trust-telemetry-capsule.badge-fabric-ok {
+  background: #f8fafc;
+  color: #334155;
+  border: 1px solid #e2e8f0;
 }
-.badge-fabric-ok:hover {
-  background: #d1fae5;
+.trust-telemetry-capsule.badge-fabric-ok:hover {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
 }
-.badge-mock-dev {
-  background: var(--mt-warning-soft, #fffbeb);
-  color: var(--mt-warning, #d97706);
-  border: 1px solid var(--mt-warning-border, #fde68a);
+.trust-telemetry-capsule.badge-mock-dev {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
 }
-.badge-mock-dev:hover {
+.trust-telemetry-capsule.badge-mock-dev:hover {
   background: #fef3c7;
 }
-.badge-fabric-err {
-  background: var(--mt-danger-soft, #fef2f2);
-  color: var(--mt-danger, #dc2626);
-  border: 1px solid var(--mt-danger-border, #fecaca);
+.trust-telemetry-capsule.badge-fabric-err {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
 }
-.badge-fabric-err:hover {
+.trust-telemetry-capsule.badge-fabric-err:hover {
   background: #fee2e2;
+}
+
+.capsule-sep {
+  width: 1px;
+  height: 12px;
+  background: #cbd5e1;
+}
+.capsule-sub-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.sub-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+.sub-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
 }
 
 .mini-pulse-dot {
@@ -691,83 +889,98 @@ async function onLogout() {
   height: 7px;
   border-radius: 50%;
   display: inline-block;
+  flex-shrink: 0;
 }
 .dot-green {
   background-color: #059669;
+  box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.16);
 }
 .dot-amber {
   background-color: #d97706;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.16);
 }
 .dot-red {
   background-color: #dc2626;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.18);
 }
 
 .chain-badge-text {
-  letter-spacing: 0.2px;
+  letter-spacing: 0.1px;
   white-space: nowrap;
 }
 .chain-block-num {
   font-family: var(--mt-font-mono, monospace) !important;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
+  font-size: 11.5px;
   padding: 1px 6px;
-  border-radius: 4px;
-  background: rgba(15, 23, 42, 0.06);
+  border-radius: 9999px;
+  background: #eef2f6;
+  color: #0f172a;
   white-space: nowrap;
-  margin-left: 2px;
 }
 
-.header-sse-badge {
+.telemetry-popover-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tpc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #eef2f6;
+}
+.tpc-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.tpc-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #f0f9ff;
+  color: #0284c7;
+  border: 1px solid #bae6fd;
+}
+.tpc-row {
+  background: #f8fafc;
+  border: 1px solid #eef2f6;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.tpc-row-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: 6px;
+  font-size: 12.5px;
+  color: #0f172a;
+  margin-bottom: 3px;
+}
+.tpc-block {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0284c7;
+  background: #f0f9ff;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.tpc-row-desc {
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.tpc-footer {
   font-size: 11.5px;
   font-weight: 600;
-  user-select: none;
-  transition: all 0.2s ease;
-}
-.sse-online {
-  background: var(--mt-success-soft, #ecfdf5);
-  color: var(--mt-success, #059669);
-  border: 1px solid var(--mt-success-border, #a7f3d0);
-}
-.sse-offline {
-  background: #f8fafc;
-  color: #64748b;
-  border: 1px solid #cbd5e1;
-}
-.sse-pulse-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-}
-
-.header-ipfs-badge {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  background: var(--mt-primary-soft, #f0f9ff);
-  color: var(--mt-primary, #0284c7);
-  border: 1px solid var(--mt-primary-border, #bae6fd);
-  transition: all 0.2s ease;
-  user-select: none;
-}
-.header-ipfs-badge.ipfs-offline {
-  background: #fffbeb;
-  color: #b45309;
-  border-color: #fde68a;
-}
-.header-ipfs-badge:hover {
-  background: #e0f2fe;
-}
-.ipfs-badge-text {
-  letter-spacing: 0.2px;
+  color: #0284c7;
+  text-align: right;
+  padding-top: 2px;
 }
 
 .header-user-status-tag {
@@ -803,12 +1016,14 @@ async function onLogout() {
 }
 .user-profile.clickable {
   cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 6px;
-  transition: all 0.2s ease;
+  padding: 4px 10px 4px 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition: all 0.18s ease;
 }
 .user-profile.clickable:hover {
-  background: var(--mt-primary-soft, #f0f9ff);
+  background: #f8fafc;
+  border-color: #e2e8f0;
 }
 
 .user-meta-stacked {
@@ -818,8 +1033,8 @@ async function onLogout() {
 }
 .user-name {
   font-size: 13px;
-  font-weight: 700;
-  color: #1e293b;
+  font-weight: 650;
+  color: #0f172a;
 }
 .user-affiliation {
   font-size: 11px;
@@ -829,15 +1044,27 @@ async function onLogout() {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.logout-btn {
+  color: #64748b !important;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  padding: 0 !important;
+  transition: color 0.18s ease, background-color 0.18s ease;
+}
+.logout-btn:hover {
+  color: #dc2626 !important;
+  background-color: #fef2f2 !important;
+}
 .medtrust-main {
   flex: 1;
   padding: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  background: #f8fafc;
+  background: var(--mt-bg-canvas, #f4f6f9);
 }
 .medtrust-main-inner {
-  padding: 24px 24px 100px 24px;
+  padding: 24px 26px 96px 26px;
   min-height: 100%;
   overflow-x: clip;
 }
@@ -845,37 +1072,31 @@ async function onLogout() {
 /* GPU 硬件加速丝滑路由切换动效 */
 .fade-slide-enter-active,
 .fade-slide-leave-active {
-  transition: opacity 0.25s cubic-bezier(0.2, 0.8, 0.2, 1),
-              transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: opacity 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+              transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
   will-change: transform, opacity;
 }
 .fade-slide-enter-from {
   opacity: 0;
-  transform: translate3d(0, 14px, 0);
+  transform: translate3d(0, 10px, 0);
 }
 .fade-slide-leave-to {
   opacity: 0;
-  transform: translate3d(0, -14px, 0);
+  transform: translate3d(0, -10px, 0);
 }
 
 @media (max-width: 1480px) {
-  /* 优先保留关键的“监管受限”状态告警徽标，仅折叠区块号等次要技术指标 */
   .chain-block-num {
     display: none !important;
   }
 }
 
 @media (max-width: 1320px) {
-  .logo-text.full-title {
-    display: none !important;
-  }
-  .logo-text.short-title {
-    display: inline-block !important;
-  }
   .user-affiliation {
     display: none !important;
   }
-  .header-ipfs-badge {
+  .capsule-sep,
+  .capsule-sub-dots {
     display: none !important;
   }
   .header-right {
@@ -884,17 +1105,9 @@ async function onLogout() {
 }
 
 @media (max-width: 1180px) {
-  .ipfs-badge-text {
+  .crumb-section,
+  .crumb-sep {
     display: none !important;
-  }
-  .ipfs-badge-short {
-    display: inline !important;
-  }
-  .sse-badge-text {
-    display: none !important;
-  }
-  .sse-badge-short {
-    display: inline !important;
   }
 }
 
@@ -902,20 +1115,12 @@ async function onLogout() {
   .role-badge {
     display: none !important;
   }
-  .header-chain-badge {
-    padding: 4px 8px !important;
-    font-size: 11px !important;
-  }
-  .header-ipfs-badge {
-    padding: 4px 8px !important;
-    font-size: 11px !important;
-  }
-  .header-sse-badge {
-    padding: 4px 8px !important;
+  .trust-telemetry-capsule {
+    padding: 4px 9px !important;
     font-size: 11px !important;
   }
   .medtrust-header {
-    padding: 0 12px !important;
+    padding: 0 14px !important;
   }
 }
 </style>

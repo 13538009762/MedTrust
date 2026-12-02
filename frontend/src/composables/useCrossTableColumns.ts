@@ -67,9 +67,17 @@ export function useCrossTableColumns() {
     ElMessage.success('已显示全部列')
   }
 
+  function toggleColumnVisibility(key: string, visible: boolean) {
+    const col = tableColumns.value.find(c => c.key === key)
+    if (col) {
+      col.visible = visible
+      saveColumnsConfig()
+    }
+  }
+
   const visibleColumnsCount = computed(() => {
     return tableColumns.value.filter(c => c.visible).length
   })
 
-  return { tableColumns, saveColumnsConfig, isColumnVisible, resetColumns, selectAllColumns, visibleColumnsCount }
+  return { tableColumns, saveColumnsConfig, isColumnVisible, resetColumns, selectAllColumns, toggleColumnVisibility, visibleColumnsCount }
 }

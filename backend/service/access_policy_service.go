@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -46,8 +45,10 @@ func (s *AccessPolicyService) SetRecordAccessPolicy(ctx context.Context, patient
 
 	switch input.PolicyType {
 	case "ALL_DOCTORS":
-		revokeActiveAuthorizationsForScope(patientID, "SINGLE", input.RecordID)
-		auth := commitAndCreateAuthorization("ALL_DOCTORS", 0, "SINGLE", input.RecordID, patientID, startTime, endTime, now)
+		auth, err := commitAndReplaceAuthorization(patientID, "SINGLE", input.RecordID, "ALL_DOCTORS", 0, startTime, endTime, now)
+		if err != nil {
+			return nil, err
+		}
 		return &SetRecordAccessPolicyResult{
 			Auth:    auth,
 			AuditOp: "SET_RECORD_VISIBILITY",
@@ -62,8 +63,10 @@ func (s *AccessPolicyService) SetRecordAccessPolicy(ctx context.Context, patient
 			return nil, ErrHospitalNotFound
 		}
 		hosp := *hospPtr
-		revokeActiveAuthorizationsForScope(patientID, "SINGLE", input.RecordID)
-		auth := commitAndCreateAuthorization("HOSPITAL", input.AuthTargetID, "SINGLE", input.RecordID, patientID, startTime, endTime, now)
+		auth, err := commitAndReplaceAuthorization(patientID, "SINGLE", input.RecordID, "HOSPITAL", input.AuthTargetID, startTime, endTime, now)
+		if err != nil {
+			return nil, err
+		}
 		return &SetRecordAccessPolicyResult{
 			Auth:    auth,
 			AuditOp: "SET_RECORD_VISIBILITY",
@@ -78,8 +81,10 @@ func (s *AccessPolicyService) SetRecordAccessPolicy(ctx context.Context, patient
 			return nil, ErrDoctorNotFound
 		}
 		doc := *docPtr
-		revokeActiveAuthorizationsForScope(patientID, "SINGLE", input.RecordID)
-		auth := commitAndCreateAuthorization("DOCTOR", input.AuthTargetID, "SINGLE", input.RecordID, patientID, startTime, endTime, now)
+		auth, err := commitAndReplaceAuthorization(patientID, "SINGLE", input.RecordID, "DOCTOR", input.AuthTargetID, startTime, endTime, now)
+		if err != nil {
+			return nil, err
+		}
 		docName := doctorDisplayNameWithSuffix(doc)
 		return &SetRecordAccessPolicyResult{
 			Auth:    auth,
@@ -87,9 +92,11 @@ func (s *AccessPolicyService) SetRecordAccessPolicy(ctx context.Context, patient
 			Message: fmt.Sprintf("已成功设置该病历为「%s」专属授权调阅，策略已固化上链", docName),
 		}, nil
 	case "PRIVATE":
-		// 撤销对该病历的所有单份活跃授权
-		revokeActiveAuthorizationsForScope(patientID, "SINGLE", input.RecordID)
-		auth := commitAndCreateAuthorization("PRIVATE", 0, "SINGLE", input.RecordID, patientID, now, now.Add(3650*24*time.Hour), now)
+		// 撤销对该病历的所有单份活跃授权并记录私密锚点
+		auth, err := commitAndReplaceAuthorization(patientID, "SINGLE", input.RecordID, "PRIVATE", 0, now, now.Add(3650*24*time.Hour), now)
+		if err != nil {
+			return nil, err
+		}
 		return &SetRecordAccessPolicyResult{
 			Auth:    auth,
 			AuditOp: "REVOKE_RECORD_VISIBILITY",
@@ -119,8 +126,10 @@ func (s *AccessPolicyService) BatchSetAccessPolicy(ctx context.Context, patientI
 
 	switch input.PolicyType {
 	case "ALL_DOCTORS":
-		revokeActiveAuthorizationsForScope(patientID, "ALL", 0)
-		auth := commitAndCreateAuthorization("ALL_DOCTORS", 0, "ALL", 0, patientID, startTime, endTime, now)
+		auth, err := commitAndReplaceAuthorization(patientID, "ALL", 0, "ALL_DOCTORS", 0, startTime, endTime, now)
+		if err != nil {
+			return nil, err
+		}
 		return &SetRecordAccessPolicyResult{
 			Auth:    auth,
 			AuditOp: "SET_ALL_VISIBILITY",
@@ -135,8 +144,10 @@ func (s *AccessPolicyService) BatchSetAccessPolicy(ctx context.Context, patientI
 			return nil, ErrHospitalNotFound
 		}
 		hosp := *hospPtr
-		revokeActiveAuthorizationsForScope(patientID, "ALL", 0)
-		auth := commitAndCreateAuthorization("HOSPITAL", input.AuthTargetID, "ALL", 0, patientID, startTime, endTime, now)
+		auth, err := commitAndReplaceAuthorization(patientID, "ALL", 0, "HOSPITAL", input.AuthTargetID, startTime, endTime, now)
+		if err != nil {
+			return nil, err
+		}
 		return &SetRecordAccessPolicyResult{
 			Auth:    auth,
 			AuditOp: "SET_ALL_VISIBILITY",
@@ -151,8 +162,10 @@ func (s *AccessPolicyService) BatchSetAccessPolicy(ctx context.Context, patientI
 			return nil, ErrDoctorNotFound
 		}
 		doc := *docPtr
-		revokeActiveAuthorizationsForScope(patientID, "ALL", 0)
-		auth := commitAndCreateAuthorization("DOCTOR", input.AuthTargetID, "ALL", 0, patientID, startTime, endTime, now)
+		auth, err := commitAndReplaceAuthorization(patientID, "ALL", 0, "DOCTOR", input.AuthTargetID, startTime, endTime, now)
+		if err != nil {
+			return nil, err
+		}
 		docName := doctorDisplayNameWithSuffix(doc)
 		return &SetRecordAccessPolicyResult{
 			Auth:    auth,
@@ -160,7 +173,9 @@ func (s *AccessPolicyService) BatchSetAccessPolicy(ctx context.Context, patientI
 			Message: fmt.Sprintf("已成功开启「全部健康档案对 %s 可见」，策略已固化上链", docName),
 		}, nil
 	case "PRIVATE":
-		revokeActiveAuthorizationsForScope(patientID, "ALL", 0)
+		if _, err := commitAndReplaceAuthorization(patientID, "ALL", 0, "", 0, now, now, now); err != nil {
+			return nil, err
+		}
 		return &SetRecordAccessPolicyResult{
 			AuditOp: "REVOKE_ALL_VISIBILITY",
 			Message: "已关闭全局公开，恢复为私密受控模式",
@@ -172,62 +187,79 @@ func (s *AccessPolicyService) BatchSetAccessPolicy(ctx context.Context, patientI
 
 // --- 内部辅助 ---
 
-// revokeActiveAuthorizationsForScope 撤销指定范围活跃授权并同步链上撤销存证
-func revokeActiveAuthorizationsForScope(patientID uint64, scopeType string, recordID uint64) {
-	if oldAuths, err := repository.DefaultAuthPolicyRepository.FindActiveAuthorizationsForScope(patientID, scopeType, recordID); err == nil {
-		for _, oa := range oldAuths {
-			if oa.AuthNo != "" && blockchain.DefaultService != nil {
-				if _, _, cErr := CommitAssetWithCompensation("REVOKE_AUTH", oa.AuthNo, map[string]interface{}{
-					"auth_no":    oa.AuthNo,
-					"patient_id": patientID,
-					"status":     "REVOKED",
-					"timestamp":  time.Now().Format(time.RFC3339),
-				}); cErr != nil {
-					// 修复 5：撤销存证失败不得静默——落显式审计标记"存证确认中"，补偿队列已接手重放
-					AuditChainAnchoringPending(patientID, "REVOKE_AUTH", "AUTH", oa.AuthNo, 0, cErr)
-				}
-			}
-			if uErr := repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(oa.ID, map[string]interface{}{"status": "REVOKED"}); uErr != nil {
-				log.Printf("[AccessPolicy] ⚠️ 更新授权撤销状态失败 auth_id=%d auth_no=%s err=%v", oa.ID, oa.AuthNo, uErr)
+// commitAndReplaceAuthorization 原子替换指定作用域活跃授权：链上撤销/新签存证完成后，在同一本地事务内撤销旧授权并创建新授权
+func commitAndReplaceAuthorization(patientID uint64, scopeType string, recordID uint64, targetType string, targetID uint64, startTime, endTime, now time.Time) (*model.Authorization, error) {
+	oldAuths, err := repository.DefaultAuthPolicyRepository.FindActiveAuthorizationsForScope(patientID, scopeType, recordID)
+	if err != nil {
+		return nil, fmt.Errorf("查询待替换授权策略失败: %w", err)
+	}
+	oldIDs := make([]uint64, 0, len(oldAuths))
+	for _, oa := range oldAuths {
+		oldIDs = append(oldIDs, oa.ID)
+		if oa.AuthNo != "" && blockchain.DefaultService != nil {
+			if _, _, cErr := CommitAssetWithCompensation("REVOKE_AUTH", oa.AuthNo, map[string]interface{}{
+				"auth_no":    oa.AuthNo,
+				"patient_id": patientID,
+				"status":     "REVOKED",
+				"timestamp":  now.Format(time.RFC3339),
+			}); cErr != nil {
+				// 撤销存证失败不得静默——落显式审计标记"存证确认中"，补偿队列已接手重放
+				AuditChainAnchoringPending(patientID, "REVOKE_AUTH", "AUTH", oa.AuthNo, 0, cErr)
 			}
 		}
 	}
-}
 
-// commitAndCreateAuthorization 统一"链上存证 + 授权落库"流程
-func commitAndCreateAuthorization(targetType string, targetID uint64, scopeType string, recordID, patientID uint64, startTime, endTime, now time.Time) *model.Authorization {
-	authNo := fmt.Sprintf("AUTH%s%s", now.Format("20060102"), randomHex3())
+	var newAuth *model.Authorization
+	if targetType != "" {
+		authNo := fmt.Sprintf("AUTH%s%s", now.Format("20060102"), randomHex3())
+		txID, _, cErr := CommitAssetWithCompensation("AUTHORIZATION", authNo, map[string]interface{}{
+			"auth_no":     authNo,
+			"patient_id":  patientID,
+			"target_type": targetType,
+			"target_id":   targetID,
+			"scope":       scopeType,
+			"record_id":   recordID,
+			"status":      "ACTIVE",
+			"timestamp":   now.Format(time.RFC3339),
+		})
+		if cErr != nil {
+			// 授权存证失败时授权仍在本地生效（DB 为准），但必须显式审计"存证确认中"
+			AuditChainAnchoringPending(patientID, "GRANT_AUTH", "AUTH", authNo, 0, cErr)
+		}
 
-	txID, _, cErr := CommitAssetWithCompensation("AUTHORIZATION", authNo, map[string]interface{}{
-		"auth_no":     authNo,
-		"patient_id":  patientID,
-		"target_type": targetType,
-		"target_id":   targetID,
-		"scope":       scopeType,
-		"record_id":   recordID,
-		"status":      "ACTIVE",
-		"timestamp":   now.Format(time.RFC3339),
-	})
-	if cErr != nil {
-		// 修复 5：授权存证失败时授权仍在本地生效（DB 为准），但必须显式审计"存证确认中"
-		AuditChainAnchoringPending(patientID, "GRANT_AUTH", "AUTH", authNo, 0, cErr)
+		newAuth = &model.Authorization{
+			AuthNo:         authNo,
+			PatientID:      patientID,
+			AuthTargetType: targetType,
+			AuthTargetID:   targetID,
+			ScopeType:      scopeType,
+			RecordID:       recordID,
+			StartTime:      startTime,
+			EndTime:        endTime,
+			Status:         "ACTIVE",
+			FabricTxID:     txID,
+			CreatedAt:      now,
+		}
 	}
 
-	auth := model.Authorization{
-		AuthNo:         authNo,
-		PatientID:      patientID,
-		AuthTargetType: targetType,
-		AuthTargetID:   targetID,
-		ScopeType:      scopeType,
-		RecordID:       recordID,
-		StartTime:      startTime,
-		EndTime:        endTime,
-		Status:         "ACTIVE",
-		FabricTxID:     txID,
-		CreatedAt:      now,
+	if err := repository.Transaction(func(tx *repository.TxRunner) error {
+		if len(oldIDs) > 0 {
+			if err := tx.Model(&model.Authorization{}).
+				Where("id IN ? AND patient_id = ?", oldIDs, patientID).
+				Updates(map[string]interface{}{"status": "REVOKED"}); err != nil {
+				return fmt.Errorf("更新旧授权撤销状态失败: %w", err)
+			}
+		}
+		if newAuth != nil {
+			if err := tx.Create(newAuth); err != nil {
+				return fmt.Errorf("持久化新授权策略失败: %w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	_ = repository.DefaultAuthPolicyRepository.CreateAuthorization(&auth)
-	return &auth
+	return newAuth, nil
 }
 
 // doctorDisplayNameWithSuffix 医生展示名（补齐"医生/医师"后缀）

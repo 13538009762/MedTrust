@@ -30,7 +30,7 @@
             <span class="event-no">事件流水单号: <strong>{{ ev.event_no }}</strong></span>
             <el-tag
               :type="ev.patient_feedback === 'PENDING' ? 'warning' : (ev.patient_feedback === 'CONFIRMED' ? 'success' : 'danger')"
-              :effect="ev.patient_feedback === 'OBJECTED' ? 'plain' : 'dark'"
+              :effect="ev.patient_feedback === 'OBJECTED' ? 'dark' : 'light'"
             >
               {{ ev.patient_feedback === 'PENDING' ? '待您知情确认' : (ev.patient_feedback === 'CONFIRMED' ? '已确认无异议 (正常抢救)' : '已提出异议投诉') }}
             </el-tag>
@@ -259,8 +259,8 @@ async function submitObjection() {
   margin-bottom: 20px;
 }
 .page-title {
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 20px;
+  font-weight: 750;
   color: #0f172a;
 }
 .page-sub {
@@ -268,18 +268,23 @@ async function submitObjection() {
   color: #64748b;
 }
 .box-card {
-  border-radius: 14px;
+  border-radius: var(--mt-radius-md, 10px);
 }
 .event-card {
   border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  padding: 18px;
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 18px 20px;
   margin-bottom: 16px;
   background: #ffffff;
-  transition: all 0.3s;
+  box-shadow: var(--mt-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.03));
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.event-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: var(--mt-shadow-card, 0 2px 8px rgba(15, 23, 42, 0.05));
 }
 .pending-border {
-  border-left: 5px solid #ef4444;
+  border-left: 4px solid #dc2626;
   background: #fef2f2;
 }
 .event-header {
@@ -298,7 +303,8 @@ async function submitObjection() {
   color: #1e293b;
 }
 .tx-hash {
-  color: #8b5cf6;
+  font-family: var(--mt-font-mono, monospace);
+  color: var(--mt-primary-hover, #0369a1);
 }
 .event-actions {
   margin-top: 14px;

@@ -727,9 +727,9 @@
 .ws-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 16px 20px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 18px 20px;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.04));
 }
 
 .ws-card-title {
@@ -739,9 +739,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-bottom: 10px;
+  padding-bottom: 11px;
   margin-bottom: 14px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid #eef2f6;
 }
 
 .step-badge {
@@ -750,11 +750,12 @@
   justify-content: center;
   width: 22px;
   height: 22px;
-  background: #3b82f6;
+  background: var(--mt-primary, #0284c7);
   color: white;
   border-radius: 50%;
   font-size: 12px;
   font-weight: 700;
+  font-family: var(--mt-font-mono, monospace);
 }
 
 .summary-kv-list {
@@ -813,7 +814,7 @@
 .ws-page-header-card {
   position: relative;
   z-index: 40;
-  min-height: 48px;
+  min-height: 50px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -821,9 +822,9 @@
   gap: 8px;
   background: #ffffff !important;
   border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 6px 16px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 8px 18px;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.04));
   box-sizing: border-box;
   margin-bottom: 16px;
 }
@@ -848,7 +849,7 @@
   right: -28px;
   top: -24px;
   bottom: 50%;
-  background: var(--mt-bg-canvas, #f8fafc);
+  background: var(--mt-bg-canvas, #f4f6f9);
   z-index: -2;
   pointer-events: none;
 }
@@ -859,8 +860,8 @@
   inset: 0;
   background: #ffffff;
   border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+  border-radius: var(--mt-radius-md, 10px);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.07);
   z-index: -1;
   pointer-events: none;
 }
@@ -928,7 +929,7 @@
 }
 
 .copy-icon:hover {
-  color: #2563eb;
+  color: var(--mt-primary, #0284c7);
   transform: scale(1.15);
 }
 
@@ -987,14 +988,15 @@
 .bento-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 14px 16px;
-  box-shadow: none;
+  border-radius: var(--mt-radius-md, 10px);
+  padding: 16px 18px;
+  box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.04));
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .bento-card:hover {
   border-color: #cbd5e1;
-  box-shadow: none;
+  box-shadow: var(--mt-shadow-elevated, 0 4px 12px rgba(15, 23, 42, 0.06));
 }
 
 /* 患者基本信息卡片 */
@@ -2127,7 +2129,7 @@
 }
 .hash-val {
   display: block;
-  font-family: 'Consolas', monospace;
+  font-family: var(--mt-font-mono, monospace);
   font-size: 11px;
   background: #ffffff;
   border: 1px solid #cbd5e1;

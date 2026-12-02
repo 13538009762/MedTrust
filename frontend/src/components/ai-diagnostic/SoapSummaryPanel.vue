@@ -105,11 +105,11 @@ defineEmits<{
 }
 
 .soap-box.s-box {
-  border-left: 4px solid #6366f1;
+  border-left: 4px solid #0284c7;
 }
 
 .soap-box.o-box {
-  border-left: 4px solid #0284c7;
+  border-left: 4px solid #0d9488;
 }
 
 .soap-box.a-box {
@@ -117,7 +117,7 @@ defineEmits<{
 }
 
 .soap-box.p-box {
-  border-left: 4px solid #7c3aed;
+  border-left: 4px solid #d97706;
 }
 
 .soap-box-header {
@@ -140,10 +140,10 @@ defineEmits<{
   color: #1e293b;
 }
 
-.s-box .soap-letter { background: #ede9fe; color: #6366f1; }
-.o-box .soap-letter { background: #e0f2fe; color: #0284c7; }
+.s-box .soap-letter { background: #e0f2fe; color: #0284c7; }
+.o-box .soap-letter { background: #ccfbf1; color: #0d9488; }
 .a-box .soap-letter { background: #d1fae5; color: #059669; }
-.p-box .soap-letter { background: #f3e8ff; color: #7c3aed; }
+.p-box .soap-letter { background: #fef3c7; color: #d97706; }
 
 .soap-title {
   font-weight: 700;

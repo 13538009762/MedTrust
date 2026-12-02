@@ -231,16 +231,33 @@ func (s *MedicalService) ProcessExamOrder(orderID uint64, technicianID uint64, t
 	} else {
 		order = *o
 	}
-	order.Status = "PROCESSING"
-	order.TechnicianID = technicianID
-	order.TechnicianName = technicianName
-	order.UpdatedAt = time.Now()
-	if err := repository.DefaultExamOrderRepository.SaveExamOrder(&order); err != nil {
-		return err
+	if order.Status == "COMPLETED" {
+		return fmt.Errorf("检查单已完成，禁止重复接单或变更状态")
+	}
+	if recPtr, err := repository.DefaultMedicalRepository.FindRecordByID(order.RecordID); err == nil && recPtr != nil && recPtr.FabricTxID != "" {
+		return fmt.Errorf("关联病历已存证上链，禁止再次变更检查单状态")
 	}
 
-	// 同步就诊记录状态为 检查进行中
-	return repository.DefaultExamOrderRepository.UpdateRecordStatusIf(order.RecordID, "WAITING_EXAM", "PROCESSING_EXAM")
+	return repository.Transaction(func(tx *repository.TxRunner) error {
+		rows, err := tx.Model(&model.MedicalExamOrder{}).
+			Where("id = ? AND status != ?", orderID, "COMPLETED").
+			UpdatesRows(map[string]interface{}{
+				"status":          "PROCESSING",
+				"technician_id":   technicianID,
+				"technician_name": technicianName,
+				"updated_at":      time.Now(),
+			})
+		if err != nil {
+			return fmt.Errorf("更新检查单状态失败: %w", err)
+		}
+		if rows == 0 {
+			return fmt.Errorf("检查单已完成或状态不可变更")
+		}
+		// 同步就诊记录状态为 检查进行中
+		return tx.Model(&model.MedicalRecord{}).
+			Where("id = ? AND status = ?", order.RecordID, "WAITING_EXAM").
+			Update("status", "PROCESSING_EXAM")
+	})
 }
 
 // CompleteExamOrderParams 医技科室提交检查结果
@@ -264,6 +281,19 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 	} else {
 		order = *o
 	}
+	if order.Status == "COMPLETED" {
+		return nil, fmt.Errorf("检查单已完成，禁止重复提交或覆盖")
+	}
+
+	var rec model.MedicalRecord
+	var recFound bool
+	if rPtr, err := repository.DefaultMedicalRepository.FindRecordByID(order.RecordID); err == nil && rPtr != nil {
+		rec = *rPtr
+		recFound = true
+		if rec.FabricTxID != "" {
+			return nil, fmt.Errorf("关联病历已存证上链，禁止覆写已归档检查结论")
+		}
+	}
 
 	now := time.Now()
 	order.Status = "COMPLETED"
@@ -279,12 +309,8 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 
 	// 若上传了影像/报告附件
 	if len(p.FileData) > 0 {
-		var rec model.MedicalRecord
-		if rPtr, err := repository.DefaultMedicalRepository.FindRecordByID(order.RecordID); err == nil && rPtr != nil {
-			rec = *rPtr
-		}
 		targetRecordNo := order.OrderNo
-		if rec.RecordNo != "" {
+		if recFound && rec.RecordNo != "" {
 			targetRecordNo = rec.RecordNo
 		}
 		// WP-09: 统一 AES-256-GCM 信封加密 (随机 DEK + MasterKey 封装 + AAD 绑定)，EncryptedDEK/IVNonce 持久化至 medical_files
@@ -351,16 +377,51 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 		allOrders = append(allOrders, order)
 	}
 
+	// 预批量加载所有涉及技师所属机构名称，消除下面循环内的 FindUserHospitalName N+1 查询
+	techHospNameMap := make(map[uint64]string)
+	techIDSet := make([]uint64, 0, len(allOrders))
+	techSeen := make(map[uint64]bool)
+	for _, o := range allOrders {
+		if o.TechnicianID > 0 && !techSeen[o.TechnicianID] {
+			techSeen[o.TechnicianID] = true
+			techIDSet = append(techIDSet, o.TechnicianID)
+		}
+	}
+	if len(techIDSet) > 0 {
+		if techUsers, uErr := repository.DefaultUserRepository.FindByIDs(techIDSet); uErr == nil {
+			hospIDSet := make([]uint64, 0, len(techUsers))
+			hospSeen := make(map[uint64]bool)
+			userHospID := make(map[uint64]uint64, len(techUsers))
+			for _, u := range techUsers {
+				if u.HospitalID > 0 {
+					userHospID[u.ID] = u.HospitalID
+					if !hospSeen[u.HospitalID] {
+						hospSeen[u.HospitalID] = true
+						hospIDSet = append(hospIDSet, u.HospitalID)
+					}
+				}
+			}
+			if len(hospIDSet) > 0 {
+				if hosps, hErr := repository.DefaultUserRepository.FindHospitalsByIDs(hospIDSet); hErr == nil {
+					hospNameByID := make(map[uint64]string, len(hosps))
+					for _, h := range hosps {
+						hospNameByID[h.ID] = h.Name
+					}
+					for uid, hid := range userHospID {
+						techHospNameMap[uid] = hospNameByID[hid]
+					}
+				}
+			}
+		}
+	}
+
 	allCompleted := len(allOrders) > 0
 	var sb strings.Builder
 	for _, o := range allOrders {
 		if o.Status != "COMPLETED" {
 			allCompleted = false
 		} else {
-			techHosp := ""
-			if o.TechnicianID > 0 {
-				techHosp = repository.DefaultExamOrderRepository.FindUserHospitalName(o.TechnicianID)
-			}
+			techHosp := techHospNameMap[o.TechnicianID]
 			cleanTechName := strings.TrimSpace(o.TechnicianName)
 			if cleanTechName == "" {
 				cleanTechName = "医技主管"
@@ -381,11 +442,7 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 		}
 	}
 
-	var rec model.MedicalRecord
-	var recFound bool
-	if rPtr, err := repository.DefaultMedicalRepository.FindRecordByID(order.RecordID); err == nil && rPtr != nil {
-		rec = *rPtr
-		recFound = true
+	if recFound {
 		rec.ExamResult = strings.TrimSpace(sb.String())
 		cleanDoc := strings.TrimSpace(p.TechnicianName)
 		if cleanDoc == "" {
@@ -404,7 +461,7 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 		}
 	}
 
-	// WP-10: 附件、检查单、就诊记录多表写包裹在同一本地事务中，保证原子性
+	// WP-10: 附件、检查单、就诊记录多表写包裹在同一本地事务中，并使用条件更新阻止并发/已完成覆写
 	if err := repository.Transaction(func(tx *repository.TxRunner) error {
 		for _, f := range pendingFiles {
 			if err := tx.Create(f); err != nil {
@@ -414,8 +471,27 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 				order.FileID = f.ID
 			}
 		}
-		if err := tx.Save(&order); err != nil {
+		orderUpdates := map[string]interface{}{
+			"status":           order.Status,
+			"technician_id":    order.TechnicianID,
+			"technician_name":  order.TechnicianName,
+			"exam_result":      order.ExamResult,
+			"exam_conclusion":  order.ExamConclusion,
+			"executed_at":      order.ExecutedAt,
+			"updated_at":       order.UpdatedAt,
+			"report_file_name": order.ReportFileName,
+			"report_file_type": order.ReportFileType,
+			"ipfs_cid":         order.IPFSCID,
+			"file_hash":        order.FileHash,
+		}
+		rows, err := tx.Model(&model.MedicalExamOrder{}).
+			Where("id = ? AND status != ?", order.ID, "COMPLETED").
+			UpdatesRows(orderUpdates)
+		if err != nil {
 			return fmt.Errorf("更新检查单失败: %w", err)
+		}
+		if rows == 0 {
+			return fmt.Errorf("检查单已完成或状态已变更，禁止重复提交或覆盖")
 		}
 		if recFound {
 			return tx.Save(&rec)
@@ -461,7 +537,8 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 		return nil, ErrEncounterDoctorDisabled
 	}
 	if doc.HospitalID > 0 {
-		if hosp, err := repository.DefaultHospitalRepository.FindByID(doc.HospitalID); err == nil && hosp != nil && hosp.Status == 0 {
+		hosp, err := repository.DefaultHospitalRepository.FindByID(doc.HospitalID)
+		if err != nil || hosp == nil || hosp.Status == 0 {
 			return nil, ErrEncounterDoctorDisabled
 		}
 	}

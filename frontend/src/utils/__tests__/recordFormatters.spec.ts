@@ -3,6 +3,7 @@ import {
   formatFileSize,
   formatEncounterType,
   formatTime,
+  formatPatientName,
   formatTxId,
   cleanClinicalText,
   getRiskScoreText,
@@ -28,9 +29,20 @@ describe('recordFormatters unit tests', () => {
     expect(formatEncounterType()).toBe('门诊')
   })
 
-  it('formatTime should format ISO time string', () => {
+  it('formatTime should format ISO time string to local time', () => {
     expect(formatTime()).toBe('-')
-    expect(formatTime('2026-05-01T14:30:00Z')).toBe('2026-05-01 14:30')
+    const utcIso = '2026-05-01T14:30:00Z'
+    const d = new Date(utcIso)
+    const expectedLocal = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+    expect(formatTime(utcIso)).toBe(expectedLocal)
+    expect(formatTime('2026-05-01 14:30:00')).toBe('2026-05-01 14:30')
+  })
+
+  it('formatPatientName should not fabricate fake patient names', () => {
+    expect(formatPatientName()).toBe('未登记患者')
+    expect(formatPatientName({ patient_id: 42 })).toBe('患者#42')
+    expect(formatPatientName({ patient_name: '患者', id: 7 })).toBe('患者#7')
+    expect(formatPatientName({ patient_name: '王明' })).toBe('王明')
   })
 
   it('formatTxId should strip 0x prefix', () => {

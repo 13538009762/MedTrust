@@ -8,7 +8,9 @@ export interface MedicalFile {
   file_name: string
   file_size: number
   file_type: string
-  ipfs_hash: string
+  ipfs_cid: string
+  ipfs_hash?: string
+  file_hash?: string
   encrypted_key?: string
   checksum_sha256?: string
   is_compressed?: boolean
@@ -49,11 +51,21 @@ export interface MedicalExamOrder {
   order_no: string
   record_id: number
   patient_id: number
+  doctor_id?: number
   hospital_id: number
-  order_type: string
-  item_name: string
+  department_name?: string
+  exam_item?: string
+  exam_reason?: string
+  order_type?: string
+  item_name?: string
   status: string // PENDING, PROCESSING, COMPLETED
-  priority: string
+  priority?: string
+  technician_id?: number
+  technician_name?: string
+  exam_result?: string
+  exam_conclusion?: string
+  executed_at?: string
+  ipfs_cid?: string
   result_summary?: string
   doctor_name?: string
   patient_name?: string

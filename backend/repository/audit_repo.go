@@ -42,6 +42,8 @@ func (r *AuditRepository) List(userID, hospitalID uint64, opType, riskLevel stri
 
 	if limit <= 0 {
 		limit = 50
+	} else if limit > 200 {
+		limit = 200
 	}
 	var logs []model.AuditLog
 	err := query.Order("created_at DESC").Limit(limit).Offset(offset).Find(&logs).Error
@@ -311,7 +313,7 @@ func (r *AuditRepository) ListBlockchainTransactions(businessType, txID, status 
 		query = query.Where("business_type = ?", businessType)
 	}
 	if txID != "" {
-		query = query.Where("tx_id LIKE ?", "%"+txID+"%")
+		query = query.Where("tx_id LIKE ?", "%"+escapeLikePattern(txID)+"%")
 	}
 	if status != "" {
 		query = query.Where("status = ?", status)
@@ -320,6 +322,11 @@ func (r *AuditRepository) ListBlockchainTransactions(businessType, txID, status 
 	var total int64
 	query.Count(&total)
 
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 200 {
+		limit = 200
+	}
 	var list []model.BlockchainTransaction
 	err := query.Order("id desc").Offset(offset).Limit(limit).Find(&list).Error
 	return list, total, err
@@ -342,6 +349,8 @@ func (r *AuditRepository) ListAuditLogsWithFilter(opType, riskLevel string, filt
 	}
 	if limit <= 0 {
 		limit = 100
+	} else if limit > 200 {
+		limit = 200
 	}
 	var list []model.AuditLog
 	err := query.Order("id desc").Limit(limit).Find(&list).Error
@@ -407,12 +416,36 @@ func (r *AuditRepository) ExpirePendingAccessRequests(now time.Time) (int64, err
 	return res.RowsAffected, res.Error
 }
 
-// GetActiveMedicalFileCIDs WP-15: 查询所有非空 ipfs_cid（供清理孤儿文件用）
+// GetActiveMedicalFileCIDs WP-15: 查询所有非空 ipfs_cid（合并 medical_files 与 medical_exam_orders，供清理孤儿文件防误删检查附件）
 func (r *AuditRepository) GetActiveMedicalFileCIDs() ([]string, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
-	var cids []string
-	err := DB.Model(&model.MedicalFile{}).Where("ipfs_cid != ''").Pluck("ipfs_cid", &cids).Error
-	return cids, err
+	var fileCIDs []string
+	if err := DB.Model(&model.MedicalFile{}).Where("ipfs_cid != ''").Pluck("ipfs_cid", &fileCIDs).Error; err != nil {
+		return nil, err
+	}
+	var orderCIDs []string
+	if err := DB.Model(&model.MedicalExamOrder{}).Where("ipfs_cid != ''").Pluck("ipfs_cid", &orderCIDs).Error; err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(fileCIDs)+len(orderCIDs))
+	merged := make([]string, 0, len(fileCIDs)+len(orderCIDs))
+	for _, cid := range fileCIDs {
+		if cid != "" {
+			if _, ok := seen[cid]; !ok {
+				seen[cid] = struct{}{}
+				merged = append(merged, cid)
+			}
+		}
+	}
+	for _, cid := range orderCIDs {
+		if cid != "" {
+			if _, ok := seen[cid]; !ok {
+				seen[cid] = struct{}{}
+				merged = append(merged, cid)
+			}
+		}
+	}
+	return merged, nil
 }

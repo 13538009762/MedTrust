@@ -74,13 +74,14 @@ const tooltipText = computed(() => {
 
 <style scoped>
 .mt-chain-verify-badge {
-  border-radius: var(--mt-radius-xs, 4px);
+  border-radius: var(--mt-radius-sm, 6px);
   font-weight: 600;
+  letter-spacing: 0.1px;
 }
 
 .mt-chain-verify-badge__inner {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 </style>

@@ -2,12 +2,15 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
 import requests
 from pathlib import Path
 from typing import Dict, Any, Optional, Set, Tuple
+
+logger = logging.getLogger(__name__)
 
 GO_BACKEND_URL = os.getenv("GO_BACKEND_URL", "http://127.0.0.1:8080/api/v1")
 
@@ -121,20 +124,23 @@ def extract_jwt_claims(token: str) -> Dict[str, Any]:
         return claims
     except PermissionError:
         raise
-    except Exception as exc:
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError) as exc:
         raise PermissionError(f"JWT 解析失败: {exc}") from exc
 
 
-def verify_session_with_gateway(token: str) -> Tuple[bool, int, str]:
+def verify_session_with_gateway(token: str, request_id: str = "") -> Tuple[bool, int, str]:
     """向 Go 统一安全网关实时核验会话有效性（拦截已登出黑名单、改密撤销与封禁账号）。
 
     返回 (is_valid, http_status, message)。网关返回 401/403 或不可达时一律 fail-closed。"""
     if not token:
         return False, 401, "未提供身份令牌"
+    headers = {"Authorization": f"Bearer {token}", "X-Source": "AI_AGENT"}
+    if request_id:
+        headers["X-Request-ID"] = request_id
     try:
         resp = requests.get(
             f"{GO_BACKEND_URL.rstrip('/')}/auth/profile",
-            headers={"Authorization": f"Bearer {token}", "X-Source": "AI_AGENT"},
+            headers=headers,
             timeout=5,
         )
         if resp.status_code == 200:
@@ -144,7 +150,7 @@ def verify_session_with_gateway(token: str) -> Tuple[bool, int, str]:
             body = resp.json()
             if isinstance(body, dict) and body.get("message"):
                 msg = str(body["message"])
-        except Exception:
+        except (ValueError, json.JSONDecodeError):
             pass
         if resp.status_code in (401, 403):
             return False, resp.status_code, msg
@@ -168,14 +174,18 @@ def validate_keyword(keyword: str) -> str:
     return clean[:100]
 
 def validate_record_id(record_id: Any) -> int:
-    """校验病历 ID 是否为合法正整数"""
-    try:
-        val = int(record_id)
-        if val <= 0:
-            raise ValueError("ID 必须为大于 0 的正整数")
-        return val
-    except Exception as e:
-        raise ValueError(f"非法的病历 ID: {record_id}") from e
+    """校验病历/患者 ID 是否为合法正整数（显式拒绝 bool 与浮点隐式截断）"""
+    if isinstance(record_id, bool):
+        raise ValueError(f"非法的病历 ID (不允许布尔类型): {record_id}")
+    if isinstance(record_id, int):
+        val = record_id
+    elif isinstance(record_id, str) and record_id.strip().isdigit():
+        val = int(record_id.strip())
+    else:
+        raise ValueError(f"非法的病历 ID: {record_id}")
+    if val <= 0:
+        raise ValueError("ID 必须为大于 0 的正整数")
+    return val
 
 def validate_risk_level(risk_level: str) -> str:
     """校验风险等级参数"""
@@ -187,16 +197,20 @@ def validate_risk_level(risk_level: str) -> str:
 def tool_query_medical_records(token: str, keyword: str = "", patient_id: Optional[int] = None) -> Dict[str, Any]:
     """通过携带用户 Token 调用 Go 后端业务接口查询病历"""
     headers = {"Authorization": f"Bearer {token}", "X-Source": "AI_AGENT"}
-    params = {}
+    params: Dict[str, Any] = {}
     clean_kw = validate_keyword(keyword)
     if clean_kw:
         params["keyword"] = clean_kw
-    if patient_id and patient_id > 0:
-        params["patient_id"] = patient_id
+    if patient_id is not None:
+        try:
+            params["patient_id"] = validate_record_id(patient_id)
+        except ValueError as err:
+            return {"code": 400, "message": str(err), "data": None}
     try:
         resp = requests.get(f"{GO_BACKEND_URL}/medical-records", headers=headers, params=params, timeout=5)
         return resp.json()
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
+        logger.warning("tool_query_medical_records failed: %s", e)
         return {"code": 500, "message": f"调用后端病历接口失败: {str(e)}", "data": None}
 
 def tool_query_authorizations(token: str) -> Dict[str, Any]:
@@ -205,7 +219,8 @@ def tool_query_authorizations(token: str) -> Dict[str, Any]:
     try:
         resp = requests.get(f"{GO_BACKEND_URL}/authorizations", headers=headers, timeout=5)
         return resp.json()
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
+        logger.warning("tool_query_authorizations failed: %s", e)
         return {"code": 500, "message": f"调用后端授权接口失败: {str(e)}", "data": None}
 
 def tool_query_audit_logs(token: str, risk_level: str = "", operation_type: str = "") -> Dict[str, Any]:
@@ -222,7 +237,8 @@ def tool_query_audit_logs(token: str, risk_level: str = "", operation_type: str 
     try:
         resp = requests.get(f"{GO_BACKEND_URL}/audit-logs", headers=headers, params=params, timeout=5)
         return resp.json()
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
+        logger.warning("tool_query_audit_logs failed: %s", e)
         return {"code": 500, "message": f"调用后端审计接口失败: {str(e)}", "data": None}
 
 def tool_verify_integrity(token: str, record_id: int) -> Dict[str, Any]:
@@ -235,20 +251,34 @@ def tool_verify_integrity(token: str, record_id: int) -> Dict[str, Any]:
     try:
         resp = requests.post(f"{GO_BACKEND_URL}/verification/{valid_id}", headers=headers, timeout=5)
         return resp.json()
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
+        logger.warning("tool_verify_integrity failed: %s", e)
         return {"code": 500, "message": f"调用后端核验接口失败: {str(e)}", "data": None}
 
 
 class ControlledMedicalTools:
     """受控医疗工具集类 (全程携带 JWT 转发 Go 网关，实施入参白名单校验并记录审计轨迹)"""
-    def __init__(self, bearer_token: str):
+    def __init__(self, bearer_token: str, request_id: str = ""):
+        self.token = bearer_token
+        self.request_id = request_id
         self.headers = {
             "Authorization": bearer_token if bearer_token.startswith("Bearer ") else f"Bearer {bearer_token}",
             "Content-Type": "application/json",
             "X-Source": "AI_AGENT"
         }
+        if request_id:
+            self.headers["X-Request-ID"] = request_id
         self.session = requests.Session()
         self.trace_logs: list[Dict[str, Any]] = []
+
+    def __enter__(self) -> "ControlledMedicalTools":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.session.close()
 
     @staticmethod
     def _parse_non_200(resp: requests.Response) -> Dict[str, Any]:
@@ -256,7 +286,7 @@ class ControlledMedicalTools:
             body = resp.json()
             if isinstance(body, dict) and body.get("message"):
                 return {"code": body.get("code", resp.status_code), "message": str(body["message"])}
-        except Exception:
+        except (ValueError, json.JSONDecodeError):
             pass
         return {"code": resp.status_code, "message": f"网关请求受阻 (HTTP {resp.status_code})"}
 
@@ -264,9 +294,9 @@ class ControlledMedicalTools:
         """受控工具1：查询当前登录用户有权查看的医疗记录列表"""
         params: Dict[str, Any] = {}
         try:
-            if patient_id and int(patient_id) > 0:
-                params["patient_id"] = int(patient_id)
-        except (TypeError, ValueError):
+            if patient_id is not None and patient_id != 0:
+                params["patient_id"] = validate_record_id(patient_id)
+        except ValueError:
             return {"code": 400, "message": "非法的患者 ID", "data": None}
         if data_type:
             clean_dt = re.sub(r'[^A-Za-z0-9_]', '', str(data_type).strip().upper())
@@ -279,7 +309,8 @@ class ControlledMedicalTools:
             resp = self.session.get(f"{GO_BACKEND_URL}/medical-records", headers=self.headers, params=params, timeout=10)
             result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
             status_code = resp.status_code
-        except Exception:
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("query_patient_records gateway error: %s", exc)
             result = {"code": 502, "message": "Go 安全网关暂不可达"}
             status_code = 502
         records_data = result.get("data") if isinstance(result, dict) else []
@@ -316,7 +347,8 @@ class ControlledMedicalTools:
             resp = self.session.get(f"{GO_BACKEND_URL}/authorizations", headers=self.headers, params=params, timeout=10)
             result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
             status_code = resp.status_code
-        except Exception:
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("query_my_authorizations gateway error: %s", exc)
             result = {"code": 502, "message": "Go 安全网关暂不可达"}
             status_code = 502
         self.trace_logs.append({
@@ -349,7 +381,8 @@ class ControlledMedicalTools:
             resp = self.session.post(f"{GO_BACKEND_URL}/verification/{valid_id}", headers=self.headers, timeout=10)
             result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
             status_code = resp.status_code
-        except Exception:
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("verify_record_integrity gateway error: %s", exc)
             result = {"code": 502, "message": "Go 安全网关暂不可达"}
             status_code = 502
         self.trace_logs.append({
@@ -374,11 +407,12 @@ class ControlledMedicalTools:
                 f"{GO_BACKEND_URL}/ai/diagnostic-assist",
                 headers=self.headers,
                 json={"patient_id": valid_pid},
-                timeout=15,
+                timeout=(3.05, 35),
             )
             result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
             status_code = resp.status_code
-        except Exception:
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("summarize_patient_soap gateway error: %s", exc)
             result = {"code": 502, "message": "Go 安全网关暂不可达"}
             status_code = 502
         self.trace_logs.append({
@@ -400,7 +434,8 @@ class ControlledMedicalTools:
             resp = self.session.get(f"{GO_BACKEND_URL}/audit-logs", headers=self.headers, params=params, timeout=10)
             result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
             status_code = resp.status_code
-        except Exception:
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("analyze_audit_anomalies gateway error: %s", exc)
             result = {"code": 502, "message": "Go 安全网关暂不可达"}
             status_code = 502
         self.trace_logs.append({

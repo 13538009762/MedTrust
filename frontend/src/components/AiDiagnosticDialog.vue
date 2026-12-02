@@ -82,7 +82,7 @@
         <div class="shc-header">
           <el-icon :size="20" color="#0284c7"><DocumentChecked /></el-icon>
           <span class="shc-title">跨院病历多维演进分析与 SOAP 结构化提炼</span>
-          <el-tag size="small" type="success" effect="dark" class="ml-auto">
+          <el-tag size="small" type="success" effect="light" class="ml-auto">
             {{ diagnosticResult.post_verification_guard || '已通过 Go 授权范围后置核验（仅聚合已授权病历）' }}
           </el-tag>
         </div>
@@ -275,7 +275,8 @@ watch(
       cleanupPendingAnalysis()
       loading.value = false
     }
-  }
+  },
+  { immediate: true }
 )
 
 async function runDiagnosticAnalysis() {

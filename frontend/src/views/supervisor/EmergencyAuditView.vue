@@ -42,7 +42,7 @@
             <el-tag
               size="small"
               :type="row.rule_pre_screen === 'RULE_WARN_SUSPICIOUS' ? 'warning' : 'success'"
-              :effect="row.rule_pre_screen === 'RULE_WARN_SUSPICIOUS' ? 'dark' : 'light'"
+              effect="light"
             >
               {{ row.rule_pre_screen === 'RULE_WARN_SUSPICIOUS' ? '非典型破窗需复核' : '符合危急重症指征' }}
             </el-tag>
@@ -449,8 +449,8 @@ function tableRowClassName({ row }: { row: any }) {
   align-items: center;
 }
 .page-title {
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 20px;
+  font-weight: 750;
   color: #0f172a;
 }
 .page-sub {
@@ -458,7 +458,7 @@ function tableRowClassName({ row }: { row: any }) {
   color: #64748b;
 }
 .box-card {
-  border-radius: 14px;
+  border-radius: var(--mt-radius-md, 10px);
 }
 .audit-info-box p {
   line-height: 1.8;
@@ -470,8 +470,8 @@ function tableRowClassName({ row }: { row: any }) {
   gap: 8px;
 }
 .ai-dispute-box {
-  background: #fdf4ff;
-  border: 1px solid #e9d5ff;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
   border-radius: 8px;
   padding: 12px 14px;
 }
@@ -484,7 +484,7 @@ function tableRowClassName({ row }: { row: any }) {
 }
 .ai-dispute-content {
   background: #ffffff;
-  border: 1px solid #f3e8ff;
+  border: 1px solid #e0f2fe;
   border-radius: 6px;
   padding: 10px 12px;
   font-size: 12px;

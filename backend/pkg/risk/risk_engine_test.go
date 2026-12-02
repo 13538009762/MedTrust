@@ -218,6 +218,67 @@ func TestRecordSuccessfulAccess_RespectsClock(t *testing.T) {
 	}
 }
 
+type blockingHistoryProvider struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingHistoryProvider) GetRecentAccessCount(doctorID, patientID uint64, duration time.Duration) int {
+	select {
+	case <-b.entered:
+	default:
+		close(b.entered)
+	}
+	<-b.release
+	return 0
+}
+
+func (b *blockingHistoryProvider) GetDistinctPatientsAccessed(doctorID uint64, duration time.Duration) int {
+	return 0
+}
+
+func (b *blockingHistoryProvider) GetHistoricalViolationCount(doctorID uint64, days int) int {
+	return 0
+}
+
+func (b *blockingHistoryProvider) GetDoctorStatus(doctorID uint64) string {
+	return "NORMAL"
+}
+
+func TestEvaluate_DoesNotHoldLockAcrossHistoryProvider(t *testing.T) {
+	engine := NewRiskEngine(30, 60)
+	provider := &blockingHistoryProvider{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	engine.SetHistoryProvider(provider)
+
+	evalDone := make(chan RiskEvaluation, 1)
+	go func() {
+		evalDone <- engine.Evaluate(1, 2, false, true, false)
+	}()
+
+	// 等待 Evaluate 进入外部 DB Provider 查询阶段
+	<-provider.entered
+
+	// 若 Evaluate 仍持有 e.mu 锁，此处调用 RecordSuccessfulAccess 将发生阻塞死锁
+	recDone := make(chan struct{})
+	go func() {
+		engine.RecordSuccessfulAccess(3, 4)
+		close(recDone)
+	}()
+
+	select {
+	case <-recDone:
+	case <-time.After(1 * time.Second):
+		close(provider.release)
+		t.Fatalf("Evaluate 在调用 HistoryProvider 期间未释放互斥锁，阻塞了 RecordSuccessfulAccess")
+	}
+
+	close(provider.release)
+	<-evalDone
+}
+
 func BenchmarkRiskEvaluate(b *testing.B) {
 	engine := NewRiskEngine(30, 60)
 	for i := uint64(1); i <= 10; i++ {

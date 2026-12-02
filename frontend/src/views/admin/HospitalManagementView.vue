@@ -280,6 +280,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { Connection, Platform, Plus, InfoFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { isErrorToastShown } from '@/utils/passwordPolicy'
 import {
   getBlockchainStatusApi,
   listHospitalsApi,
@@ -418,7 +419,9 @@ async function fetchHospitals() {
       hospitals.value = res.data
     }
   } catch (err: any) {
-    ElMessage.error(err.response?.data?.message || '获取医疗机构列表失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.response?.data?.message || err?.message || '获取医疗机构列表失败')
+    }
   } finally {
     hospitalsLoading.value = false
   }
@@ -432,7 +435,9 @@ async function fetchDepartments() {
       departments.value = res.data
     }
   } catch (err: any) {
-    ElMessage.error(err.response?.data?.message || '获取科室字典列表失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.response?.data?.message || err?.message || '获取科室字典列表失败')
+    }
   } finally {
     departmentsLoading.value = false
   }
@@ -494,7 +499,9 @@ async function submitHospitalForm() {
       }
     }
   } catch (err: any) {
-    ElMessage.error(err.response?.data?.message || '保存医疗机构失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.response?.data?.message || err?.message || '保存医疗机构失败')
+    }
   } finally {
     hospitalSubmitting.value = false
   }
@@ -527,7 +534,7 @@ async function toggleHospitalStatus(row: Hospital) {
       ElMessage.error(res?.message || `${actionText}机构状态失败`)
     }
   } catch (err: any) {
-    if (!err?.__toastShown) {
+    if (!isErrorToastShown(err)) {
       ElMessage.error(err?.message || `${actionText}机构状态失败`)
     }
   }
@@ -592,7 +599,9 @@ async function submitDeptForm() {
       }
     }
   } catch (err: any) {
-    ElMessage.error(err.response?.data?.message || '保存科室字典失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.response?.data?.message || err?.message || '保存科室字典失败')
+    }
   } finally {
     deptSubmitting.value = false
   }
@@ -606,7 +615,9 @@ async function handleDeleteDepartment(row: Department) {
       await fetchDepartments()
     }
   } catch (err: any) {
-    ElMessage.error(err.response?.data?.message || '删除科室失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.response?.data?.message || err?.message || '删除科室失败')
+    }
   }
 }
 
@@ -624,8 +635,8 @@ onMounted(async () => {
   margin-bottom: 20px;
 }
 .page-title {
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 20px;
+  font-weight: 750;
   color: #0f172a;
 }
 .page-sub {
@@ -633,7 +644,7 @@ onMounted(async () => {
   color: #64748b;
 }
 .box-card {
-  border-radius: 8px;
+  border-radius: var(--mt-radius-md, 10px);
 }
 .card-header {
   font-weight: 700;
@@ -645,8 +656,8 @@ onMounted(async () => {
   background: #ffffff !important;
   color: #0f172a !important;
   border: 1px solid #e2e8f0 !important;
-  border-left: 4px solid var(--mt-primary, #0284c7) !important;
-  border-radius: 6px !important;
+  border-left: 3px solid var(--mt-primary, #0284c7) !important;
+  border-radius: var(--mt-radius-md, 10px) !important;
 }
 .topology-card :deep(.el-card__header) {
   border-bottom: 1px solid #e2e8f0 !important;

@@ -371,7 +371,7 @@
                 <el-tag type="info" size="small" effect="plain" class="ml-2">
                   共检索到 {{ patientRecords.length }} 份病历
                 </el-tag>
-                <el-tag type="success" size="small" effect="dark" class="ml-1">
+                <el-tag type="success" size="small" effect="light" class="ml-1">
                   已获授权 {{ authorizedCount }} 份
                 </el-tag>
                 <el-tag v-if="unauthorizedCount > 0" type="warning" size="small" effect="plain" class="ml-1">
@@ -672,6 +672,7 @@
       title="向患者发起全量病历知情调阅申请"
       width="540px"
       append-to-body
+      @close="resetAllConsentForm"
     >
       <div class="dialog-content-box">
         <el-alert
@@ -723,6 +724,7 @@
       title="分批申请病历调阅知情同意"
       width="580px"
       append-to-body
+      @close="resetBatchConsentForm"
     >
       <div class="dialog-content-box">
         <el-alert
@@ -780,6 +782,7 @@
       title="患者现场专属密钥核验放行"
       width="480px"
       append-to-body
+      @close="resetKeyUnlockForm"
     >
       <div class="dialog-content-box">
         <el-alert
@@ -853,6 +856,7 @@
       width="680px"
       append-to-body
       class="break-glass-dialog"
+      @close="resetEmergencyForm"
     >
       <div class="dialog-content-box">
         <div class="break-glass-warning-banner">
@@ -1000,7 +1004,7 @@
         <!-- 医技检查与检验结果 (若有) -->
         <div class="detail-section-card" v-if="activeRecord.exam_items || activeRecord.exam_result">
           <div class="section-title">
-            <el-icon color="#7c3aed"><Tickets /></el-icon>
+            <el-icon color="#0284c7"><Tickets /></el-icon>
             <span>医技检查与化验报告 (Lab & PACS)</span>
           </div>
           <div class="section-body">
@@ -1109,6 +1113,7 @@ import { useAuthStore } from '../../stores/auth'
 import AiDiagnosticDialog from '../../components/AiDiagnosticDialog.vue'
 import { evaluateVitalSummaryTags } from '@/utils/vitalSignsEvaluator'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
+import { isErrorToastShown } from '@/utils/passwordPolicy'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -1198,6 +1203,37 @@ const emergencyForm = ref({
   description: '',
   doctorConfirmed: false,
 })
+
+function resetAllConsentForm() {
+  allConsentForm.value = {
+    purpose: '急危重症抢救辅助诊疗，需核验既往全量就诊与药物史',
+    days: 7,
+  }
+}
+
+function resetBatchConsentForm() {
+  batchConsentForm.value = {
+    purpose: '临床多学科急危重症跨院会诊，调阅选定专科病史',
+    days: 7,
+  }
+}
+
+function resetKeyUnlockForm() {
+  keyUnlockForm.value = {
+    medicalKey: '',
+    days: 7,
+    captchaAnswer: '',
+    captchaToken: '',
+  }
+}
+
+function resetEmergencyForm() {
+  emergencyForm.value = {
+    emergencyReason: 'CRITICAL',
+    description: '',
+    doctorConfirmed: false,
+  }
+}
 
 // 医院与科室字典缓存
 const hospitals = ref<Record<number, string>>({
@@ -1356,7 +1392,9 @@ async function handleSearch() {
       ElMessage.warning('未检索到匹配的患者，请核对姓名或身份证号')
     }
   } catch (err) {
-    ElMessage.error('检索患者服务异常')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error('检索患者服务异常')
+    }
   } finally {
     searching.value = false
   }
@@ -1370,14 +1408,25 @@ async function selectPatient(patient: any) {
   await fetchPatientRecords(patient.id)
 }
 
-// 获取患者历史病历档案（page_size 限制为 15 避免同步核验耗时过长）
+// 获取患者全量历史病历档案（分页循环拉取，彻底消除 page_size=15 静默截断问题）
 async function fetchPatientRecords(patientId: number) {
   loadingRecords.value = true
   try {
-    const res = (await listRecordsApi({ patient_id: patientId, page: 1, page_size: 15 })) as TimelineRecordApiResponse
-    patientRecords.value = unwrapTimelineRecordsResponse(res)
+    const pageSize = 100
+    const allRecords: any[] = []
+    for (let page = 1; page <= 10; page++) {
+      const res = (await listRecordsApi({ patient_id: patientId, page, page_size: pageSize })) as TimelineRecordApiResponse
+      const batch = unwrapTimelineRecordsResponse(res)
+      allRecords.push(...batch)
+      if (batch.length < pageSize) {
+        break
+      }
+    }
+    patientRecords.value = allRecords
   } catch (err) {
-    ElMessage.error('获取患者病历清单失败')
+    if (!err || !(err as { __toastShown?: boolean }).__toastShown) {
+      ElMessage.error('获取患者病历清单失败')
+    }
   } finally {
     loadingRecords.value = false
   }
@@ -1422,7 +1471,9 @@ async function submitAllConsent() {
     allConsentDialogVisible.value = false
     refreshPatientRecords()
   } catch (err: any) {
-    ElMessage.error(err?.message || '提交全量调阅申请失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || '提交全量调阅申请失败')
+    }
   } finally {
     submittingConsent.value = false
   }
@@ -1454,7 +1505,9 @@ async function submitBatchConsent() {
     clearSelection()
     refreshPatientRecords()
   } catch (err: any) {
-    ElMessage.error(err?.message || '批量知情申请失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || '批量知情申请失败')
+    }
   } finally {
     submittingConsent.value = false
   }
@@ -1493,7 +1546,9 @@ async function submitKeyUnlock() {
     refreshPatientRecords()
   } catch (err: any) {
     fetchKeyUnlockCaptcha()
-    ElMessage.error(err?.response?.data?.message || err?.message || '密钥或验证码校验失败，请核对后重试')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.response?.data?.message || err?.message || '密钥或验证码校验失败，请核对后重试')
+    }
   } finally {
     submittingKey.value = false
   }
@@ -1534,7 +1589,9 @@ async function submitEmergencyAccess() {
     emergencyDialogVisible.value = false
     refreshPatientRecords()
   } catch (err: any) {
-    ElMessage.error(err?.message || '急救绿色通道破窗失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || '急救绿色通道破窗失败')
+    }
   } finally {
     submittingEmergency.value = false
   }

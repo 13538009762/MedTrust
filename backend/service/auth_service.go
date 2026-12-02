@@ -191,13 +191,18 @@ func (s *AuthService) LoginWithContext(username, password, clientIP, userAgent s
 
 	// 安全哈希校验（坚决杜绝任何固定密码绕过漏洞）
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
-		newFailed := user.FailedLoginCount + 1
-		updates := map[string]interface{}{
-			"failed_login_count": newFailed,
+		newFailed, incErr := repository.DefaultUserRepository.IncrementFailedLogin(user.ID, 5, 15*time.Minute)
+		if incErr != nil {
+			newFailed = user.FailedLoginCount + 1
+			updates := map[string]interface{}{
+				"failed_login_count": newFailed,
+			}
+			if newFailed >= 5 {
+				updates["locked_until"] = now.Add(15 * time.Minute)
+			}
+			_ = repository.DefaultUserRepository.UpdateUserFields(user.ID, updates)
 		}
 		if newFailed >= 5 {
-			lockTime := now.Add(15 * time.Minute)
-			updates["locked_until"] = lockTime
 			DefaultAuditService.LogDetailed(AuditEntry{
 				UserID:        user.ID,
 				OperationType: "LOGIN_LOCKED",
@@ -228,7 +233,6 @@ func (s *AuthService) LoginWithContext(username, password, clientIP, userAgent s
 				UserAgent:     userAgent,
 			})
 		}
-		_ = repository.DefaultUserRepository.UpdateUserFields(user.ID, updates)
 
 		if newFailed >= 5 {
 			return "", nil, errors.New("连续登录失败已达 5 次，该账号已被临时锁定 15 分钟")
@@ -578,6 +582,7 @@ func (s *AuthService) ChangePasswordWithContext(userID uint64, oldPassword, newP
 		return err
 	}
 	repository.CachePasswordChangedAtNs(userID, nowNs, 24*time.Hour)
+	repository.CacheUserMustChangePwd(userID, false, 24*time.Hour)
 
 	DefaultAuditService.LogDetailed(AuditEntry{
 		UserID:        u.ID,

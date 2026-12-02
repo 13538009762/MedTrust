@@ -484,13 +484,41 @@ func (r *AuthPolicyRepository) RevokeAuthorizationByPattern(where string, update
 	return DB.Model(&model.Authorization{}).Where(where, args...).Updates(updates).Error
 }
 
-// ListPrivAuthsByTime 查询指定时间窗口内活跃的 PRIVATE 范围授权
+// ListPrivAuthsByTime 查询指定时间窗口内活跃的 PRIVATE 范围授权（加安全上限）
 func (r *AuthPolicyRepository) ListPrivAuthsByTime(startTime, endTime time.Time) ([]model.Authorization, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var list []model.Authorization
 	err := DB.Where("scope_type = 'SINGLE' AND auth_target_type = 'PRIVATE' AND status = 'ACTIVE' AND start_time <= ? AND end_time > ?", startTime, endTime).
+		Order("created_at DESC, id DESC").Limit(2000).Find(&list).Error
+	return list, err
+}
+
+// ListPrivAuthsByPatients 按患者集合精准查询指定时间点活跃的 PRIVATE 范围授权，避免全表拉取
+func (r *AuthPolicyRepository) ListPrivAuthsByPatients(patientIDs []uint64, atTime time.Time) ([]model.Authorization, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	if len(patientIDs) == 0 {
+		return []model.Authorization{}, nil
+	}
+	var list []model.Authorization
+	err := DB.Where("patient_id IN ? AND scope_type = 'SINGLE' AND auth_target_type = 'PRIVATE' AND status = 'ACTIVE' AND start_time <= ? AND end_time > ?", patientIDs, atTime, atTime).
+		Order("created_at DESC, id DESC").Find(&list).Error
+	return list, err
+}
+
+// ListPrivAuthsByRecordIDs 按病历 ID 集合精准查询活跃的 PRIVATE 范围授权
+func (r *AuthPolicyRepository) ListPrivAuthsByRecordIDs(recordIDs []uint64, atTime time.Time) ([]model.Authorization, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	if len(recordIDs) == 0 {
+		return []model.Authorization{}, nil
+	}
+	var list []model.Authorization
+	err := DB.Where("record_id IN ? AND scope_type = 'SINGLE' AND auth_target_type = 'PRIVATE' AND status = 'ACTIVE' AND start_time <= ? AND end_time > ?", recordIDs, atTime, atTime).
 		Order("created_at DESC, id DESC").Find(&list).Error
 	return list, err
 }

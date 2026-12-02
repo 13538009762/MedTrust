@@ -28,7 +28,7 @@ export function updateHospitalApi(id: number, data: UpdateHospitalReq): Promise<
   return client.put(`/system/hospitals/${id}`, data)
 }
 
-export function updateHospitalStatusApi(id: number, status: number | string): Promise<ApiEnvelope<any>> {
+export function updateHospitalStatusApi(id: number, status: number | string): Promise<ApiEnvelope<unknown>> {
   return client.put(`/system/hospitals/${id}/status`, { status })
 }
 
@@ -45,7 +45,7 @@ export function updateDepartmentApi(id: number, data: UpdateDepartmentReq): Prom
   return client.put(`/system/departments/${id}`, data)
 }
 
-export function deleteDepartmentApi(id: number): Promise<ApiEnvelope<any>> {
+export function deleteDepartmentApi(id: number): Promise<ApiEnvelope<unknown>> {
   return client.delete(`/system/departments/${id}`)
 }
 
@@ -53,16 +53,12 @@ export function listUsersApi(): Promise<ApiEnvelope<User[]>> {
   return client.get('/system/users')
 }
 
-export function createUserApi(data: CreateUserReq | Record<string, any>): Promise<ApiEnvelope<any>> {
+export function createUserApi(data: CreateUserReq | Record<string, unknown>): Promise<ApiEnvelope<User>> {
   return client.post('/system/users', data)
 }
 
-export function updateUserStatusApi(id: number, status: string): Promise<ApiEnvelope<any>> {
+export function updateUserStatusApi(id: number, status: string): Promise<ApiEnvelope<unknown>> {
   return client.put(`/system/users/${id}/status`, { status })
-}
-
-export function resetUserPasswordApi(id: number, newPassword?: string): Promise<ApiEnvelope<any>> {
-  return client.post(`/system/users/${id}/reset-password`, { new_password: newPassword })
 }
 
 export function listDoctorsApi(hospitalId?: number): Promise<ApiEnvelope<User[]>> {

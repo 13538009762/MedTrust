@@ -33,10 +33,20 @@ function markToastShown<T>(payload: T): T {
   return payload
 }
 
+function generateRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 api.interceptors.request.use((config) => {
   const token = sessionStorage.getItem('medtrust_token')
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
+  }
+  if (!config.headers['X-Request-ID']) {
+    config.headers['X-Request-ID'] = generateRequestId()
   }
   return config
 })
@@ -45,12 +55,36 @@ api.interceptors.response.use(
   (response) => {
     return response.data
   },
-  (error) => {
+  async (error) => {
     const isSilent = Boolean(error?.config?.silent)
 
     if (error.response) {
-      const data = error.response.data
+      let data = error.response.data
+      if (typeof Blob !== 'undefined' && data instanceof Blob) {
+        try {
+          const blobText = await data.text()
+          const parsed = JSON.parse(blobText)
+          if (parsed && typeof parsed === 'object') {
+            data = parsed
+          }
+        } catch {
+          // 非 JSON Blob（如二进制流异常），沿用默认兜底对象
+        }
+      }
       if (error.response.status === 401) {
+        const rawAuthHeader =
+          error?.config?.headers?.Authorization ??
+          error?.config?.headers?.authorization ??
+          error?.response?.config?.headers?.Authorization ??
+          error?.response?.config?.headers?.authorization
+        const sentToken =
+          typeof rawAuthHeader === 'string' && rawAuthHeader.startsWith('Bearer ')
+            ? rawAuthHeader.slice(7).trim()
+            : ''
+        const currentToken = sessionStorage.getItem('medtrust_token') || ''
+        if (sentToken && currentToken && sentToken !== currentToken) {
+          return Promise.reject(data)
+        }
         // 同步清空 Pinia 内存态与 sessionStorage，避免 router.beforeEach 读取残留 auth.token 陷入登录重定向死循环
         try {
           useAuthStore().clearAuth()
@@ -61,7 +95,7 @@ api.interceptors.response.use(
         if (!isHandling401) {
           isHandling401 = true
           if (!isSilent) {
-            ElMessage.error(data?.message || '登录已过期，请重新登录')
+            ElMessage.error({ message: data?.message || '登录已过期，请重新登录', grouping: true })
           }
           if (router.currentRoute.value.name !== 'login') {
             const currentFullPath = router.currentRoute.value.fullPath
@@ -83,7 +117,7 @@ api.interceptors.response.use(
         return Promise.reject(data)
       } else {
         if (!isSilent) {
-          ElMessage.error(data?.message || '请求服务失败，请稍后重试')
+          ElMessage.error({ message: data?.message || '请求服务失败，请稍后重试', grouping: true })
           return Promise.reject(markToastShown(data))
         }
         return Promise.reject(data)
@@ -97,7 +131,10 @@ api.interceptors.response.use(
 
     if (!isSilent) {
       const isTimeout = error?.code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('timeout')
-      ElMessage.error(isTimeout ? '请求响应较慢，请稍后重试' : '网络连接异常，请检查网络后重试')
+      ElMessage.error({
+        message: isTimeout ? '请求响应较慢，请稍后重试' : '网络连接异常，请检查网络后重试',
+        grouping: true,
+      })
       return Promise.reject(markToastShown(error))
     }
     return Promise.reject(error)

@@ -14,14 +14,15 @@ func RequireRoles(roles ...string) gin.HandlerFunc {
 
 	return func(c *gin.Context) {
 		currentRole, exists := c.Get("role")
-		if !exists {
+		roleStr, ok := currentRole.(string)
+		if !exists || !ok || roleStr == "" {
 			c.AbortWithStatusJSON(http.StatusForbidden, model.Response{
 				Code:    403,
 				Message: "无权访问：未识别的用户角色",
 			})
 			return
 		}
-		if _, ok := roleMap[currentRole.(string)]; !ok {
+		if _, allowed := roleMap[roleStr]; !allowed {
 			c.AbortWithStatusJSON(http.StatusForbidden, model.Response{
 				Code:    403,
 				Message: "RBAC 权限拦截：您当前角色无法执行此操作",

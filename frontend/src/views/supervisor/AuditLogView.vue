@@ -200,8 +200,8 @@ async function loadLogs() {
   margin-bottom: 20px;
 }
 .page-title {
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 20px;
+  font-weight: 750;
   color: #0f172a;
 }
 .page-sub {
@@ -209,7 +209,7 @@ async function loadLogs() {
   color: #64748b;
 }
 .box-card {
-  border-radius: 14px;
+  border-radius: var(--mt-radius-md, 10px);
 }
 .filter-row {
   display: flex;
@@ -217,7 +217,7 @@ async function loadLogs() {
   margin-bottom: 16px;
 }
 .tx-hash {
-  font-family: monospace;
-  color: #8b5cf6;
+  font-family: var(--mt-font-mono, monospace);
+  color: var(--mt-primary-hover, #0369a1);
 }
 </style>

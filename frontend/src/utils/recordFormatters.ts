@@ -18,7 +18,24 @@ export function formatEncounterType(t?: string): string {
 
 export function formatTime(t?: string): string {
   if (!t) return '-'
-  return t.substring(0, 16).replace('T', ' ')
+  const trimmed = String(t).trim()
+  if (!trimmed) return '-'
+  // 带显式时区标识的 RFC3339 / ISO 时间字符串转换为浏览器本地时区展示
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const parsed = new Date(trimmed)
+    if (!Number.isNaN(parsed.getTime())) {
+      const y = parsed.getFullYear()
+      const m = String(parsed.getMonth() + 1).padStart(2, '0')
+      const d = String(parsed.getDate()).padStart(2, '0')
+      const hh = String(parsed.getHours()).padStart(2, '0')
+      const mm = String(parsed.getMinutes()).padStart(2, '0')
+      return `${y}-${m}-${d} ${hh}:${mm}`
+    }
+  }
+  if (trimmed.length >= 16) {
+    return trimmed.substring(0, 16).replace('T', ' ')
+  }
+  return trimmed.replace('T', ' ')
 }
 
 export function formatTxId(tx?: string): string {
@@ -90,16 +107,14 @@ export function getDisplayEtiology(rec?: any): string {
 
 // ==================== WP-16: 跨院检索视图展示格式化纯函数 (从 CrossQueryView 迁入) ====================
 
-const defaultPatientNames = ['陈晨', '李四', '王秀英', '赵建平', '钱小芳', '孙明浩', '周桂珍', '张三']
-
 export function formatPatientName(rec?: { patient_name?: string; patientName?: string; patient_id?: number; patientId?: number; id?: number }): string {
-  if (!rec) return '陈晨'
-  const name = rec.patient_name || rec.patientName
+  if (!rec) return '未登记患者'
+  const name = (rec.patient_name || rec.patientName || '').trim()
   if (name && name !== '患者' && !name.startsWith('患者#')) {
     return name
   }
   const id = Number(rec.patient_id || rec.patientId || rec.id || 0)
-  return defaultPatientNames[id % defaultPatientNames.length] || '陈晨'
+  return id > 0 ? `患者#${id}` : '未登记患者'
 }
 
 export function formatRecordStatus(st?: string): string {

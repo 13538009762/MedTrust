@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, onScopeDispose } from 'vue'
 import { ElNotification } from 'element-plus'
 import router from '../router'
 import { createSSETicketApi } from '../api/auth'
@@ -18,10 +18,14 @@ const eventListeners: EventCallback[] = []
 let eventSource: EventSource | null = null
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let reconnectAttempt = 0
+let isConnecting = false
+let connectSeq = 0
 const RECONNECT_BACKOFF_MS = [5000, 10000, 20000, 30000, 60000]
 let authClearRegistered = false
 
 function teardownSSE() {
+  connectSeq += 1
+  isConnecting = false
   if (reconnectTimer) {
     clearTimeout(reconnectTimer)
     reconnectTimer = null
@@ -37,10 +41,20 @@ function teardownSSE() {
 }
 
 export function useSSE() {
+  const localListeners: EventCallback[] = []
   if (!authClearRegistered) {
     authClearRegistered = true
     onAuthCleared(() => teardownSSE())
   }
+
+  onScopeDispose(() => {
+    localListeners.forEach((cb) => {
+      const idx = eventListeners.indexOf(cb)
+      if (idx !== -1) eventListeners.splice(idx, 1)
+    })
+    localListeners.length = 0
+    teardownSSE()
+  })
 
   function scheduleReconnect() {
     if (reconnectTimer) return
@@ -57,10 +71,13 @@ export function useSSE() {
   function addEventListener(cb: EventCallback) {
     if (!eventListeners.includes(cb)) {
       eventListeners.push(cb)
+      localListeners.push(cb)
     }
     return () => {
       const idx = eventListeners.indexOf(cb)
       if (idx !== -1) eventListeners.splice(idx, 1)
+      const localIdx = localListeners.indexOf(cb)
+      if (localIdx !== -1) localListeners.splice(localIdx, 1)
     }
   }
 
@@ -76,74 +93,90 @@ export function useSSE() {
 
   async function connect(token?: string) {
     const effectiveToken = token || sessionStorage.getItem('medtrust_token')
-    if (!effectiveToken) return
-    if (eventSource && eventSource.readyState === EventSource.OPEN) return
-
-    if (eventSource) {
-      try {
-        eventSource.close()
-      } catch {}
-      eventSource = null
-    }
-
-    let ticket = ''
-    try {
-      const res = await createSSETicketApi()
-      if (res && res.code === 200 && res.data?.ticket) {
-        ticket = res.data.ticket
-      }
-    } catch (err) {
-      console.warn('[MedTrust SSE] 获取单次 Ticket 失败:', err)
-    }
-
-    // 严禁在 URL 查询参数中降级透传长效 JWT，无有效一次性票据时交由重连定时器指数退避重试
-    if (!ticket) {
-      scheduleReconnect()
+    if (!effectiveToken || isConnecting) return
+    if (
+      eventSource &&
+      (eventSource.readyState === EventSource.OPEN || eventSource.readyState === EventSource.CONNECTING)
+    ) {
       return
     }
 
-    const baseApi = import.meta.env.VITE_API_BASE_URL || '/api/v1'
-    const sseUrl = `${baseApi}/notifications/stream?ticket=${encodeURIComponent(ticket)}`
-
+    const seq = ++connectSeq
+    isConnecting = true
+    let ticket = ''
     try {
-      eventSource = new EventSource(sseUrl)
-
-      eventSource.addEventListener('connected', () => {
-        isConnected.value = true
-        reconnectAttempt = 0
-        if (reconnectTimer) {
-          clearTimeout(reconnectTimer)
-          reconnectTimer = null
+      try {
+        const res = await createSSETicketApi()
+        if (res && res.code === 200 && res.data?.ticket) {
+          ticket = res.data.ticket
         }
-        console.log('[MedTrust SSE] 实时双向业务通知长连接建立成功')
-      })
-
-      eventSource.addEventListener('notify', (e: MessageEvent) => {
-        try {
-          const event: SSENotifyEvent = JSON.parse(e.data)
-          handleIncomingEvent(event)
-          notifySubscribers(event)
-        } catch (err) {
-          console.error('[MedTrust SSE] 解析通知数据失败:', err)
-        }
-      })
-
-      eventSource.addEventListener('heartbeat', () => {
-        isConnected.value = true
-      })
-
-      eventSource.onerror = () => {
-        isConnected.value = false
-        if (eventSource) {
-          try {
-            eventSource.close()
-          } catch {}
-          eventSource = null
-        }
-        scheduleReconnect()
+      } catch (err) {
+        console.warn('[MedTrust SSE] 获取单次 Ticket 失败:', err)
       }
-    } catch (e) {
-      console.warn('[MedTrust SSE] 创建 EventSource 异常:', e)
+
+      // 登出清理或后续连接已接管时放弃本次过期票据建连
+      if (seq !== connectSeq || !sessionStorage.getItem('medtrust_token')) {
+        return
+      }
+
+      if (eventSource) {
+        try {
+          eventSource.close()
+        } catch {}
+        eventSource = null
+      }
+
+      // 严禁在 URL 查询参数中降级透传长效 JWT，无有效一次性票据时交由重连定时器指数退避重试
+      if (!ticket) {
+        scheduleReconnect()
+        return
+      }
+
+      const baseApi = import.meta.env.VITE_API_BASE_URL || '/api/v1'
+      const sseUrl = `${baseApi}/notifications/stream?ticket=${encodeURIComponent(ticket)}`
+
+      try {
+        eventSource = new EventSource(sseUrl)
+
+        eventSource.addEventListener('connected', () => {
+          isConnected.value = true
+          reconnectAttempt = 0
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer)
+            reconnectTimer = null
+          }
+          console.log('[MedTrust SSE] 实时双向业务通知长连接建立成功')
+        })
+
+        eventSource.addEventListener('notify', (e: MessageEvent) => {
+          try {
+            const event: SSENotifyEvent = JSON.parse(e.data)
+            handleIncomingEvent(event)
+            notifySubscribers(event)
+          } catch (err) {
+            console.error('[MedTrust SSE] 解析通知数据失败:', err)
+          }
+        })
+
+        eventSource.addEventListener('heartbeat', () => {
+          isConnected.value = true
+        })
+
+        eventSource.onerror = () => {
+          isConnected.value = false
+          if (eventSource) {
+            try {
+              eventSource.close()
+            } catch {}
+            eventSource = null
+          }
+          scheduleReconnect()
+        }
+      } catch (e) {
+        console.warn('[MedTrust SSE] 创建 EventSource 异常:', e)
+      }
+    } finally {
+      isConnecting = false
     }
   }
 

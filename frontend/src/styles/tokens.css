@@ -1,12 +1,15 @@
-/* src/styles/tokens.css — MedTrust 2.0 企业级医疗 B 端设计基线 (Design Tokens) */
+/* src/styles/tokens.css — MedTrust 2.0 Swiss Clinical Paper 设计基线 (Design Tokens) */
 :root {
-  /* 1. 画布、容器与结构边框（低饱和高对比冷中性灰，禁用半透明毛玻璃） */
-  --mt-bg-canvas: #f8fafc;
+  /* 1. 画布、容器与结构边框（温润冷石板阶梯，清透白昼纸感） */
+  --mt-bg-canvas: #f4f6f9;
   --mt-bg-surface: #ffffff;
   --mt-bg-subtle: #f1f5f9;
-  --mt-bg-hover: #f8fafc;
+  --mt-bg-muted: #f8fafc;
+  --mt-bg-hover: #f1f5f9;
+  --mt-border-hairline: #eef2f6;
   --mt-border-base: #e2e8f0;
   --mt-border-strong: #cbd5e1;
+  --mt-focus-ring: 0 0 0 3px rgba(2, 132, 199, 0.12);
 
   /* 2. 文字层级（WCAG AA 对比度保障） */
   --mt-text-primary: #0f172a;
@@ -14,13 +17,14 @@
   --mt-text-secondary: #475569;
   --mt-text-muted: #64748b;
 
-  /* 3. 医疗临床主色（彻底废除紫粉渐变） */
+  /* 3. 医疗临床主色（Deep Clinical Cerulean） */
   --mt-primary: #0284c7;
   --mt-primary-hover: #0369a1;
+  --mt-primary-deep: #075985;
   --mt-primary-soft: #f0f9ff;
   --mt-primary-border: #bae6fd;
 
-  /* 4. 医疗与区块链核心语义色 */
+  /* 4. 医疗与区块链核心语义色（90-7-3 克制色板） */
   --mt-success: #059669;
   --mt-success-soft: #ecfdf5;
   --mt-success-border: #a7f3d0;
@@ -33,15 +37,29 @@
   --mt-danger-soft: #fef2f2;
   --mt-danger-border: #fecaca;
 
-  /* 5. 标准圆角规范（医疗 B 端严控 <= 8px） */
-  --mt-radius-xs: 4px;
-  --mt-radius-sm: 6px;
-  --mt-radius-md: 8px;
+  --mt-teal: #0d9488;
+  --mt-teal-soft: #f0fdfa;
+  --mt-teal-border: #99f6e4;
 
-  /* 6. 极轻克制投影 */
+  --mt-accent-slate: #334155;
+  --mt-accent-slate-soft: #f1f5f9;
+  --mt-accent-indigo: #4338ca;
+  --mt-accent-indigo-soft: #eef2ff;
+  --mt-accent-indigo-border: #c7d2fe;
+
+  /* 5. 标准圆角阶梯 */
+  --mt-radius-xs: 5px;
+  --mt-radius-sm: 7px;
+  --mt-radius-md: 10px;
+  --mt-radius-lg: 14px;
+  --mt-radius-pill: 9999px;
+
+  /* 6. 临床纸感多层柔和阴影 */
   --mt-shadow-none: none;
-  --mt-shadow-sm: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
-  --mt-shadow-card: 0 1px 3px 0 rgba(15, 23, 42, 0.06);
+  --mt-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --mt-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --mt-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 12px -2px rgba(15, 23, 42, 0.04);
+  --mt-shadow-elevated: 0 4px 12px -2px rgba(15, 23, 42, 0.06), 0 12px 24px -4px rgba(15, 23, 42, 0.06);
 
   /* 7. 医疗高密度字号阶梯 */
   --mt-text-xs: 12px;
@@ -50,9 +68,9 @@
   --mt-text-lg: 16px;
   --mt-text-xl: 20px;
 
-  /* 8. 密码学与体征等宽字体栈 */
-  --mt-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --mt-font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  /* 8. 双字体精工排版栈 */
+  --mt-font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --mt-font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Consolas, "Liberation Mono", Menlo, monospace;
 }
 
 /* 统一防篡改安全阻断弹窗结构样式（供 useTamperWarning 调用，消除内联样式） */

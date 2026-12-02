@@ -1,5 +1,6 @@
-// WP-16: AI 跨期全景病程推演弹窗状态 (从 CrossQueryView 迁入, 逻辑与默认值保持原样)
+// WP-16: AI 跨期全景病程推演弹窗状态
 import { ref, type Ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import type { MedicalRecordRow, CrossTargetPatient } from '@/types/clinical'
 
@@ -12,32 +13,29 @@ export function useCrossAIDiagnostic(
     id: 0,
     real_name: '',
     user_no: '',
-    gender: '男',
-    age: 45
   })
 
   function openCrossAIDiagnostic() {
     let pid = Number(route.query.patient_id) || 0
     let pname = (route.query.patient_name as string) || ''
+    const firstRec = results.value?.length > 0 ? results.value[0] : undefined
 
-    if (!pid && results.value?.length > 0) {
-      const firstRec = results.value[0]
+    if (!pid && firstRec) {
       pid = firstRec.patient_id || 0
       pname = pname || firstRec.patient_name || ''
     }
 
     if (!pid) {
-      // 尝试根据当前搜索关键词匹配患者
-      pid = 1 // 默认张三患者
-      pname = pname || '张三'
+      ElMessage.warning('请先检索并选定具体患者或病历记录，再发起 AI 跨期病程推演')
+      return
     }
 
     crossTargetPatient.value = {
       id: pid,
-      real_name: pname || '张三',
-      user_no: (route.query.id_card as string) || 'PAT_001',
-      gender: '男',
-      age: 45
+      real_name: pname || '就诊患者',
+      user_no: (route.query.id_card as string) || '',
+      gender: (route.query.gender as string) || firstRec?.patient_gender || undefined,
+      age: Number(route.query.age) || firstRec?.patient_age || undefined,
     }
 
     crossAIDiagnosticVisible.value = true

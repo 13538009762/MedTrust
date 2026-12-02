@@ -47,8 +47,8 @@
                   class="col-checkbox-item"
                 >
                   <el-checkbox
-                    v-model="col.visible"
-                    @change="$emit('save-columns')"
+                    :model-value="col.visible"
+                    @update:model-value="(val: unknown) => emit('toggle-column', col.key, Boolean(val))"
                   >
                     <span>{{ col.label }}</span>
                   </el-checkbox>
@@ -241,10 +241,10 @@
 
       <el-table-column v-if="isColumnVisible('data_type')" prop="data_type" label="类别" width="105">
         <template #default="{ row }">
-          <el-tag v-if="row.data_type === 'IMAGE'" size="small" type="warning" effect="dark">影像切片</el-tag>
-          <el-tag v-else-if="row.data_type === 'REPORT'" size="small" type="success" effect="dark">检验单</el-tag>
+          <el-tag v-if="row.data_type === 'IMAGE'" size="small" type="warning" effect="light">影像切片</el-tag>
+          <el-tag v-else-if="row.data_type === 'REPORT'" size="small" type="success" effect="light">检验单</el-tag>
           <el-tag v-else-if="row.need_exam || row.exam_items" size="small" type="primary" effect="light">含检查</el-tag>
-          <el-tag v-else size="small" type="info">门诊病历</el-tag>
+          <el-tag v-else size="small" type="info" effect="light">门诊病历</el-tag>
         </template>
       </el-table-column>
       <el-table-column v-if="isColumnVisible('course')" label="发病与病程" width="140">
@@ -300,13 +300,13 @@
           <el-tag v-else-if="row.hospital_id === userHospitalId" type="primary" effect="plain" size="small">
             本院同僚放行
           </el-tag>
-          <el-tag v-else-if="row.access_type === 'ALL_DOCTORS'" type="success" effect="dark" size="small">
+          <el-tag v-else-if="row.access_type === 'ALL_DOCTORS'" type="success" effect="light" size="small">
             全网公开 (全体可见)
           </el-tag>
           <el-tag v-else-if="row.access_type === 'BREAK_GLASS'" type="danger" effect="dark" size="small">
             24h破窗放行中
           </el-tag>
-          <el-tag v-else-if="row.has_access" type="success" effect="dark" size="small">
+          <el-tag v-else-if="row.has_access" type="success" effect="light" size="small">
             患者跨院已授权
           </el-tag>
           <el-tag v-else type="info" effect="plain" size="small">
@@ -455,6 +455,7 @@ const emit = defineEmits<{
   (e: 'save-columns'): void
   (e: 'select-all-columns'): void
   (e: 'reset-columns'): void
+  (e: 'toggle-column', key: string, visible: boolean): void
   (e: 'size-change', val: number): void
   (e: 'current-change', val: number): void
 }>()

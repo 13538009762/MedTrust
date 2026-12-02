@@ -21,7 +21,7 @@ import type {
   MedicalRecordRow,
 } from '../types/clinical'
 
-const DRAFT_STORAGE_KEY = 'medtrust_encounter_draft'
+const DRAFT_STORAGE_PREFIX = 'medtrust_encounter_draft'
 
 export interface EncounterWorkflowCallbacks {
   /** 视图切换（由宿主视图持有 currentView） */
@@ -32,6 +32,13 @@ export interface EncounterWorkflowCallbacks {
 
 export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
   const auth = useAuthStore()
+  let patientRiskSeq = 0
+  let finalRiskSeq = 0
+
+  function getDraftStorageKey(): string {
+    const uid = auth.user?.id
+    return uid ? `${DRAFT_STORAGE_PREFIX}_${uid}` : DRAFT_STORAGE_PREFIX
+  }
 
   // ── 草稿状态 ──
   const draftPatientName = ref('')
@@ -39,7 +46,7 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
 
   function updateDraftState() {
     try {
-      const draftStr = sessionStorage.getItem(DRAFT_STORAGE_KEY)
+      const draftStr = sessionStorage.getItem(getDraftStorageKey())
       if (draftStr) {
         const d = JSON.parse(draftStr)
         if (d && d.selectedPatientInfo) {
@@ -64,18 +71,19 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
       selectedExamList: [...selectedExamList.value],
       timestamp: Date.now()
     }
-    sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft))
+    sessionStorage.setItem(getDraftStorageKey(), JSON.stringify(draft))
     updateDraftState()
   }
 
   function clearEncounterDraft() {
-    sessionStorage.removeItem(DRAFT_STORAGE_KEY)
+    sessionStorage.removeItem(getDraftStorageKey())
+    sessionStorage.removeItem(DRAFT_STORAGE_PREFIX)
     draftPatientName.value = ''
     hasSavedDraft.value = false
   }
 
   function checkAndRestoreDraft(quiet = false): boolean {
-    const draftStr = sessionStorage.getItem(DRAFT_STORAGE_KEY)
+    const draftStr = sessionStorage.getItem(getDraftStorageKey())
     if (!draftStr) return false
     try {
       const draft = JSON.parse(draftStr)
@@ -223,14 +231,15 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
 
     // 2. 异步请求跨机构全景传染病风险评估
     if (pid) {
+      const seq = ++patientRiskSeq
       try {
         const res: any = await getPatientInfectionRisksApi(pid)
-        if (initForm.value.patient_id !== pid) return
+        if (seq !== patientRiskSeq || initForm.value.patient_id !== pid) return
         if (res.code === 200 && res.data) {
           selectedPatientInfectionAlert.value = res.data
         }
       } catch {
-        if (initForm.value.patient_id !== pid) return
+        if (seq !== patientRiskSeq || initForm.value.patient_id !== pid) return
         if (selectedPatientInfo.value) {
           const text = `${selectedPatientInfo.value.real_name} ${selectedPatientInfo.value.user_no}`
           selectedPatientInfectionAlert.value = scanTextForInfections(text)
@@ -482,7 +491,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
             confirmButtonText: '确定',
             type: 'success'
           }
-        )
+        ).catch(() => {})
         clearEncounterDraft()
         callbacks.setView('LIST')
         callbacks.refreshRecords()
@@ -536,7 +545,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
               confirmButtonText: '知道了，返回就诊列表',
               type: 'success'
             }
-          )
+          ).catch(() => {})
         } else {
           ElMessage.success('初诊就诊记录已建立完成！')
         }
@@ -555,19 +564,24 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
 
   // ── 最终确诊阶段 ──
   async function openFinalDialog(row: MedicalRecordRow) {
-    activeRecordForFinal.value = row
-    if (!activeRecordForFinal.value.infection_alert && activeRecordForFinal.value.patient_id) {
+    const seq = ++finalRiskSeq
+    const clonedRow: MedicalRecordRow = { ...row }
+    activeRecordForFinal.value = clonedRow
+    if (!clonedRow.infection_alert && clonedRow.patient_id) {
       try {
-        const riskRes: any = await getPatientInfectionRisksApi(activeRecordForFinal.value.patient_id)
+        const riskRes: any = await getPatientInfectionRisksApi(clonedRow.patient_id)
+        if (seq !== finalRiskSeq) return
         if (riskRes.code === 200 && riskRes.data?.has_risk) {
-          activeRecordForFinal.value.infection_alert = riskRes.data
+          clonedRow.infection_alert = riskRes.data
+          activeRecordForFinal.value = { ...clonedRow }
         }
       } catch {}
     }
+    if (seq !== finalRiskSeq) return
     finalForm.value = {
-      diagnosis: row.diagnosis || row.initial_diagnosis || '',
-      etiology: row.etiology || '',
-      treatment_plan: row.treatment_plan || '',
+      diagnosis: clonedRow.diagnosis || clonedRow.initial_diagnosis || '',
+      etiology: clonedRow.etiology || '',
+      treatment_plan: clonedRow.treatment_plan || '',
       soap_content: ''
     }
     generateSOAPRecord()

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"medtrust-backend/middleware"
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/pdf"
 	"medtrust-backend/pkg/security"
@@ -246,6 +247,8 @@ func (ctrl *MedicalController) GetByID(c *gin.Context) {
 		service.DefaultAccessEngine.RecordSuccessfulAccess(currentUserID, rec.PatientID)
 	} else if role == "supervisor" {
 		// 监管人员进行治理与审计核验，执行严格字段脱敏，分离治理权限与医疗数据查阅权限
+		rec.PatientIDCard = maskIDCard(rec.PatientIDCard)
+		rec.PatientPhone = maskPhone(rec.PatientPhone)
 		rec.Diagnosis = "【监管审计脱敏屏蔽】"
 		rec.Symptoms = "【监管审计脱敏屏蔽】"
 		rec.Etiology = "【监管审计脱敏屏蔽】"
@@ -299,6 +302,11 @@ func (ctrl *MedicalController) Download(c *gin.Context) {
 		return
 	}
 
+	ctrl.serveRecordAttestationPDF(c, currentUserID, role, rec, true)
+}
+
+// serveRecordAttestationPDF 执行病历防篡改核验并生成返回可信规范 PDF 凭据（供病历下载与附件兜底下载复用）
+func (ctrl *MedicalController) serveRecordAttestationPDF(c *gin.Context, currentUserID uint64, role string, rec model.MedicalRecord, recordAccess bool) {
 	// 导出带联盟链背书印章的红头 PDF 凭据前，必须强制执行区块链与 IPFS 防篡改验真，严禁为已篡改病历签发可信背书凭据
 	if service.DefaultMedicalService != nil {
 		service.DefaultMedicalService.VerifyRecord(&rec)
@@ -314,7 +322,7 @@ func (ctrl *MedicalController) Download(c *gin.Context) {
 		}
 	}
 
-	if role == "doctor" {
+	if recordAccess && role == "doctor" {
 		service.DefaultAccessEngine.RecordSuccessfulAccess(currentUserID, rec.PatientID)
 	}
 
@@ -460,6 +468,10 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 				hospitalID = u.HospitalID
 			}
 		}
+		if role != "patient" && hospitalID == 0 {
+			respondError(c, http.StatusForbidden, 403, "权限不足：当前账号未绑定所属医疗机构，禁止调取检查申请单")
+			return
+		}
 	}
 
 	list, err := service.DefaultMedicalService.ListExamOrders(status, hospitalID, patientID)
@@ -492,12 +504,16 @@ func (ctrl *MedicalController) ProcessExamOrder(c *gin.Context) {
 		return
 	}
 	order := *orderPtr
-	if role != "admin" && role != "supervisor" && userHospID > 0 && order.HospitalID != userHospID {
+	if role != "admin" && role != "supervisor" && (userHospID == 0 || order.HospitalID != userHospID) {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限不足：医技中心仅可接单处理本院申请单，禁止跨机构越权操作"})
 		return
 	}
 
 	if err := service.DefaultMedicalService.ProcessExamOrder(orderID, userID, userName); err != nil {
+		if strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
+			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
 		return
 	}
@@ -526,7 +542,7 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 		return
 	}
 	order := *orderPtr
-	if role != "admin" && role != "supervisor" && userHospID > 0 && order.HospitalID != userHospID {
+	if role != "admin" && role != "supervisor" && (userHospID == 0 || order.HospitalID != userHospID) {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限不足：医技中心仅可出具本院检查报告，禁止跨机构越权操作"})
 		return
 	}
@@ -575,6 +591,10 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 		FileTitle:      fileTitle,
 	})
 	if err != nil {
+		if strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
+			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
 		return
 	}
@@ -790,7 +810,7 @@ func (ctrl *MedicalController) DownloadMedicalFile(c *gin.Context) {
 	}
 
 	if rec != nil && rec.ID > 0 {
-		c.Redirect(http.StatusFound, fmt.Sprintf("/api/v1/medical-records/%d/download", rec.ID))
+		ctrl.serveRecordAttestationPDF(c, c.GetUint64("user_id"), c.GetString("role"), *rec, false)
 		return
 	}
 	ctrl.serveMockMedicalImage(c, file)
@@ -1078,7 +1098,17 @@ func (ctrl *MedicalController) DiagnosticAssist(c *gin.Context) {
 		return
 	}
 
-	result, err := service.GetAIDiagnosticService().AnalyzePatientDiagnosticCorrelation(currentUserID, req)
+	result, err := service.GetAIDiagnosticService().AnalyzePatientDiagnosticCorrelationWithContext(
+		c.Request.Context(),
+		currentUserID,
+		req,
+		service.DiagnosticAuditMeta{
+			Source:    c.GetHeader("X-Source"),
+			IPAddress: c.ClientIP(),
+			UserAgent: c.Request.UserAgent(),
+			RequestID: c.GetString(middleware.RequestIDContextKey),
+		},
+	)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "AI 辅助诊断执行失败: " + err.Error()})
 		return

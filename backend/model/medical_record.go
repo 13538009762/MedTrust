@@ -8,7 +8,7 @@ import (
 type MedicalRecord struct {
 	ID              uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
 	RecordNo        string    `gorm:"size:64;uniqueIndex" json:"record_no"`
-	PatientID       uint64    `gorm:"index" json:"patient_id"`
+	PatientID       uint64    `gorm:"index;index:idx_rec_patient_created,priority:1" json:"patient_id"`
 	DoctorID        uint64    `gorm:"index:idx_doctor_hosp" json:"doctor_id"`
 	HospitalID      uint64    `gorm:"index:idx_doctor_hosp" json:"hospital_id"`
 	DepartmentID    uint64    `gorm:"default:0" json:"department_id"`
@@ -18,7 +18,7 @@ type MedicalRecord struct {
 	FabricTxID      string    `gorm:"size:128;default:''" json:"fabric_tx_id"`
 	BlockHeight     uint64    `gorm:"default:0" json:"block_height"`
 	IntegrityStatus string    `gorm:"size:20;default:'VERIFIED';index" json:"integrity_status"` // VERIFIED, TAMPERED
-	CreatedAt       time.Time `json:"created_at"`
+	CreatedAt       time.Time `gorm:"index:idx_rec_patient_created,priority:2" json:"created_at"`
 
 	// 临床详细扩展字段
 	OnsetTime        string `gorm:"size:50;default:''" json:"onset_time"`
@@ -29,7 +29,7 @@ type MedicalRecord struct {
 	VitalSigns       string `gorm:"size:255;default:''" json:"vital_signs"`
 	EncounterType    string `gorm:"size:32;default:'OUTPATIENT'" json:"encounter_type"`
 	DepartmentName   string `gorm:"size:64;default:'综合门诊'" json:"department_name"`
-	Status           string `gorm:"size:32;default:'COMPLETED'" json:"status"`
+	Status           string `gorm:"size:32;default:'COMPLETED';index:idx_rec_status_sync,priority:1" json:"status"`
 	ChiefComplaint   string `gorm:"type:text" json:"chief_complaint"`
 	PresentIllness   string `gorm:"type:text" json:"present_illness"`
 	InitialDiagnosis string `gorm:"type:text" json:"initial_diagnosis"`
@@ -42,7 +42,7 @@ type MedicalRecord struct {
 	ExamTime         string `gorm:"size:50;default:''" json:"exam_time"`
 
 	// 链上链下数据流转状态机
-	SyncStatus     string `gorm:"size:32;default:'COMPLETED';index" json:"sync_status"`
+	SyncStatus     string `gorm:"size:32;default:'COMPLETED';index;index:idx_rec_status_sync,priority:2" json:"sync_status"`
 	IdempotencyKey string `gorm:"size:64;index" json:"idempotency_key,omitempty"`
 	SyncError      string `gorm:"type:text" json:"sync_error,omitempty"`
 	RetryCount     int    `gorm:"default:0" json:"retry_count"`
@@ -99,11 +99,11 @@ type MedicalExamOrder struct {
 	RecordID       uint64 `gorm:"index" json:"record_id"`                    // 关联就诊记录 ID
 	PatientID      uint64 `gorm:"index" json:"patient_id"`                   // 患者 ID
 	DoctorID       uint64 `gorm:"index" json:"doctor_id"`                    // 开单医生 ID
-	HospitalID     uint64 `gorm:"index" json:"hospital_id"`                  // 机构 ID
-	DepartmentName string `gorm:"size:64;default:''" json:"department_name"` // 就诊科室
-	ExamItem       string `gorm:"size:128" json:"exam_item"`                 // 检查项目
-	ExamReason     string `gorm:"type:text" json:"exam_reason"`              // 检查目的与临床指征
-	Status         string `gorm:"size:32;default:'PENDING'" json:"status"`   // PENDING, PROCESSING, COMPLETED
+	HospitalID     uint64 `gorm:"index;index:idx_exam_hosp_status,priority:1" json:"hospital_id"` // 机构 ID
+	DepartmentName string `gorm:"size:64;default:''" json:"department_name"`                        // 就诊科室
+	ExamItem       string `gorm:"size:128" json:"exam_item"`                                        // 检查项目
+	ExamReason     string `gorm:"type:text" json:"exam_reason"`                                     // 检查目的与临床指征
+	Status         string `gorm:"size:32;default:'PENDING';index:idx_exam_hosp_status,priority:2" json:"status"` // PENDING, PROCESSING, COMPLETED
 
 	// 医技科室执行与回传
 	TechnicianID   uint64     `gorm:"default:0" json:"technician_id"`
@@ -115,7 +115,7 @@ type MedicalExamOrder struct {
 	// 影像或报告附件 (IPFS 存证)
 	ReportFileName string `gorm:"size:255;default:''" json:"report_file_name"`
 	ReportFileType string `gorm:"size:32;default:''" json:"report_file_type"`
-	IPFSCID        string `gorm:"column:ipfs_cid;size:128;default:''" json:"ipfs_cid"`
+	IPFSCID        string `gorm:"column:ipfs_cid;size:128;default:'';index:idx_exam_ipfs_cid" json:"ipfs_cid"`
 	FileHash       string `gorm:"size:64;default:''" json:"file_hash"`
 
 	CreatedAt time.Time `json:"created_at"`

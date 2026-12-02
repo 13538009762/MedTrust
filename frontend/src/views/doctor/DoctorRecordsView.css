@@ -10,36 +10,32 @@
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
 }
 
-.stat-card {
-  background: #ffffff;
-  border-radius: 6px;
-  padding: 8px 14px;
-  min-height: 44px;
-  max-height: 48px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 1px solid #e2e8f0;
-  box-shadow: none;
+.stat-card.is-clickable {
+  cursor: pointer;
 }
 
-.stat-card.blue { border-left: 3px solid #0284c7; }
-.stat-card.yellow { border-left: 3px solid #d97706; }
-.stat-card.cyan { border-left: 3px solid #0369a1; }
-.stat-card.green { border-left: 3px solid #059669; }
-
-.stat-icon { font-size: 16px; display: flex; align-items: center; color: #0284c7; }
-.stat-info { display: flex; align-items: baseline; justify-content: space-between; width: 100%; gap: 8px; }
-.stat-value { font-size: 16px; font-weight: 700; color: #0f172a; font-family: var(--mt-font-mono, monospace); line-height: 1; order: 2; }
-.stat-label { font-size: 12px; font-weight: 600; color: #475569; margin-top: 0; order: 1; }
+.stat-card.is-active-stat {
+  border-color: var(--mt-primary, #0284c7);
+  background: #f8fcff;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.12), var(--mt-shadow-card);
+}
 
 .main-card {
-  border-radius: 6px;
-  border: 1px solid rgba(226, 232, 240, 0.8);
+  border-radius: var(--mt-radius-md, 10px);
+  border: 1px solid var(--mt-border-base, #e2e8f0);
+}
+
+.table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
 }
 
 .card-header {
@@ -64,8 +60,8 @@
 }
 
 .mono {
-  font-family: 'Consolas', monospace;
-  letter-spacing: 0.5px;
+  font-family: var(--mt-font-mono, monospace);
+  letter-spacing: 0.2px;
 }
 
 .patient-name {
@@ -184,10 +180,10 @@
 }
 
 .soap-textarea :deep(textarea) {
-  font-family: 'Consolas', 'Courier New', monospace;
+  font-family: var(--mt-font-mono, monospace);
   font-size: 0.85rem;
-  background: #fafafa;
-  line-height: 1.5;
+  background: #f8fafc;
+  line-height: 1.55;
 }
 
 /* 患者卡片与防遮挡现代布局 */
@@ -504,13 +500,13 @@
 }
 
 .exam-select-card:hover {
-  border-color: #93c5fd;
+  border-color: #7dd3fc;
   background: #f8fafc;
 }
 
 .exam-select-card.selected {
-  border-color: #3b82f6;
-  background: #eff6ff;
+  border-color: var(--mt-primary, #0284c7);
+  background: #f0f9ff;
 }
 
 .exam-label-text {
@@ -656,33 +652,33 @@
 }
 
 
-/* 强制露出高对比度、宽 10px 的醒目水平滚动条 */
+/* 精致轻量化表格水平滚动条 */
 :deep(.doctor-records-table .el-scrollbar__bar.is-horizontal) {
-  height: 10px !important;
-  opacity: 1 !important;
+  height: 6px !important;
+  opacity: 0.85 !important;
   display: block !important;
-  background: rgba(226, 232, 240, 0.95) !important;
-  border-radius: 6px !important;
+  background: transparent !important;
+  border-radius: 9999px !important;
   z-index: 10 !important;
-  bottom: 0 !important;
+  bottom: 2px !important;
 }
 
 :deep(.doctor-records-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb) {
-  background: #64748b !important;
-  border-radius: 6px !important;
-  height: 10px !important;
+  background: #cbd5e1 !important;
+  border-radius: 9999px !important;
+  height: 6px !important;
   cursor: grab !important;
 }
 
 :deep(.doctor-records-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb:hover) {
-  background: #334155 !important;
+  background: #94a3b8 !important;
 }
 
 :deep(.doctor-records-table .el-table__body-wrapper),
 :deep(.doctor-records-table .el-scrollbar__wrap) {
   overflow-x: auto !important;
   scrollbar-width: thin !important;
-  scrollbar-color: #64748b #f1f5f9 !important;
+  scrollbar-color: #cbd5e1 transparent !important;
 }
 
 /* ── AI 辅助诊断按钮与布局样式 ────────────────────── */
@@ -921,6 +917,10 @@
 }
 
 @media (max-width: 1120px) {
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .encounter-create-grid {
     flex-direction: column;
   }

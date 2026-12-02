@@ -71,6 +71,7 @@
       @save-columns="saveColumnsConfig"
       @select-all-columns="selectAllColumns"
       @reset-columns="resetColumns"
+      @toggle-column="toggleColumnVisibility"
       @size-change="handleSizeChange"
       @current-change="handleCurrentChange"
     />
@@ -382,7 +383,7 @@ const {
   currentPage, pageSize, paginatedResults, handleSizeChange, handleCurrentChange,
 } = useCrossRecordFilters(results, getParsedExam, searchKeyword, route)
 
-const { tableColumns, saveColumnsConfig, isColumnVisible, resetColumns, selectAllColumns, visibleColumnsCount } = useCrossTableColumns()
+const { tableColumns, saveColumnsConfig, isColumnVisible, resetColumns, selectAllColumns, toggleColumnVisibility, visibleColumnsCount } = useCrossTableColumns()
 
 const { isWideScreen, tableMaxHeight } = useViewportMetrics()
 

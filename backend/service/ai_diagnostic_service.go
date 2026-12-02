@@ -2,12 +2,14 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -16,14 +18,29 @@ import (
 	"medtrust-backend/config"
 	"medtrust-backend/model"
 	"medtrust-backend/repository"
-	"regexp"
 )
 
 type AIDiagnosticService struct{}
 
+// DiagnosticAuditMeta 记录诊断辅助调用方链路上下文，便于全链路追踪与审计留痕
+type DiagnosticAuditMeta struct {
+	Source    string
+	IPAddress string
+	UserAgent string
+	RequestID string
+}
+
 var (
 	DefaultAIDiagnosticService *AIDiagnosticService
 	aiDiagnosticOnce           sync.Once
+	aiExternalHTTPClient       = &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        20,
+			MaxIdleConnsPerHost: 10,
+			IdleConnTimeout:     90 * time.Second,
+		},
+	}
 )
 
 func GetAIDiagnosticService() *AIDiagnosticService {
@@ -35,6 +52,14 @@ func GetAIDiagnosticService() *AIDiagnosticService {
 
 // AnalyzePatientDiagnosticCorrelation 核心业务：调阅患者已授权病历，进行跨机构 SOAP 结构化摘要与非结构化隐匿线索提取
 func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelation(doctorID uint64, req model.DiagnosticAssistRequest) (*model.DiagnosticAssistResult, error) {
+	return s.AnalyzePatientDiagnosticCorrelationWithContext(context.Background(), doctorID, req, DiagnosticAuditMeta{})
+}
+
+// AnalyzePatientDiagnosticCorrelationWithContext 透传请求上下文与链路追踪元数据的诊断辅助入口
+func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx context.Context, doctorID uint64, req model.DiagnosticAssistRequest, meta DiagnosticAuditMeta) (*model.DiagnosticAssistResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if req.PatientID == 0 {
 		return nil, errors.New("患者 ID 不能为空")
 	}
@@ -271,7 +296,7 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelation(doctorID uint6
 	}
 
 	if apiKey != "" && apiUrl != "" && aiCfg.Enabled {
-		llmRes, err := s.callExternalLLM(apiUrl, apiKey, modelName, rawPrompt)
+		llmRes, err := s.callExternalLLM(ctx, meta.RequestID, apiUrl, apiKey, modelName, rawPrompt)
 		if err == nil && llmRes != nil {
 			// 保留基础授权统计与患者上下文，覆盖大模型分析结论
 			llmRes.PatientID = result.PatientID
@@ -297,6 +322,15 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelation(doctorID uint6
 		}
 	}
 
+	auditSource := strings.TrimSpace(meta.Source)
+	if auditSource == "" {
+		auditSource = "WEB_DOCTOR_WORKSTATION"
+	}
+	auditReason := fmt.Sprintf("跨机构病历 SOAP 结构化摘要与隐匿线索提取 (调阅 %d 份已授权病历)", len(authorizedRecords))
+	if meta.RequestID != "" {
+		auditReason += " [req_id=" + meta.RequestID + "]"
+	}
+
 	// 10. 记录合规审计流水
 	DefaultAuditService.LogDetailed(AuditEntry{
 		UserID:        doctorID,
@@ -307,8 +341,10 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelation(doctorID uint6
 		Result:        "SUCCESS",
 		RiskLevel:     "LOW",
 		RiskScore:     5,
-		Source:        "WEB_DOCTOR_WORKSTATION",
-		Reason:        fmt.Sprintf("跨机构病历 SOAP 结构化摘要与隐匿线索提取 (调阅 %d 份已授权病历)", len(authorizedRecords)),
+		Source:        auditSource,
+		Reason:        auditReason,
+		IPAddress:     meta.IPAddress,
+		UserAgent:     meta.UserAgent,
 	})
 
 	if config.AppConfig.IsProduction() {
@@ -334,7 +370,8 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 		return nil
 	}
 	if doctor.HospitalID > 0 {
-		if docHosp, hErr := repository.DefaultUserRepository.FindHospitalByID(doctor.HospitalID); hErr == nil && docHosp.Status == 0 {
+		docHosp, hErr := repository.DefaultUserRepository.FindHospitalByID(doctor.HospitalID)
+		if hErr != nil || docHosp == nil || docHosp.Status == 0 {
 			return nil
 		}
 	}
@@ -347,12 +384,51 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 	}
 
 	now := time.Now()
-	auths, _ := repository.DefaultAuthPolicyRepository.ListAuthorizations(patientID, "ACTIVE")
+	auths, authsErr := repository.DefaultAuthPolicyRepository.ListAuthorizations(patientID, "ACTIVE")
+	if authsErr != nil {
+		return nil
+	}
+
+	// 批量预加载病历、归属机构与医生 24h 破窗记录，彻底消除逐 recordID 循环查库的 3N 次 N+1 问题
+	records, recErr := repository.DefaultMedicalRepository.FindRecordsSimpleByIDs(recordIDs)
+	if recErr != nil || len(records) == 0 {
+		return nil
+	}
+	recMap := make(map[uint64]model.MedicalRecord, len(records))
+	hospIDs := make([]uint64, 0, len(records))
+	hospSeen := make(map[uint64]bool)
+	for _, r := range records {
+		recMap[r.ID] = r
+		if r.HospitalID > 0 && !hospSeen[r.HospitalID] {
+			hospSeen[r.HospitalID] = true
+			hospIDs = append(hospIDs, r.HospitalID)
+		}
+	}
+	hospMap := make(map[uint64]model.Hospital, len(hospIDs))
+	if len(hospIDs) > 0 {
+		hosps, hErr := repository.DefaultUserRepository.FindHospitalsByIDs(hospIDs)
+		if hErr != nil {
+			return nil
+		}
+		for _, h := range hosps {
+			hospMap[h.ID] = h
+		}
+	}
+	emgRecordMap := make(map[uint64]bool)
+	if doctor.Status != "RESTRICTED" {
+		if emgs, emgErr := repository.DefaultEmergencyRepository.ListRecentActiveEmgs(doctorID, now.Add(-24*time.Hour)); emgErr == nil {
+			for _, e := range emgs {
+				if e.PatientID == patientID {
+					emgRecordMap[e.RecordID] = true
+				}
+			}
+		}
+	}
 
 	var validatedIDs []uint64
 	for _, rid := range recordIDs {
-		rec, err := repository.DefaultMedicalRepository.FindRecordByID(rid)
-		if err != nil || rec == nil {
+		rec, ok := recMap[rid]
+		if !ok {
 			continue
 		}
 		// 校验病历归属患者是否一致 (防 IDOR)
@@ -360,7 +436,8 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 			continue
 		}
 		if rec.HospitalID > 0 {
-			if recHosp, hErr := repository.DefaultUserRepository.FindHospitalByID(rec.HospitalID); hErr == nil && recHosp.Status == 0 {
+			recHosp, exists := hospMap[rec.HospitalID]
+			if !exists || recHosp.Status == 0 {
 				continue
 			}
 		}
@@ -374,12 +451,9 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 		hasConsent, _ := repository.EvaluateConsentInAuthorizations(auths, doctorID, doctor.HospitalID, rid, now)
 
 		// 2. 急诊紧急破窗 (Break-Glass) 24h 有效通行权
-		if doctor.Status != "RESTRICTED" {
-			emgCount := repository.DefaultEmergencyRepository.CountRecentActiveBreakGlass(doctorID, rid, now.Add(-24*time.Hour))
-			if emgCount > 0 {
-				validatedIDs = append(validatedIDs, rid)
-				continue
-			}
+		if doctor.Status != "RESTRICTED" && emgRecordMap[rid] {
+			validatedIDs = append(validatedIDs, rid)
+			continue
 		}
 
 		// 3. 本院非经治医生：必须严格尊重患者 PRIVATE 隐私锁，仅无有效隐私锁时允许同科室或高级职称协同
@@ -976,7 +1050,10 @@ func (s *AIDiagnosticService) buildDiagnosticPrompt(
 }
 
 // callExternalLLM 调用外部真实大模型接口 (OpenAI 协议兼容)
-func (s *AIDiagnosticService) callExternalLLM(apiURL, apiKey, modelName, prompt string) (*model.DiagnosticAssistResult, error) {
+func (s *AIDiagnosticService) callExternalLLM(ctx context.Context, requestID, apiURL, apiKey, modelName, prompt string) (*model.DiagnosticAssistResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	endpoint := apiURL
 	if !strings.HasSuffix(endpoint, "/chat/completions") {
 		endpoint = strings.TrimRight(endpoint, "/") + "/chat/completions"
@@ -999,23 +1076,25 @@ func (s *AIDiagnosticService) callExternalLLM(apiURL, apiKey, modelName, prompt 
 		return nil, err
 	}
 
-	httpReq, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(bodyBytes))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBuffer(bodyBytes))
 	if err != nil {
 		return nil, err
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
+	if requestID != "" {
+		httpReq.Header.Set("X-Request-ID", requestID)
+	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(httpReq)
+	resp, err := aiExternalHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBytes, _ := io.ReadAll(resp.Body)
+		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, fmt.Errorf("external AI API error (status %d): %s", resp.StatusCode, string(respBytes))
 	}
 
@@ -1027,7 +1106,7 @@ func (s *AIDiagnosticService) callExternalLLM(apiURL, apiKey, modelName, prompt 
 		} `json:"choices"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&openAIResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&openAIResp); err != nil {
 		return nil, err
 	}
 

@@ -369,7 +369,9 @@ func (s *AccessRequestService) ApproveRequest(ctx context.Context, patientID uin
 func (s *AccessRequestService) RejectRequest(ctx context.Context, patientID uint64, req *model.AccessRequest) error {
 	req.Status = "REJECTED"
 	req.Decision = "REJECTED"
-	_ = repository.DefaultAuthPolicyRepository.SaveAccessRequest(req)
+	if err := repository.DefaultAuthPolicyRepository.SaveAccessRequest(req); err != nil {
+		return fmt.Errorf("更新调阅申请驳回状态失败: %w", err)
+	}
 
 	DefaultAuditService.Log(patientID, "REJECT_CONSENT", "REQUEST", req.RequestNo, 0, "SUCCESS", "LOW", clientIPFromContext(ctx))
 

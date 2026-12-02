@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type UserRepository struct{}
@@ -75,10 +78,11 @@ func (r *UserRepository) ListUsers(role, keyword string, hospitalID uint64) ([]m
 		query = query.Where("hospital_id = ?", hospitalID)
 	}
 	if keyword != "" {
-		query = query.Where("real_name LIKE ? OR username LIKE ? OR user_no LIKE ?", "%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%")
+		like := "%" + escapeLikePattern(keyword) + "%"
+		query = query.Where("real_name LIKE ? OR username LIKE ? OR user_no LIKE ?", like, like, like)
 	}
 	var users []model.User
-	err := query.Find(&users).Error
+	err := query.Omit("avatar").Limit(500).Find(&users).Error
 	return users, err
 }
 
@@ -144,6 +148,7 @@ func (r *UserRepository) UpdatePasswordWithPolicy(id uint64, newHash string, mus
 	}).Error
 	if err == nil {
 		CachePasswordChangedAtNs(id, nowNs, 24*time.Hour)
+		CacheUserMustChangePwd(id, mustChangePwd, 24*time.Hour)
 	}
 	return err
 }
@@ -170,8 +175,11 @@ func (r *UserRepository) FindByIDs(ids []uint64) ([]model.User, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
+	if len(ids) == 0 {
+		return []model.User{}, nil
+	}
 	var users []model.User
-	err := DB.Where("id IN ?", ids).Find(&users).Error
+	err := DB.Omit("avatar").Where("id IN ?", ids).Find(&users).Error
 	return users, err
 }
 
@@ -206,7 +214,7 @@ func (r *UserRepository) ListAllUsers() ([]model.User, error) {
 		return nil, errors.New("database not initialized")
 	}
 	var users []model.User
-	err := DB.Omit("avatar").Order("id asc").Find(&users).Error
+	err := DB.Omit("avatar").Order("id asc").Limit(500).Find(&users).Error
 	return users, err
 }
 
@@ -232,7 +240,7 @@ func (r *UserRepository) ListUsersPaged(page, pageSize int, role, status, keywor
 		q = q.Where("status = ?", strings.ToUpper(status))
 	}
 	if keyword != "" {
-		like := "%" + keyword + "%"
+		like := "%" + escapeLikePattern(keyword) + "%"
 		q = q.Where("(username LIKE ? OR real_name LIKE ? OR phone = ? OR id_card = ? OR user_no LIKE ?)", like, like, keyword, keyword, like)
 	}
 
@@ -249,16 +257,17 @@ func (r *UserRepository) ListDoctors(keyword string, hospitalID uint64) ([]model
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
-	query := DB.Where("role = 'doctor'")
+	query := DB.Omit("avatar").Where("role = 'doctor'")
 	if hospitalID > 0 {
 		query = query.Where("hospital_id = ?", hospitalID)
 	}
 	if keyword != "" {
+		like := "%" + escapeLikePattern(keyword) + "%"
 		query = query.Where("real_name LIKE ? OR user_no LIKE ? OR title LIKE ?",
-			"%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%")
+			like, like, like)
 	}
 	var doctors []model.User
-	err := query.Find(&doctors).Error
+	err := query.Limit(500).Find(&doctors).Error
 	return doctors, err
 }
 
@@ -319,23 +328,31 @@ func (r *UserRepository) ListPatients(keyword string) ([]model.User, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
-	query := DB.Model(&model.User{}).Where("role = ?", "patient")
+	query := DB.Model(&model.User{}).Omit("avatar").Where("role = ?", "patient")
 	if keyword != "" {
+		like := "%" + escapeLikePattern(keyword) + "%"
 		query = query.Where("real_name LIKE ? OR phone = ? OR id_card = ? OR user_no LIKE ?",
-			"%"+keyword+"%", keyword, keyword, "%"+keyword+"%")
+			like, keyword, keyword, like)
 	}
 	var list []model.User
-	err := query.Order("id asc").Find(&list).Error
+	err := query.Order("id asc").Limit(500).Find(&list).Error
 	return list, err
 }
 
-// UserExistsByField WP-15: 根据用户名或员工号查询用户记录（供种子数据初始化等场景复用）
+// UserExistsByField WP-15: 根据白名单字段（用户名/员工号/手机号/身份证号）查询用户记录
 func (r *UserRepository) UserExistsByField(field, value string) (*model.User, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
+	var allowedCol string
+	switch field {
+	case "username", "user_no", "phone", "id_card":
+		allowedCol = field
+	default:
+		return nil, errors.New("unsupported user lookup field")
+	}
 	var u model.User
-	if err := DB.Where(field+" = ? OR user_no = ?", value, value).First(&u).Error; err != nil {
+	if err := DB.Omit("avatar").Where(allowedCol+" = ? OR user_no = ?", value, value).First(&u).Error; err != nil {
 		return nil, err
 	}
 	return &u, nil
@@ -388,5 +405,38 @@ func (r *UserRepository) UpdateUserFields(userID uint64, updates map[string]inte
 	if DB == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Model(&model.User{}).Where("id = ?", userID).Updates(updates).Error
+	if err := DB.Model(&model.User{}).Where("id = ?", userID).Updates(updates).Error; err != nil {
+		return err
+	}
+	if v, ok := updates["must_change_pwd"]; ok {
+		if b, okBool := v.(bool); okBool {
+			CacheUserMustChangePwd(userID, b, 24*time.Hour)
+		} else {
+			InvalidateUserMustChangePwd(userID)
+		}
+	}
+	return nil
+}
+
+// IncrementFailedLogin 原子递增用户密码错误次数并在达到阈值时自动锁定账号，防止并发撞库 TOCTOU 绕过
+func (r *UserRepository) IncrementFailedLogin(userID uint64, lockThreshold int, lockDuration time.Duration) (int, error) {
+	if DB == nil {
+		return 0, errors.New("database not initialized")
+	}
+	var newCount int
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var u model.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, failed_login_count").First(&u, userID).Error; err != nil {
+			return err
+		}
+		newCount = u.FailedLoginCount + 1
+		updates := map[string]interface{}{
+			"failed_login_count": newCount,
+		}
+		if lockThreshold > 0 && newCount >= lockThreshold {
+			updates["locked_until"] = time.Now().Add(lockDuration)
+		}
+		return tx.Model(&model.User{}).Where("id = ?", userID).Updates(updates).Error
+	})
+	return newCount, err
 }

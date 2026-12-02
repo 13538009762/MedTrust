@@ -50,10 +50,13 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function setUser(newUser: User | null) {
-    user.value = newUser
     if (newUser) {
-      sessionStorage.setItem('medtrust_user', JSON.stringify(newUser))
+      const sanitizedUser = { ...newUser }
+      delete (sanitizedUser as Record<string, unknown>).medical_key
+      user.value = sanitizedUser
+      sessionStorage.setItem('medtrust_user', JSON.stringify(sanitizedUser))
     } else {
+      user.value = null
       token.value = ''
       sessionStorage.removeItem('medtrust_user')
       sessionStorage.removeItem('medtrust_token')
@@ -71,6 +74,14 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     sessionStorage.removeItem('medtrust_token')
     sessionStorage.removeItem('medtrust_user')
+    const draftKeys: string[] = ['medtrust_encounter_draft']
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i)
+      if (key && key.startsWith('medtrust_encounter_draft_')) {
+        draftKeys.push(key)
+      }
+    }
+    draftKeys.forEach((key) => sessionStorage.removeItem(key))
     try {
       localStorage.removeItem('medtrust_token')
       localStorage.removeItem('medtrust_user')
