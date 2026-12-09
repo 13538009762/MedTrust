@@ -111,7 +111,7 @@ func TestBatch1P0_BreakGlassObjectionBlocksAccess(t *testing.T) {
 // 3. 已完成 (COMPLETED) 检查单或关联病历已上链 (FabricTxID != "") 时返回 409 拒绝覆写。
 func TestBatch1P0_ExamOrdersRBACAndImmutableAfterComplete(t *testing.T) {
 	r := initHighVulnTestEnv(t)
-	docLi, _, _, patZhang, _, admin := loadSecuritySeedUsers(t)
+	docLi, _, _, patZhang, supervisor, admin := loadSecuritySeedUsers(t)
 
 	ts := time.Now().UnixNano()
 	docNoHosp := model.User{
@@ -150,7 +150,15 @@ func TestBatch1P0_ExamOrdersRBACAndImmutableAfterComplete(t *testing.T) {
 	})
 	orderID := orders[0].ID
 
-	// 1. admin 调用 process / complete 必须被 403 拦截
+	// 1. admin 调用列表 GET /exam-orders 及 process / complete 均必须被 403 拦截
+	reqAdminList := httptest.NewRequest(http.MethodGet, "/api/v1/exam-orders", nil)
+	reqAdminList.Header.Set("Authorization", authHeader(t, admin))
+	wAdminList := httptest.NewRecorder()
+	r.ServeHTTP(wAdminList, reqAdminList)
+	if wAdminList.Code != http.StatusForbidden {
+		t.Fatalf("admin 调用 GET /exam-orders 预期 403，实际: %d (%s)", wAdminList.Code, wAdminList.Body.String())
+	}
+
 	for _, action := range []string{"process", "complete"} {
 		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/exam-orders/%d/%s", orderID, action), nil)
 		req.Header.Set("Authorization", authHeader(t, admin))
@@ -159,6 +167,18 @@ func TestBatch1P0_ExamOrdersRBACAndImmutableAfterComplete(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("admin 调用 /exam-orders/%d/%s 预期 403，实际: %d (%s)", orderID, action, w.Code, w.Body.String())
 		}
+	}
+
+	// 1b. supervisor 调用 GET /exam-orders 时必须对临床主诉/初诊/结论脱敏
+	reqSupList := httptest.NewRequest(http.MethodGet, "/api/v1/exam-orders", nil)
+	reqSupList.Header.Set("Authorization", authHeader(t, supervisor))
+	wSupList := httptest.NewRecorder()
+	r.ServeHTTP(wSupList, reqSupList)
+	if wSupList.Code != http.StatusOK {
+		t.Fatalf("supervisor 查询 /exam-orders 预期 200，实际: %d (%s)", wSupList.Code, wSupList.Body.String())
+	}
+	if strings.Contains(wSupList.Body.String(), "心悸气短") || strings.Contains(wSupList.Body.String(), "心律失常待查") {
+		t.Fatalf("supervisor 查询 /exam-orders 泄露了未脱敏临床主诉或初诊: %s", wSupList.Body.String())
 	}
 
 	// 2. hospital_id == 0 医生调用列表/接单/报告均必须被 403 拦截

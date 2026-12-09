@@ -63,7 +63,7 @@
         <el-button type="primary" size="large" :icon="Plus" @click="openCreateDialog">
           新增系统用户
         </el-button>
-        <el-button :icon="Refresh" circle size="large" @click="loadUsers" title="刷新列表" />
+        <el-button :icon="Refresh" circle size="large" @click="loadUsers" aria-label="刷新用户列表" title="刷新列表" />
       </div>
     </div>
 

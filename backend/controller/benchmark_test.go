@@ -390,7 +390,7 @@ func TestThesisBenchmarkSuite(t *testing.T) {
 		sb.WriteString(fmt.Sprintf("| **%d** | %d | %.2f | %.2f | **%.1f** | %.1f%% |\n",
 			r.Concurrency, r.TotalRequests, r.AvgLatencyMs, r.P95LatencyMs, r.TPS, r.SuccessRate))
 	}
-	sb.WriteString("\n*注：每次判定包含 RBAC 角色研判、ABAC 跨机构属性核查、患者链上/本地知情授权匹配及 RiskEngine 6 维透明加权评分计算。*\n\n---\n\n")
+	sb.WriteString("\n*注：每次判定包含 RBAC 角色研判、ABAC 跨机构属性核查、患者链上/本地知情授权匹配及 RiskEngine 7 维透明加权评分计算（Source=BENCHMARK 隔离基线，剥离异步审计落库干扰）。*\n\n---\n\n")
 
 	// 表格 3
 	sb.WriteString("## 5.3 智能合约 4 组核心存证调用交互延迟评测 (表 5-3)\n\n")
@@ -405,10 +405,14 @@ func TestThesisBenchmarkSuite(t *testing.T) {
 	markdownOutput := sb.String()
 	fmt.Println("\n" + markdownOutput)
 
-	// 同时将 Markdown 报告持久化写入 docs/thesis_benchmarks.md
+	// 仅在显式设置 UPDATE_THESIS_BENCHMARKS=1 时覆写归档报告，避免常规 go test 波动覆盖已锁定论文基线
 	docPath := filepath.Join("..", "..", "docs", "thesis_benchmarks.md")
-	_ = os.WriteFile(docPath, []byte(markdownOutput), 0644)
-	t.Logf("✅ 毕业论文性能压测完成！完整 Markdown 实验报告已同步输出至: %s", docPath)
+	if os.Getenv("UPDATE_THESIS_BENCHMARKS") == "1" {
+		_ = os.WriteFile(docPath, []byte(markdownOutput), 0644)
+		t.Logf("✅ 毕业论文性能压测完成！完整 Markdown 实验报告已同步输出至: %s", docPath)
+	} else {
+		t.Logf("✅ 毕业论文性能压测完成！（未设置 UPDATE_THESIS_BENCHMARKS=1，保持归档报告 %s 不变）", docPath)
+	}
 }
 
 // -------------------------------------------------------------

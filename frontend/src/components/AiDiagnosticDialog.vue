@@ -49,7 +49,7 @@
     <!-- 正在推理中的动态流水线动画 -->
     <div v-if="loading" class="ai-loading-pipeline">
       <div class="pipeline-spinner-ring">
-        <el-icon class="is-loading" :size="48" color="#0284c7"><Loading /></el-icon>
+        <el-icon class="is-loading" :size="48" color="#0369a1"><Loading /></el-icon>
       </div>
       <div class="pipeline-title">正在执行跨机构病历授权核验、SOAP 摘要生成与隐匿线索抽取...</div>
       <div class="pipeline-steps-row">
@@ -70,9 +70,12 @@
         <div class="step-line" :class="{ filled: pipelineStep >= 4 }"></div>
         <div class="step-node" :class="{ done: pipelineStep >= 4, active: pipelineStep === 4 }">
           <div class="step-dot">4</div>
-          <span class="step-text">Go授权范围后置校验与提炼SOAP摘要</span>
+          <span class="step-text">核验授权访问边界并提炼 SOAP 临床摘要</span>
         </div>
       </div>
+      <el-button size="small" plain class="mt-4" @click="cancelDiagnosticAnalysis">
+        取消本次提取
+      </el-button>
     </div>
 
     <!-- 诊断结果主体展示区 -->
@@ -80,10 +83,10 @@
       <!-- 1. 综合诊断简述卡片 -->
       <div class="summary-hero-card">
         <div class="shc-header">
-          <el-icon :size="20" color="#0284c7"><DocumentChecked /></el-icon>
+          <el-icon :size="20" color="#0369a1"><DocumentChecked /></el-icon>
           <span class="shc-title">跨院病历多维演进分析与 SOAP 结构化提炼</span>
           <el-tag size="small" type="success" effect="light" class="ml-auto">
-            {{ diagnosticResult.post_verification_guard || '已通过 Go 授权范围后置核验（仅聚合已授权病历）' }}
+            {{ verificationGuardLabel }}
           </el-tag>
         </div>
         <div class="shc-body">
@@ -135,7 +138,7 @@
       <!-- 底部临床安全防范与决策支持准则卡片 -->
       <div v-if="diagnosticResult.clinical_warnings?.length" class="clinical-warnings-box mt-3">
         <div class="cwb-header">
-          <el-icon color="#ef4444"><WarningFilled /></el-icon>
+          <el-icon color="#dc2626"><WarningFilled /></el-icon>
           <span class="font-bold text-danger">经治医生临床安全防范与合规审方准则</span>
         </div>
         <ul class="cwb-list">
@@ -166,7 +169,7 @@
       <div class="ai-dialog-footer">
         <span class="footer-hint text-muted">
           <el-icon><InfoFilled /></el-icon>
-          仅作历史病历客观汇总，不构成临床诊断或处方依据；最终诊断与处方权归属执业医师
+          由语义引擎基于已授权病历自动提炼，可能存在遗漏或偏差；仅作临床参考，最终诊断与处方权归属执业医师
         </span>
         <div class="footer-btn-group">
           <el-button @click="visible = false">关 闭</el-button>
@@ -242,6 +245,14 @@ let activeAbortController: AbortController | null = null
 
 const patientInfo = computed(() => props.patient || {})
 
+const verificationGuardLabel = computed<string>(() => {
+  const raw = diagnosticResult.value?.post_verification_guard
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.replace(/\bGo\s*/gi, '').trim()
+  }
+  return '已通过访问权限后置核验（仅聚合已授权病历）'
+})
+
 function cleanupPendingAnalysis() {
   if (stepTimer) {
     clearInterval(stepTimer)
@@ -251,6 +262,12 @@ function cleanupPendingAnalysis() {
     activeAbortController.abort()
     activeAbortController = null
   }
+}
+
+function cancelDiagnosticAnalysis() {
+  cleanupPendingAnalysis()
+  loading.value = false
+  errorMessage.value = '已取消本次跨院摘要提取，可随时点击下方按钮重新拉取'
 }
 
 onUnmounted(() => {
@@ -412,14 +429,14 @@ function copyPrompt() {
   width: 44px;
   height: 44px;
   border-radius: 8px;
-  background: #0284c7;
+  background: #0369a1;
   color: #ffffff;
   font-weight: 700;
   font-size: 18px;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 6px rgba(2, 132, 199, 0.25);
+  box-shadow: 0 2px 6px rgba(3, 105, 161, 0.25);
 }
 
 .patient-text-meta {
@@ -490,13 +507,13 @@ function copyPrompt() {
 
 .engine-tag.llm {
   background: #ecfdf5;
-  color: #059669;
+  color: #047857;
   border: 1px solid #a7f3d0;
 }
 
 .model-caption {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 12px;
+  color: var(--mt-text-muted, #526071);
 }
 
 /* 流水线加载动画 */
@@ -541,7 +558,7 @@ function copyPrompt() {
   height: 28px;
   border-radius: 50%;
   background: #e2e8f0;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
   font-size: 13px;
   font-weight: 700;
   display: flex;
@@ -551,7 +568,7 @@ function copyPrompt() {
 }
 
 .step-node.active .step-dot {
-  background: #0284c7;
+  background: #0369a1;
   color: #ffffff;
   box-shadow: 0 0 0 4px #e0f2fe;
 }
@@ -562,10 +579,10 @@ function copyPrompt() {
 }
 
 .step-text {
-  font-size: 11px;
-  color: #64748b;
+  font-size: 12px;
+  color: var(--mt-text-muted, #526071);
   text-align: center;
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
 .step-line {
@@ -585,7 +602,7 @@ function copyPrompt() {
 .summary-hero-card {
   background: #f0f9ff;
   border: 1px solid #bae6fd;
-  border-left: 4px solid #0284c7;
+  border-left: 4px solid #0369a1;
   border-radius: 8px;
   padding: 14px 18px;
 }

@@ -88,7 +88,7 @@
       <div class="hash-compare-box">
         <div class="hash-row">
           <div class="hash-header">
-            <span class="hash-label">1. 数据库当前临床多维 Merkle SHA-256 综合摘要 (H_calc):</span>
+            <span class="hash-label">1. 数据库当前 18 项临床核心字段 SHA-256 综合摘要 (H_calc):</span>
             <el-tag size="small" :type="verifyResult.verified ? 'success' : 'danger'">
               {{ verifyResult.verified ? '校验匹配' : '哈希突变' }}
             </el-tag>
@@ -206,7 +206,7 @@ const stageItems = computed(() => {
       detail: '已从 IPFS 节点拉取密文块并通过 AES-256-GCM 认证标签校验，解密明文计算的 SHA-256 指纹与链上登记核对。'
     },
     {
-      title: '阶段二：结构化临床病历 Merkle 综合摘要验真',
+      title: '阶段二：结构化临床病历 SHA-256 规范综合摘要验真',
       passed: pass,
       localVal: calcH || '待同步',
       chainVal: chainH || '待同步',
@@ -218,7 +218,7 @@ const stageItems = computed(() => {
       title: '阶段三：联盟链身份与智能合约背书核验',
       passed: Boolean(txID),
       localVal: txID || '待同步',
-      chainVal: bHeight ? `Block #${bHeight} | medchannel | Org1MSP, Org2MSP 节点共识背书` : '区块高度待同步 | medchannel | Org1MSP, Org2MSP 节点共识背书',
+      chainVal: bHeight ? `Block #${bHeight} | medicalchannel | Org1MSP, Org2MSP 节点共识背书` : '区块高度待同步 | medicalchannel | Org1MSP, Org2MSP 节点共识背书',
       detail: 'Hyperledger Fabric 2.5 智能合约多机构数字签名与 Raft 共识背书核验。'
     }
   ]

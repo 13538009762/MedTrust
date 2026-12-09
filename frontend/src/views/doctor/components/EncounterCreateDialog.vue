@@ -31,12 +31,12 @@
         <template #header>
           <div class="sp-card-header">
             <div class="sp-title-badge"><span class="step-badge">1</span><span class="sp-title">接诊首要步骤：请选择本次接诊患者</span></div>
-            <el-tag type="warning" effect="plain">身份挂号核验</el-tag>
+            <el-tag type="warning" effect="plain">患者实名建档核验</el-tag>
           </div>
         </template>
         <div class="sp-card-body">
           <el-form label-position="top" @submit.prevent>
-            <el-form-item label="选择挂号就诊患者" required class="mb-3">
+            <el-form-item label="选择建档就诊患者" required class="mb-3">
               <el-select :model-value="selPid" placeholder="请搜索或选择本次接诊患者（支持患者姓名、档案卡号检索）..."
                 filterable clearable default-first-option size="large" style="width: 100%;"
                 no-match-text="未检索到匹配患者" no-data-text="暂无可选就诊患者"
@@ -162,7 +162,7 @@
           <div class="encounter-top-meta-grid">
             <!-- Step 2 -->
             <div class="ws-card">
-              <div class="ws-card-title"><span class="step-badge">2</span><span>就诊基本信息与挂号分诊</span></div>
+              <div class="ws-card-title"><span class="step-badge">2</span><span>就诊基本信息与科室归属</span></div>
               <el-row :gutter="12">
                 <el-col :span="12">
                   <el-form-item label="就诊科室" required>

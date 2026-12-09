@@ -36,7 +36,7 @@
             <el-icon style="margin-right: 4px;"><FirstAidKit /></el-icon>
             患者全景与急救速查
           </el-button>
-          <el-button :icon="Refresh" circle @click="$emit('refresh')" title="刷新列表数据" />
+          <el-button :icon="Refresh" circle @click="$emit('refresh')" aria-label="刷新列表数据" title="刷新列表数据" />
         </div>
       </div>
     </div>

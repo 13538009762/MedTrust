@@ -36,7 +36,7 @@
           <div class="ws-card">
             <div class="ws-card-title">
               <el-icon><Document /></el-icon>
-              <span>初诊挂号与临床接诊回顾</span>
+              <span>初诊建档与临床接诊回顾</span>
             </div>
             <div class="summary-kv-list">
               <div class="kv-item"><span class="k">就诊单号：</span><span class="v mono font-bold">{{ record.record_no }}</span></div>

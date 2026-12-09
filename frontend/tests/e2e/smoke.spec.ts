@@ -58,6 +58,24 @@ test.describe('Frontend Swiss Clinical Paper layout smoke tests', () => {
       expect(layoutMetrics.scrollWidth).toBeLessThanOrEqual(layoutMetrics.clientWidth)
       expect(layoutMetrics.heroRight).toBeLessThanOrEqual(layoutMetrics.cardLeft)
 
+      // 校验 Apple HIG 视觉基线与可访问性改造：主色对比度、Logo 克制不重复、验证码键盘可达
+      const designChecks = await page.evaluate(() => {
+        const loginBtn = document.querySelector('.login-btn')
+        const emblemImgs = document.querySelectorAll('img[src="/emblem.png"]')
+        const captchaBox = document.querySelector('.captcha-img-container')
+        return {
+          loginBtnBg: loginBtn ? getComputedStyle(loginBtn).backgroundColor : '',
+          emblemCount: emblemImgs.length,
+          captchaRole: captchaBox?.getAttribute('role') ?? null,
+          captchaTabIndex: captchaBox?.getAttribute('tabindex') ?? null,
+        }
+      })
+
+      expect(designChecks.loginBtnBg).toBe('rgb(3, 105, 161)')
+      expect(designChecks.emblemCount).toBe(1)
+      expect(designChecks.captchaRole).toBe('button')
+      expect(designChecks.captchaTabIndex).toBe('0')
+
       // 切换至患者自主建档视图再切回登录视图，验证视图过渡正常（不提交表单或绕过验证码）
       await page.getByText('立即自主注册建档').click()
       await expect(page.getByText('患者自主建档注册')).toBeVisible()

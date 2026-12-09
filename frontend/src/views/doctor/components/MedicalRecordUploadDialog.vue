@@ -36,7 +36,15 @@
             <span class="cid-lbl">IPFS CID：</span>
             <code class="cid-val mono" :title="file.ipfs_cid">{{ shortHash(file.ipfs_cid, 10, 8) }}</code>
             <el-tooltip content="复制 IPFS CID" placement="top">
-              <el-icon class="copy-icon ml-1" @click.stop="$emit('copy-text', file.ipfs_cid || '', 'IPFS CID')"><CopyDocument /></el-icon>
+              <el-icon
+                class="copy-icon ml-1"
+                role="button"
+                tabindex="0"
+                aria-label="复制 IPFS CID"
+                @click.stop="$emit('copy-text', file.ipfs_cid || '', 'IPFS CID')"
+                @keydown.enter.stop.prevent="$emit('copy-text', file.ipfs_cid || '', 'IPFS CID')"
+                @keydown.space.stop.prevent="$emit('copy-text', file.ipfs_cid || '', 'IPFS CID')"
+              ><CopyDocument /></el-icon>
             </el-tooltip>
           </div>
 

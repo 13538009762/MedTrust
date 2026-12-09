@@ -114,7 +114,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="就诊患者" width="165">
+        <el-table-column label="就诊患者" width="185">
           <template #default="{ row }">
             <div style="display: flex; align-items: center; gap: 4px;">
               <el-tooltip content="点击打开右侧抽屉查看该患者既往病例时间线" placement="top">
@@ -132,7 +132,7 @@
                 :content="`医护安全预警：该患者有传染病携带史（${row.infection_alert.summary}）`"
                 placement="top"
               >
-                <el-tag size="small" type="danger" effect="dark" style="font-size: 10px; padding: 0 4px; height: 18px; line-height: 16px; cursor: pointer;" @click.stop="$emit('view-detail', row)">
+                <el-tag size="small" type="danger" effect="dark" style="font-size: 12px; padding: 0 6px; height: 22px; line-height: 20px; cursor: pointer;" @click.stop="$emit('view-detail', row)">
                   防护预警
                 </el-tag>
               </el-tooltip>
@@ -277,7 +277,7 @@
       <div class="timeline-drawer-body">
         <div class="tdh-toolbar">
           <span v-if="activeDrawerRecord?.record_no" class="mono tdh-current-no">
-            当前候诊单号：{{ activeDrawerRecord.record_no }}
+            当前就诊单号：{{ activeDrawerRecord.record_no }}
           </span>
           <el-button
             size="small"

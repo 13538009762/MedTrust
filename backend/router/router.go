@@ -68,7 +68,7 @@ func SetupRouter() *gin.Engine {
 			authGroup.POST("/ai/diagnostic-assist", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.DiagnosticAssist)
 
 			// 医技检查中心模块 (检验科/放射科/医生)
-			authGroup.GET("/exam-orders", middleware.RequireRoles("doctor", "patient", "admin", "supervisor"), controller.DefaultMedicalController.ListExamOrders)
+			authGroup.GET("/exam-orders", middleware.RequireRoles("doctor", "patient", "supervisor"), controller.DefaultMedicalController.ListExamOrders)
 			authGroup.POST("/exam-orders/:id/process", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.ProcessExamOrder)
 			authGroup.POST("/exam-orders/:id/complete", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.CompleteExamOrder)
 

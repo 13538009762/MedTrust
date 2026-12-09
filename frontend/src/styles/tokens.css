@@ -9,27 +9,27 @@
   --mt-border-hairline: #eef2f6;
   --mt-border-base: #e2e8f0;
   --mt-border-strong: #cbd5e1;
-  --mt-focus-ring: 0 0 0 3px rgba(2, 132, 199, 0.12);
+  --mt-focus-ring: 0 0 0 3px rgba(3, 105, 161, 0.22);
 
   /* 2. 文字层级（WCAG AA 对比度保障） */
   --mt-text-primary: #0f172a;
   --mt-text-regular: #334155;
   --mt-text-secondary: #475569;
-  --mt-text-muted: #64748b;
+  --mt-text-muted: #526071;
 
   /* 3. 医疗临床主色（Deep Clinical Cerulean） */
-  --mt-primary: #0284c7;
-  --mt-primary-hover: #0369a1;
-  --mt-primary-deep: #075985;
+  --mt-primary: #0369a1;
+  --mt-primary-hover: #075985;
+  --mt-primary-deep: #0c4a6e;
   --mt-primary-soft: #f0f9ff;
   --mt-primary-border: #bae6fd;
 
   /* 4. 医疗与区块链核心语义色（90-7-3 克制色板） */
-  --mt-success: #059669;
+  --mt-success: #047857;
   --mt-success-soft: #ecfdf5;
   --mt-success-border: #a7f3d0;
 
-  --mt-warning: #d97706;
+  --mt-warning: #b45309;
   --mt-warning-soft: #fffbeb;
   --mt-warning-border: #fde68a;
 

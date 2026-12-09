@@ -656,6 +656,13 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 	if err != nil {
 		return nil, fmt.Errorf("IPFS 密文存储失败: %w", err)
 	}
+	// 一旦密文写入 IPFS，无论后续 Fabric 上链或 MySQL 落库失败，均自动清理孤儿密文防链下存储泄漏
+	dbCommitted := false
+	defer func() {
+		if !dbCommitted {
+			_ = s.GetIPFSService().Delete(cid)
+		}
+	}()
 
 	// 3. 单次原子提交联盟链存证（完整绑定 CID、FileHash 与 ClinicalHash，避免链码主键冲突）
 	txID, height, err := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", rec.RecordNo, map[string]interface{}{
@@ -697,6 +704,7 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 	}); err != nil {
 		return nil, fmt.Errorf("保存就诊最终记录失败: %w", err)
 	}
+	dbCommitted = true
 	rec.Files = []model.MedicalFile{fileRecord}
 
 	s.VerifyRecord(&rec)

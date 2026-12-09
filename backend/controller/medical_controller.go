@@ -449,6 +449,13 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 	userHospID := c.GetUint64("hospital_id")
 	userID := c.GetUint64("user_id")
 
+	// 职责隔离：系统运维管理员严禁查阅临床病历与医技检查列表
+	if role == "admin" {
+		service.DefaultAuditService.Log(userID, "LIST_EXAM_ORDERS_BLOCKED", "EXAM_ORDER", "LIST", userHospID, "INTERCEPTED", "HIGH", c.ClientIP())
+		respondError(c, http.StatusForbidden, 403, "系统管理权限与临床数据分离：禁止系统管理员查阅医技检查申请单与结果")
+		return
+	}
+
 	// 零信任 IDOR 防护：患者角色只能查询本人检查单，禁止通过篡改 patient_id 横向越权
 	if role == "patient" {
 		if patientID != 0 && patientID != userID {
@@ -459,7 +466,7 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 	}
 
 	var hospitalID uint64
-	if role == "supervisor" || role == "admin" {
+	if role == "supervisor" {
 		hospitalID, _ = strconv.ParseUint(c.Query("hospital_id"), 10, 64)
 	} else {
 		hospitalID = userHospID
@@ -478,6 +485,18 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
 		return
+	}
+	// 监管员查阅检查单时脱敏临床诊断与检验结论明文，分离治理权限与临床数据查阅边界
+	if role == "supervisor" {
+		for i := range list {
+			list[i].PatientChiefComplaint = "【监管审计脱敏屏蔽】"
+			list[i].PatientInitialDiagnosis = "【监管审计脱敏屏蔽】"
+			list[i].PatientDiagnosticBasis = "【监管审计脱敏屏蔽】"
+			list[i].PatientVitalSigns = "【监管脱敏屏蔽】"
+			list[i].ExamReason = "【监管审计脱敏屏蔽】"
+			list[i].ExamResult = "【监管审计脱敏屏蔽】"
+			list[i].ExamConclusion = "【监管审计脱敏屏蔽】"
+		}
 	}
 	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "查询成功", Data: list})
 }
@@ -504,7 +523,7 @@ func (ctrl *MedicalController) ProcessExamOrder(c *gin.Context) {
 		return
 	}
 	order := *orderPtr
-	if role != "admin" && role != "supervisor" && (userHospID == 0 || order.HospitalID != userHospID) {
+	if role != "doctor" || userHospID == 0 || order.HospitalID != userHospID {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限不足：医技中心仅可接单处理本院申请单，禁止跨机构越权操作"})
 		return
 	}
@@ -542,7 +561,7 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 		return
 	}
 	order := *orderPtr
-	if role != "admin" && role != "supervisor" && (userHospID == 0 || order.HospitalID != userHospID) {
+	if role != "doctor" || userHospID == 0 || order.HospitalID != userHospID {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限不足：医技中心仅可出具本院检查报告，禁止跨机构越权操作"})
 		return
 	}

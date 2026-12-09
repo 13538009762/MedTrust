@@ -81,8 +81,8 @@ const steps = computed(() => {
   return [
     {
       index: 1,
-      title: '门诊挂号建档',
-      role: '患者/分诊台',
+      title: '实名就诊建档',
+      role: '经治机构/建档',
       status: hasRecord ? 'COMPLETED' : 'PENDING',
       statusText: hasRecord ? '已建档' : '待建档',
       desc: '患者实名认证建档，生成全网唯一规范临床就诊业务流水号。',
@@ -192,7 +192,7 @@ const steps = computed(() => {
       techSpec: '国密/国际双密算法 (AES-GCM / SM4-GCM)',
       details: [
         { label: '加密模式', val: 'AES-256-GCM (认证加密流)' },
-        { label: '附加认证', val: `PatientID:${r.patient_id ?? '—'}:${r.record_no || '—'}` },
+        { label: '附加认证', val: `patient:${r.patient_id ?? '—'}|record:${r.record_no || '—'}` },
       ]
     },
     {
@@ -213,8 +213,8 @@ const steps = computed(() => {
       role: '哈希引擎',
       status: (fileHash || clinicalHash) ? 'COMPLETED' : 'PENDING',
       statusText: (fileHash || clinicalHash) ? '哈希锁定' : '待计算',
-      desc: '同时分离计算原始文件 FileHash 与结构化临床 Merkle 摘要。',
-      techSpec: 'SHA-256 多维临床 Merkle Tree 构造',
+      desc: '同时分离计算原始文件 FileHash 与结构化临床 SHA-256 规范综合摘要。',
+      techSpec: '18 项临床字段 + FileHash 规范 JSON SHA-256',
       details: [
         { label: 'FileHash', val: fileHash || '待同步' },
         { label: 'ClinicalHash', val: clinicalHash || '待同步' },

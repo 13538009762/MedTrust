@@ -290,7 +290,7 @@ func (s *EmergencyService) EvaluateRulePreScreen(event *model.EmergencyAccessEve
 }
 
 // EvaluateRulePreScreenWithCount WP-13: 零 SQL 版本规则初筛——recentBursts 由调用方基于已加载的
-// 内存事件切片预计算（同一医生在 event.CreatedAt 前后 1 小时窗口内的破窗次数），全程无数据库往返
+// 内存事件切片预计算（同一医生在 event.CreatedAt 前 1 小时窗口 [t-1h, t] 内的破窗次数），全程无数据库往返
 func (s *EmergencyService) EvaluateRulePreScreenWithCount(event *model.EmergencyAccessEvent, recentBursts int64) (string, string) {
 	reasonUpper := strings.ToUpper(strings.TrimSpace(event.EmergencyReason))
 	descUpper := strings.ToUpper(strings.TrimSpace(event.Description))

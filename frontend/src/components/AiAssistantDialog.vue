@@ -1,10 +1,17 @@
 <template>
   <div class="ai-assistant-wrapper">
     <!-- 悬浮触发微标按钮 -->
-    <div class="ai-float-badge" @click="visible = !visible" title="唤起 MedTrust 医疗数据受控检索助手">
+    <button
+      type="button"
+      class="ai-float-badge"
+      :aria-expanded="visible"
+      aria-label="唤起 MedTrust 医疗数据受控检索助手"
+      title="唤起 MedTrust 医疗数据受控检索助手"
+      @click="visible = !visible"
+    >
       <el-icon :size="20" class="sparkle-icon"><Search /></el-icon>
       <span class="badge-text">受控检索</span>
-    </div>
+    </button>
 
     <!-- 弹窗式对话抽屉 / 面板 -->
     <el-dialog
@@ -31,7 +38,7 @@
             :class="['chat-bubble', msg.sender === 'user' ? 'user-msg' : 'ai-msg']"
           >
             <div class="sender-avatar">
-              <el-avatar v-if="msg.sender === 'user'" :size="32" :src="auth.user?.avatar" style="background: #0284c7">
+              <el-avatar v-if="msg.sender === 'user'" :size="32" :src="auth.user?.avatar" style="background: #0369a1">
                 我
               </el-avatar>
               <img v-else src="/emblem.png" class="ai-msg-avatar" alt="MedTrust AI" />
@@ -356,10 +363,11 @@ function scrollToBottom() {
   align-items: center;
   gap: 7px;
   padding: 10px 18px;
+  font: inherit;
   background: linear-gradient(135deg, #0f172a 0%, #0369a1 100%);
   color: #ffffff;
   border-radius: 9999px;
-  box-shadow: 0 8px 24px -4px rgba(2, 132, 199, 0.35), 0 2px 6px rgba(15, 23, 42, 0.15);
+  box-shadow: 0 8px 24px -4px rgba(3, 105, 161, 0.35), 0 2px 6px rgba(15, 23, 42, 0.15);
   border: 1px solid rgba(255, 255, 255, 0.16);
   cursor: pointer;
   transition: transform 0.2s ease, box-shadow 0.2s ease;

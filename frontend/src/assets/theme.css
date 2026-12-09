@@ -12,24 +12,24 @@ body, #app, .medtrust-layout-wrapper, .medtrust-sidebar, .medtrust-content-card,
   /* ------------------------------------------------------------------------
      1. 核心色彩体系 (Swiss Clinical Palette)
      ------------------------------------------------------------------------ */
-  --el-color-primary: #0284c7;
+  --el-color-primary: #0369a1;
   --el-color-primary-light-3: #38bdf8;
   --el-color-primary-light-5: #bae6fd;
   --el-color-primary-light-7: #e0f2fe;
   --el-color-primary-light-8: #e0f2fe;
   --el-color-primary-light-9: #f0f9ff;
-  --el-color-primary-dark-2: #0369a1;
+  --el-color-primary-dark-2: #075985;
 
-  --el-color-success: #059669;
+  --el-color-success: #047857;
   --el-color-success-light-8: #d1fae5;
   --el-color-success-light-9: #ecfdf5;
-  --el-color-warning: #d97706;
+  --el-color-warning: #b45309;
   --el-color-warning-light-8: #fef3c7;
   --el-color-warning-light-9: #fffbeb;
   --el-color-danger: #dc2626;
   --el-color-danger-light-8: #fee2e2;
   --el-color-danger-light-9: #fef2f2;
-  --el-color-info: #64748b;
+  --el-color-info: #526071;
   --el-color-info-light-8: #e2e8f0;
   --el-color-info-light-9: #f8fafc;
 
@@ -49,7 +49,7 @@ body, #app, .medtrust-layout-wrapper, .medtrust-sidebar, .medtrust-content-card,
   --medtrust-sidebar-bg: #ffffff;
   --medtrust-sidebar-text: #475569;
   --medtrust-sidebar-active-bg: #eff8ff;
-  --medtrust-sidebar-active-text: #0284c7;
+  --medtrust-sidebar-active-text: #0369a1;
   --medtrust-header-bg: #ffffff;
 
   /* 边框与纸感阴影 */
@@ -354,7 +354,7 @@ body {
 
 .page-sub {
   font-size: 13px;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
   margin: 6px 0 0 0;
   line-height: 1.55;
 }
@@ -401,11 +401,11 @@ body {
   border-color: #cbd5e1;
 }
 
-.stat-card.blue::before { background: #0284c7; }
+.stat-card.blue::before { background: #0369a1; }
 .stat-card.yellow::before,
-.stat-card.amber::before { background: #d97706; }
+.stat-card.amber::before { background: #b45309; }
 .stat-card.cyan::before { background: #0d9488; }
-.stat-card.green::before { background: #059669; }
+.stat-card.green::before { background: #047857; }
 .stat-card.red::before { background: #dc2626; }
 .stat-card.purple::before { background: #4338ca; }
 .stat-card.slate::before { background: #475569; }
@@ -423,11 +423,11 @@ body {
   color: #475569;
 }
 
-.stat-card.blue .stat-icon { background: #f0f9ff; color: #0284c7; border: 1px solid #e0f2fe; }
+.stat-card.blue .stat-icon { background: #f0f9ff; color: #0369a1; border: 1px solid #e0f2fe; }
 .stat-card.yellow .stat-icon,
-.stat-card.amber .stat-icon { background: #fffbeb; color: #d97706; border: 1px solid #fef3c7; }
+.stat-card.amber .stat-icon { background: #fffbeb; color: #b45309; border: 1px solid #fef3c7; }
 .stat-card.cyan .stat-icon { background: #f0fdfa; color: #0d9488; border: 1px solid #ccfbf1; }
-.stat-card.green .stat-icon { background: #ecfdf5; color: #059669; border: 1px solid #d1fae5; }
+.stat-card.green .stat-icon { background: #ecfdf5; color: #047857; border: 1px solid #d1fae5; }
 .stat-card.red .stat-icon { background: #fef2f2; color: #dc2626; border: 1px solid #fee2e2; }
 .stat-card.purple .stat-icon { background: #eef2ff; color: #4338ca; border: 1px solid #e0e7ff; }
 .stat-card.slate .stat-icon { background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
@@ -443,7 +443,7 @@ body {
 
 .stat-label {
   font-size: 12.5px;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
   margin-top: 4px;
   font-weight: 500;
 }
@@ -487,9 +487,9 @@ body {
 }
 
 /* 统一定义左侧 Accent 色条 */
-.accent-card-blue { border-left: 3px solid #0284c7 !important; }
-.accent-card-amber { border-left: 3px solid #d97706 !important; }
-.accent-card-emerald { border-left: 3px solid #059669 !important; }
+.accent-card-blue { border-left: 3px solid #0369a1 !important; }
+.accent-card-amber { border-left: 3px solid #b45309 !important; }
+.accent-card-emerald { border-left: 3px solid #047857 !important; }
 .accent-card-red { border-left: 3px solid #dc2626 !important; }
 
 /* 按钮触感与立体层次 */
@@ -500,19 +500,19 @@ body {
 }
 
 .el-button--primary:not(.is-disabled):not(.is-link):not(.is-plain):not(.login-btn):not(.btn-trigger-ai-inline):not(.ai-diagnose-capsule-btn):not(.btn-cross-ai-diagnose):not(.btn-primary-gradient):not(.btn-ai-gradient):not([class*="gradient"]) {
-  background-color: #0284c7 !important;
-  border-color: #0284c7 !important;
+  background-color: var(--mt-primary, #0369a1) !important;
+  border-color: var(--mt-primary, #0369a1) !important;
   color: #ffffff !important;
   font-weight: 600;
   border-radius: var(--mt-radius-sm);
-  box-shadow: 0 1px 2px rgba(2, 132, 199, 0.18);
+  box-shadow: 0 1px 2px rgba(3, 105, 161, 0.2);
 }
 
 .el-button--primary:not(.is-disabled):not(.is-link):not(.is-plain):not(.login-btn):not(.btn-trigger-ai-inline):not(.ai-diagnose-capsule-btn):not(.btn-cross-ai-diagnose):not(.btn-primary-gradient):not(.btn-ai-gradient):not([class*="gradient"]):hover {
-  background-color: #0369a1 !important;
-  border-color: #0369a1 !important;
+  background-color: var(--mt-primary-hover, #075985) !important;
+  border-color: var(--mt-primary-hover, #075985) !important;
   color: #ffffff !important;
-  box-shadow: 0 3px 8px rgba(2, 132, 199, 0.25);
+  box-shadow: 0 3px 8px rgba(3, 105, 161, 0.28);
 }
 
 /* 全局隐藏多余意外产生的粗糙滚动条滑块 */
@@ -524,4 +524,22 @@ body {
   display: none !important;
   width: 0 !important;
   height: 0 !important;
+}
+
+/* 键盘可达性：统一清晰聚焦环 (Apple HIG Accessibility / Keyboard Navigation) */
+:is(a, button, [role="button"], [tabindex]:not([tabindex="-1"]), summary):focus-visible {
+  outline: 2px solid var(--mt-primary, #0369a1);
+  outline-offset: 2px;
+}
+
+/* 尊重系统“减弱动态效果”设置 (Apple HIG Accessibility › Cognitive / Motion) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -125,7 +125,15 @@
               <span class="chip-lbl">单号</span>
               <span class="chip-val mono">{{ releasedRecord.record_no }}</span>
               <el-tooltip content="复制单号" placement="top">
-                <el-icon class="copy-icon" @click.stop="copyToClipboard(releasedRecord.record_no, '就诊单号')"><CopyDocument /></el-icon>
+                <el-icon
+                  class="copy-icon"
+                  role="button"
+                  tabindex="0"
+                  aria-label="复制就诊单号"
+                  @click.stop="copyToClipboard(releasedRecord.record_no, '就诊单号')"
+                  @keydown.enter.stop.prevent="copyToClipboard(releasedRecord.record_no, '就诊单号')"
+                  @keydown.space.stop.prevent="copyToClipboard(releasedRecord.record_no, '就诊单号')"
+                ><CopyDocument /></el-icon>
               </el-tooltip>
             </div>
           </div>

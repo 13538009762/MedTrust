@@ -176,7 +176,16 @@
                   autocomplete="off"
                   @keyup.enter="$emit('unlock-by-key')"
                 />
-                <div class="pk-captcha-img-container" title="点击刷新验证码" @click="$emit('fetch-captcha')">
+                <div
+                  class="pk-captcha-img-container"
+                  role="button"
+                  tabindex="0"
+                  aria-label="刷新图形验证码"
+                  title="点击刷新验证码"
+                  @click="$emit('fetch-captcha')"
+                  @keydown.enter.prevent="$emit('fetch-captcha')"
+                  @keydown.space.prevent="$emit('fetch-captcha')"
+                >
                   <img v-if="captchaImg" :src="captchaImg" alt="验证码" class="pk-captcha-img" />
                   <span v-else class="pk-captcha-loading">加载中...</span>
                 </div>

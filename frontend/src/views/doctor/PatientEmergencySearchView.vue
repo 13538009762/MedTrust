@@ -826,7 +826,16 @@
                 class="captcha-input"
                 @keyup.enter="submitKeyUnlock"
               />
-              <div class="captcha-img-container" @click="fetchKeyUnlockCaptcha" title="点击刷新验证码">
+              <div
+                class="captcha-img-container"
+                role="button"
+                tabindex="0"
+                aria-label="刷新图形验证码"
+                title="点击刷新验证码"
+                @click="fetchKeyUnlockCaptcha"
+                @keydown.enter.prevent="fetchKeyUnlockCaptcha"
+                @keydown.space.prevent="fetchKeyUnlockCaptcha"
+              >
                 <img v-if="keyUnlockCaptchaImg" :src="keyUnlockCaptchaImg" alt="验证码" class="captcha-img" />
                 <span v-else class="captcha-loading">加载中...</span>
               </div>

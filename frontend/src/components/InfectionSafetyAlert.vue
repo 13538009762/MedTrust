@@ -3,7 +3,15 @@
     <!-- 右上角悬浮条幅模式 (Corner Banner) -->
     <div v-if="mode === 'corner-banner'" class="corner-banner-wrapper">
       <div class="banner-pulse-dot" />
-      <div class="banner-content" @click="openGuideModal">
+      <div
+        class="banner-content"
+        role="button"
+        tabindex="0"
+        aria-label="查看医护职业安全专项防护规程"
+        @click="openGuideModal"
+        @keydown.enter.prevent="openGuideModal"
+        @keydown.space.prevent="openGuideModal"
+      >
         <span class="banner-tag">
           <el-icon class="alert-icon"><WarningFilled /></el-icon>
           医护职业安全预警
@@ -21,7 +29,16 @@
     </div>
 
     <!-- 右上角微标模式 (Corner Badge) -->
-    <div v-else-if="mode === 'badge'" class="corner-badge-wrapper" @click="openGuideModal">
+    <div
+      v-else-if="mode === 'badge'"
+      class="corner-badge-wrapper"
+      role="button"
+      tabindex="0"
+      aria-label="查看医护职业安全专项防护规程"
+      @click="openGuideModal"
+      @keydown.enter.prevent="openGuideModal"
+      @keydown.space.prevent="openGuideModal"
+    >
       <div class="badge-pill" :class="normalizedRiskLevel">
         <span class="pulse-ring" />
         <el-icon class="mr-1"><WarningFilled /></el-icon>

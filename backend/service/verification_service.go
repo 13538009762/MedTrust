@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"medtrust-backend/config"
 	"medtrust-backend/repository"
 )
 
@@ -76,16 +77,16 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 		Detail:    detail.FileStageDetail,
 	}
 
-	// 阶段 2: 结构化病历 Merkle 综合摘要验真
+	// 阶段 2: 结构化病历 SHA-256 规范综合摘要验真
 	stage2Pass := chainData != nil && detail.ClinicalStagePassed && !record.IsTampered
 	stage2 := VerificationStageItem{
-		StageName: "阶段二：结构化临床数据 Merkle 综合摘要验真",
+		StageName: "阶段二：结构化临床数据 SHA-256 规范综合摘要验真",
 		Passed:    stage2Pass,
 		LocalVal:  record.CurrentHash,
 		ChainVal:  chainClinicalHash,
 		Detail: func() string {
 			if stage2Pass {
-				return "数据库全量临床字段（主诉/现病史/体征/检查/确诊/处置）综合哈希与 Fabric 账本 ClinicalHash 100% 一致"
+				return "数据库18项临床核心结构化字段与主附件哈希构成的综合摘要与 Fabric 账本 ClinicalHash 100% 一致"
 			}
 			if chainData == nil {
 				return "区块链分布式账本中尚未检索到该病历存证资产，无法完成 ClinicalHash 比对"
@@ -94,16 +95,23 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 		}(),
 	}
 
-	// 阶段 3: 联盟链分布式账本与节点背书凭证核验
-	stage3Pass := record.FabricTxID != ""
+	// 阶段 3: 联盟链分布式账本与节点背书凭证核验（核验交易ID非空且未处于待补偿/失败态）
+	channelID := strings.TrimSpace(config.AppConfig.Blockchain.ChannelID)
+	if channelID == "" {
+		channelID = "medicalchannel"
+	}
+	stage3Pass := record.FabricTxID != "" && record.SyncStatus != SyncStatusRetrying && record.SyncStatus != SyncStatusFailed
 	stage3 := VerificationStageItem{
 		StageName: "阶段三：联盟链分布式背书与出块凭据核验",
 		Passed:    stage3Pass,
 		LocalVal:  record.FabricTxID,
-		ChainVal:  fmt.Sprintf("Block #%d | Channel: medicalchannel | Peers: Org1MSP, Org2MSP", record.BlockHeight),
+		ChainVal:  fmt.Sprintf("Block #%d | Channel: %s | Peers: Org1MSP, Org2MSP", record.BlockHeight, channelID),
 		Detail: func() string {
 			if stage3Pass {
 				return "Hyperledger Fabric 2.5 智能合约多组织背书有效，区块真实固化存证"
+			}
+			if record.SyncStatus == SyncStatusRetrying || record.SyncStatus == SyncStatusFailed {
+				return "该病历链上存证仍处于待补偿或失败状态，尚未完成最终落块确认"
 			}
 			return "尚未在联盟链网络形成完整交易背书"
 		}(),

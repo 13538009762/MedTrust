@@ -140,9 +140,16 @@
     <el-container class="main-container">
       <el-header class="medtrust-header">
         <div class="header-left">
-          <el-icon class="collapse-btn" @click="isCollapse = !isCollapse">
-            <component :is="isCollapse ? Expand : Fold" />
-          </el-icon>
+          <button
+            type="button"
+            class="collapse-btn"
+            :aria-label="isCollapse ? '展开侧边导航栏' : '收起侧边导航栏'"
+            :aria-expanded="!isCollapse"
+            :title="isCollapse ? '展开侧边导航栏' : '收起侧边导航栏'"
+            @click="isCollapse = !isCollapse"
+          >
+            <el-icon><component :is="isCollapse ? Expand : Fold" /></el-icon>
+          </button>
           <div class="header-breadcrumb" aria-label="当前工作台位置">
             <span class="crumb-section">{{ currentSectionLabel }}</span>
             <span class="crumb-sep">/</span>
@@ -157,7 +164,12 @@
               <div
                 class="trust-telemetry-capsule"
                 :class="[chainBadgeClass, { 'is-clickable': canOpenChainOverview }]"
+                :role="canOpenChainOverview ? 'button' : undefined"
+                :tabindex="canOpenChainOverview ? 0 : undefined"
+                :aria-label="canOpenChainOverview ? '查看全网存证监控大屏' : '可信基础设施遥测状态'"
                 @click="onChainBadgeClick"
+                @keydown.enter.prevent="onChainBadgeClick"
+                @keydown.space.prevent="onChainBadgeClick"
               >
                 <span class="mini-pulse-dot" :class="chainDotClass"></span>
                 <span class="chain-badge-text">{{ shortChainLabel }}</span>
@@ -230,17 +242,23 @@
           </el-tag>
 
           <!-- 用户真实姓名与所属机构科室常驻展示 -->
-          <div class="user-profile clickable" @click="router.push('/personal')" title="点击查看并维护个人信息">
-            <el-avatar size="small" :src="auth.user?.avatar" :style="{ backgroundColor: '#0284c7' }">
+          <button
+            type="button"
+            class="user-profile clickable"
+            aria-label="查看并维护个人信息"
+            title="点击查看并维护个人信息"
+            @click="router.push('/personal')"
+          >
+            <el-avatar size="small" :src="auth.user?.avatar" :style="{ backgroundColor: '#0369a1' }">
               {{ (auth.user?.real_name || '用').charAt(0) }}
             </el-avatar>
             <div class="user-meta-stacked">
               <span class="user-name">{{ auth.user?.real_name || auth.user?.username }}</span>
               <span class="user-affiliation">{{ userAffiliationDisplay }}</span>
             </div>
-          </div>
+          </button>
 
-          <el-button link type="danger" @click="onLogout" title="退出系统" class="logout-btn">
+          <el-button link type="danger" @click="onLogout" aria-label="退出系统" title="退出系统" class="logout-btn">
             <el-icon :size="18"><SwitchButton /></el-icon>
           </el-button>
         </div>
@@ -607,18 +625,18 @@ async function onLogout() {
   letter-spacing: -0.4px;
 }
 .brand-badge {
-  font-size: 10.5px;
+  font-size: 11px;
   background: var(--mt-primary-soft, #f0f9ff);
-  color: var(--mt-primary, #0284c7);
+  color: var(--mt-primary, #0369a1);
   border: 1px solid var(--mt-primary-border, #bae6fd);
-  padding: 2px 6px;
+  padding: 2px 5px;
   border-radius: 5px;
   font-weight: 700;
   white-space: nowrap;
 }
 .menu-category {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 12px;
+  color: var(--mt-text-muted, #526071);
   font-weight: 700;
   letter-spacing: 0.4px;
   padding: 14px 18px 6px;
@@ -632,7 +650,7 @@ async function onLogout() {
   overflow-x: hidden;
   --el-menu-bg-color: transparent;
   --el-menu-hover-bg-color: #f4f7fa;
-  --el-menu-active-color: #0284c7;
+  --el-menu-active-color: #0369a1;
   --el-menu-text-color: #475569;
 }
 .medtrust-menu:not(.el-menu--collapse) :deep(.el-menu-item),
@@ -661,9 +679,9 @@ async function onLogout() {
 }
 .medtrust-menu :deep(.el-menu-item.is-active) {
   background-color: #eff8ff !important;
-  color: #0284c7 !important;
+  color: #0369a1 !important;
   font-weight: 650;
-  box-shadow: inset 3px 0 0 #0284c7;
+  box-shadow: inset 3px 0 0 #0369a1;
 }
 .medtrust-menu.el-menu--collapse :deep(.el-menu-item),
 .medtrust-menu.el-menu--collapse :deep(.el-sub-menu__title) {
@@ -693,7 +711,7 @@ async function onLogout() {
   justify-content: center !important;
   background-color: #dc2626;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   min-width: 18px;
   height: 18px;
@@ -716,14 +734,14 @@ async function onLogout() {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #059669;
-  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.14);
+  background: #047857;
+  box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.14);
   flex-shrink: 0;
 }
 .stf-text {
   font-size: 11px;
   font-weight: 600;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
   letter-spacing: 0.1px;
   white-space: nowrap;
   overflow: hidden;
@@ -757,7 +775,11 @@ async function onLogout() {
 .collapse-btn {
   font-size: 18px;
   cursor: pointer;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
   width: 32px;
   height: 32px;
   border-radius: 7px;
@@ -768,7 +790,7 @@ async function onLogout() {
   flex-shrink: 0;
 }
 .collapse-btn:hover {
-  color: var(--mt-primary, #0284c7);
+  color: var(--mt-primary, #0369a1);
   background-color: #f1f5f9;
 }
 .header-breadcrumb {
@@ -781,7 +803,7 @@ async function onLogout() {
 .crumb-section {
   font-size: 13px;
   font-weight: 500;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
   white-space: nowrap;
 }
 .crumb-sep {
@@ -875,7 +897,7 @@ async function onLogout() {
   gap: 4px;
   font-size: 11px;
   font-weight: 600;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
 }
 .sub-dot {
   width: 6px;
@@ -938,12 +960,12 @@ async function onLogout() {
   color: #0f172a;
 }
 .tpc-tag {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 4px;
   background: #f0f9ff;
-  color: #0284c7;
+  color: var(--mt-primary, #0369a1);
   border: 1px solid #bae6fd;
 }
 .tpc-row {
@@ -962,23 +984,23 @@ async function onLogout() {
 }
 .tpc-block {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
-  color: #0284c7;
+  color: var(--mt-primary, #0369a1);
   background: #f0f9ff;
   padding: 1px 6px;
   border-radius: 4px;
 }
 .tpc-row-desc {
-  font-size: 11.5px;
-  color: #64748b;
+  font-size: 12px;
+  color: var(--mt-text-muted, #526071);
   line-height: 1.45;
   word-break: break-word;
 }
 .tpc-footer {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: #0284c7;
+  color: var(--mt-primary, #0369a1);
   text-align: right;
   padding-top: 2px;
 }
@@ -1019,6 +1041,9 @@ async function onLogout() {
   padding: 4px 10px 4px 6px;
   border-radius: 8px;
   border: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  text-align: left;
   transition: all 0.18s ease;
 }
 .user-profile.clickable:hover {
@@ -1038,14 +1063,14 @@ async function onLogout() {
 }
 .user-affiliation {
   font-size: 11px;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
   max-width: 170px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .logout-btn {
-  color: #64748b !important;
+  color: var(--mt-text-muted, #526071) !important;
   width: 32px;
   height: 32px;
   border-radius: 8px;

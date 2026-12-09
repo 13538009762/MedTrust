@@ -18,7 +18,6 @@
       <div class="hero-area">
         <div class="hero-content">
           <div class="hero-brand-pill">
-            <img src="/emblem.png" class="hero-pill-icon" alt="Fabric & IPFS" />
             <span class="pill-dot"></span>
             <span>基于 Fabric 联盟链 · IPFS 密文存证 · 跨机构可信共享</span>
           </div>
@@ -68,9 +67,6 @@
             <!-- 登录模式 -->
             <div v-if="mode === 'login'" key="login-mode">
               <div class="card-header">
-                <div class="card-header-emblem-wrap">
-                  <img src="/emblem.png" class="card-header-emblem" alt="MedTrust" />
-                </div>
                 <h2>欢迎登录</h2>
                 <p>基于数字身份的医疗可信访问网关</p>
                 <div class="security-badges-row">
@@ -111,12 +107,21 @@
                       class="captcha-input"
                       autocomplete="off"
                     />
-                    <div class="captcha-img-container" @click="fetchCaptcha" title="点击刷新验证码">
+                    <div
+                      class="captcha-img-container"
+                      role="button"
+                      tabindex="0"
+                      aria-label="刷新图形验证码"
+                      @click="fetchCaptcha"
+                      @keydown.enter.prevent="fetchCaptcha"
+                      @keydown.space.prevent="fetchCaptcha"
+                      title="点击刷新验证码"
+                    >
                       <img v-if="captchaImg" :src="captchaImg" alt="验证码" class="captcha-img" />
                       <span v-else-if="captchaLoading" class="captcha-loading">
                         <el-icon class="is-loading" style="margin-right: 2px;"><Loading /></el-icon> 加载中...
                       </span>
-                      <span v-else class="captcha-loading" style="color: #64748b; font-size: 12px; display: inline-flex; align-items: center; gap: 4px;">
+                      <span v-else class="captcha-loading" style="color: var(--mt-text-muted, #526071); font-size: 12px; display: inline-flex; align-items: center; gap: 4px;">
                         <el-icon><Refresh /></el-icon> 点击重试
                       </span>
                     </div>
@@ -152,9 +157,6 @@
             <!-- 患者自主建档注册模式 -->
             <div v-else key="register-mode">
               <div class="card-header">
-                <div class="card-header-emblem-wrap">
-                  <img src="/emblem.png" class="card-header-emblem" alt="MedTrust" />
-                </div>
                 <h2>患者自主建档注册</h2>
                 <p>开设个人医疗可信共享健康档案账号</p>
               </div>
@@ -496,13 +498,13 @@ async function handleRegister() {
     if (res.code === 200) {
       ElNotification({
         title: '建档注册成功',
-        message: `恭喜患者 ${res.data?.real_name}，您的健康档案编号为 ${res.data?.user_no}，请直接登录！`,
+        message: `恭喜患者 ${res.data?.real_name}，您的健康档案编号为 ${res.data?.user_no}，请使用刚才设置的密码登录！`,
         type: 'success',
         duration: 5000
       })
-      // 自动切回登录并填充，同时刷新验证码避免长时间填表导致旧验证码过期
+      // 自动切回登录并仅保留账号名（不预填明文密码），同时刷新验证码避免长时间填表导致旧验证码过期
       username.value = regForm.value.username
-      password.value = regForm.value.password
+      password.value = ''
       mode.value = 'login'
       fetchCaptcha()
     }
@@ -583,7 +585,7 @@ async function handleRegister() {
 .brand {
   font-size: 22px;
   font-weight: 800;
-  color: var(--mt-primary, #0284c7);
+  color: var(--mt-primary, #0369a1);
   letter-spacing: -0.4px;
 }
 
@@ -625,29 +627,23 @@ async function handleRegister() {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px 6px 10px;
+  padding: 6px 14px;
   background: rgba(255, 255, 255, 0.94);
   border: 1px solid var(--mt-primary-border, #bae6fd);
   border-radius: 9999px;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--mt-primary-hover, #0369a1);
+  color: var(--mt-primary, #0369a1);
   margin-bottom: 18px;
   box-shadow: var(--mt-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.03));
-}
-
-.hero-pill-icon {
-  width: 19px;
-  height: 19px;
-  object-fit: contain;
 }
 
 .pill-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--mt-success, #059669);
-  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.15);
+  background: var(--mt-success, #047857);
+  box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.15);
   display: inline-block;
 }
 
@@ -661,7 +657,7 @@ async function handleRegister() {
 }
 
 .text-gradient {
-  color: var(--mt-primary, #0284c7);
+  color: var(--mt-primary, #0369a1);
 }
 
 .hero-subtitle {
@@ -691,7 +687,7 @@ async function handleRegister() {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--mt-primary, #0284c7);
+  color: var(--mt-primary, #0369a1);
   font-size: 18px;
   flex-shrink: 0;
   border: 1px solid var(--mt-primary-border, #bae6fd);
@@ -728,7 +724,7 @@ async function handleRegister() {
   padding: 18px 22px;
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid var(--mt-border-base, #e2e8f0);
-  border-left: 3px solid var(--mt-primary, #0284c7);
+  border-left: 3px solid var(--mt-primary, #0369a1);
   border-radius: 10px;
   box-shadow: var(--mt-shadow-card, 0 1px 3px rgba(15, 23, 42, 0.05));
 }
@@ -761,7 +757,7 @@ async function handleRegister() {
 }
 
 .node-pill {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: #0369a1;
   background: #f0f9ff;
@@ -807,19 +803,7 @@ async function handleRegister() {
   left: 0;
   right: 0;
   height: 3px;
-  background: linear-gradient(90deg, #0284c7 0%, #0d9488 100%);
-}
-
-.card-header-emblem-wrap {
-  margin-bottom: 10px;
-  display: flex;
-  align-items: center;
-}
-
-.card-header-emblem {
-  width: 42px;
-  height: 42px;
-  object-fit: contain;
+  background: linear-gradient(90deg, #0369a1 0%, #0d9488 100%);
 }
 
 .card-header h2 {
@@ -832,7 +816,7 @@ async function handleRegister() {
 
 .card-header p {
   font-size: 13px;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
   margin: 0 0 12px 0;
 }
 
@@ -851,9 +835,9 @@ async function handleRegister() {
   background: var(--mt-primary-soft, #f0f9ff);
   border: 1px solid var(--mt-primary-border, #bae6fd);
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--mt-primary-hover, #0369a1);
+  color: var(--mt-primary, #0369a1);
 }
 
 .sec-badge .el-icon {
@@ -871,13 +855,13 @@ async function handleRegister() {
 
 .forgot-link {
   font-size: 12.5px;
-  color: #64748b !important;
+  color: var(--mt-text-muted, #526071) !important;
   cursor: pointer;
   transition: color 0.2s ease;
 }
 
 .forgot-link:hover {
-  color: var(--mt-primary, #0284c7) !important;
+  color: var(--mt-primary, #0369a1) !important;
 }
 
 .mb-3 {
@@ -889,10 +873,10 @@ async function handleRegister() {
 }
 
 .field-tip {
-  font-size: 11px;
-  color: #94a3b8;
-  line-height: 1.3;
-  margin-top: 2px;
+  font-size: 12px;
+  color: var(--mt-text-muted, #526071);
+  line-height: 1.4;
+  margin-top: 3px;
 }
 
 .login-btn {
@@ -902,18 +886,18 @@ async function handleRegister() {
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 1px;
-  background: var(--mt-primary, #0284c7) !important;
-  border: 1px solid var(--mt-primary, #0284c7) !important;
-  box-shadow: 0 2px 6px rgba(2, 132, 199, 0.22) !important;
+  background: var(--mt-primary, #0369a1) !important;
+  border: 1px solid var(--mt-primary, #0369a1) !important;
+  box-shadow: 0 2px 6px rgba(3, 105, 161, 0.22) !important;
   color: #ffffff !important;
   transition: background-color 0.2s ease, box-shadow 0.2s ease, transform 0.15s ease;
   margin-top: 8px;
 }
 
 .login-btn:hover {
-  background: var(--mt-primary-hover, #0369a1) !important;
-  border-color: var(--mt-primary-hover, #0369a1) !important;
-  box-shadow: 0 4px 12px rgba(2, 132, 199, 0.3) !important;
+  background: var(--mt-primary-hover, #075985) !important;
+  border-color: var(--mt-primary-hover, #075985) !important;
+  box-shadow: 0 4px 12px rgba(3, 105, 161, 0.3) !important;
 }
 
 .register-footer {
@@ -923,24 +907,24 @@ async function handleRegister() {
   gap: 8px;
   margin-top: 16px;
   font-size: 13px;
-  color: #64748b;
+  color: var(--mt-text-muted, #526071);
 }
 
 .doctor-tip-footer {
   text-align: center;
   margin-top: 8px;
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 12px;
+  color: var(--mt-text-muted, #526071);
 }
 
 .purple-link {
-  color: var(--mt-primary, #0284c7) !important;
+  color: var(--mt-primary, #0369a1) !important;
   font-weight: 600;
   cursor: pointer;
 }
 
 .purple-link:hover {
-  color: var(--mt-primary-hover, #0369a1) !important;
+  color: var(--mt-primary-hover, #075985) !important;
   text-decoration: underline;
 }
 
@@ -988,8 +972,8 @@ async function handleRegister() {
 }
 
 .captcha-img-container:hover {
-  border-color: var(--mt-primary, #0284c7);
-  box-shadow: var(--mt-focus-ring, 0 0 0 3px rgba(2, 132, 199, 0.12));
+  border-color: var(--mt-primary, #0369a1);
+  box-shadow: var(--mt-focus-ring, 0 0 0 3px rgba(3, 105, 161, 0.22));
   transform: translateY(-1px);
 }
 
@@ -1001,7 +985,7 @@ async function handleRegister() {
 
 .captcha-loading {
   font-size: 12px;
-  color: var(--mt-primary, #0284c7);
+  color: var(--mt-primary, #0369a1);
   font-weight: 500;
 }
 
