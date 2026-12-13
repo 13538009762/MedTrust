@@ -3,7 +3,9 @@ package service
 import (
 	"fmt"
 	"medtrust-backend/config"
+	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/pkg/ipfs"
+	"strings"
 )
 
 type MedicalService struct {
@@ -11,6 +13,12 @@ type MedicalService struct {
 }
 
 var DefaultMedicalService *MedicalService
+
+func isStrictLiveIPFSMode(ipfsMode string) bool {
+	return strings.EqualFold(strings.TrimSpace(ipfsMode), "live") &&
+		blockchain.DefaultService != nil &&
+		strings.EqualFold(strings.TrimSpace(blockchain.DefaultService.GetBlockchainStatus().Mode), "fabric")
+}
 
 func InitMedicalService(args ...string) {
 	mode := "live"
@@ -39,7 +47,7 @@ func InitMedicalService(args ...string) {
 	}
 
 	DefaultMedicalService = &MedicalService{
-		ipfsService: ipfs.CreateIPFSService(mode, apiURL, storageDir),
+		ipfsService: ipfs.CreateIPFSServiceWithOptions(mode, apiURL, storageDir, isStrictLiveIPFSMode(mode)),
 	}
 }
 
@@ -57,7 +65,7 @@ func (s *MedicalService) GetIPFSService() ipfs.IPFSService {
 		if config.AppConfig.IPFS.StorageDir != "" {
 			storageDir = config.AppConfig.IPFS.StorageDir
 		}
-		return ipfs.CreateIPFSService(mode, apiURL, storageDir)
+		return ipfs.CreateIPFSServiceWithOptions(mode, apiURL, storageDir, isStrictLiveIPFSMode(mode))
 	}
 	return s.ipfsService
 }

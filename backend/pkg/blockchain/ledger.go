@@ -29,20 +29,32 @@ type MockLedgerService struct {
 type LedgerEngine = MockLedgerService
 
 var DefaultLedger *MockLedgerService
-var once sync.Once
+var defaultLedgerMu sync.Mutex
 
 func InitLedger(ledgerDir string) *MockLedgerService {
-	once.Do(func() {
-		_ = os.MkdirAll(ledgerDir, 0755)
-		DefaultLedger = &MockLedgerService{
-			ledgerDir:     ledgerDir,
-			currentHeight: 100,
-			stateStore:    make(map[string]string),
-			history:       make([]ChainRecord, 0),
-		}
-		DefaultLedger.load()
+	defaultLedgerMu.Lock()
+	defer defaultLedgerMu.Unlock()
+
+	cleanDir := ""
+	if ledgerDir != "" {
+		cleanDir = filepath.Clean(ledgerDir)
+	}
+	if DefaultLedger != nil && (cleanDir == "" || filepath.Clean(DefaultLedger.ledgerDir) == cleanDir) {
 		DefaultService = DefaultLedger
-	})
+		return DefaultLedger
+	}
+
+	if ledgerDir != "" {
+		_ = os.MkdirAll(ledgerDir, 0755)
+	}
+	DefaultLedger = &MockLedgerService{
+		ledgerDir:     ledgerDir,
+		currentHeight: 100,
+		stateStore:    make(map[string]string),
+		history:       make([]ChainRecord, 0),
+	}
+	DefaultLedger.load()
+	DefaultService = DefaultLedger
 	return DefaultLedger
 }
 
@@ -101,12 +113,71 @@ func (l *MockLedgerService) appendHistoryLocked(rec ChainRecord) {
 	}
 }
 
+// mockCanonicalStateKey 严格对齐真实 Fabric 链码 (medical_contract.go) 的键前缀与写/更新语义：
+// ASSET_ / AUTH_ / EMERG_ / AUDIT_ 隔离命名空间，消除不同业务类型同 ID 相互覆盖。
+func mockCanonicalStateKey(assetType, assetID string) (prefix string, stateKey string, isUpdate bool) {
+	t := strings.ToUpper(strings.TrimSpace(assetType))
+	clean := func(pfx string) string {
+		if strings.HasPrefix(assetID, pfx) {
+			return assetID
+		}
+		return pfx + assetID
+	}
+	switch t {
+	case "MEDICAL_RECORD", "MEDICAL_ASSET":
+		return "ASSET_", clean("ASSET_"), false
+	case "AUTHORIZATION", "AUTHORIZATION_KEY", "AUTH_RECORD":
+		return "AUTH_", clean("AUTH_"), false
+	case "REVOKE_AUTH", "AUTH_REVOKE":
+		return "AUTH_", clean("AUTH_"), true
+	case "EMERGENCY", "EMERGENCY_ACCESS", "EMERGENCY_RECORD":
+		return "EMERG_", clean("EMERG_"), false
+	case "EMERGENCY_AUDIT", "EMERGENCY_STATUS":
+		return "EMERG_", clean("EMERG_"), true
+	default:
+		return "AUDIT_", clean("AUDIT_"), false
+	}
+}
+
+func isMockEmergencyTerminalStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "CLOSED_APPROVED", "CLOSED_VIOLATION", "APPROVED", "VIOLATION":
+		return true
+	default:
+		return false
+	}
+}
+
+func mergeStatePayload(existingRaw string, prefix string, payload map[string]interface{}) string {
+	merged := make(map[string]interface{})
+	if existingRaw != "" {
+		_ = json.Unmarshal([]byte(existingRaw), &merged)
+	}
+	for k, v := range payload {
+		merged[k] = v
+	}
+	if prefix == "AUTH_" {
+		merged["status"] = "REVOKED"
+	} else if prefix == "EMERG_" {
+		if st := payloadStr(payload, "audit_status", "new_status", "status"); st != "" {
+			merged["status"] = st
+		}
+	}
+	b, _ := json.Marshal(merged)
+	return string(b)
+}
+
 func (l *MockLedgerService) applyLoadedRecordLocked(rec ChainRecord) {
 	if rec.BlockHeight > l.currentHeight {
 		l.currentHeight = rec.BlockHeight
 	}
-	payloadBytes, _ := json.Marshal(rec.Payload)
-	l.stateStore[rec.AssetID] = string(payloadBytes)
+	prefix, stateKey, isUpdate := mockCanonicalStateKey(rec.AssetType, rec.AssetID)
+	if isUpdate {
+		l.stateStore[stateKey] = mergeStatePayload(l.stateStore[stateKey], prefix, rec.Payload)
+	} else {
+		payloadBytes, _ := json.Marshal(rec.Payload)
+		l.stateStore[stateKey] = string(payloadBytes)
+	}
 	l.appendHistoryLocked(rec)
 }
 
@@ -125,26 +196,78 @@ func (l *MockLedgerService) load() {
 		}
 	}
 
-	// 2. 加载追加写 NDJSON 日志 (ledger_history.jsonl)
+	// 2. 加载追加写 NDJSON 日志 (ledger_history.jsonl)，并自愈崩溃遗留的截断半行或缺失尾部换行
 	jsonlFile := filepath.Join(l.ledgerDir, "ledger_history.jsonl")
-	if f, err := os.Open(jsonlFile); err == nil {
-		defer f.Close()
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
-			var rec ChainRecord
-			if uErr := json.Unmarshal([]byte(line), &rec); uErr == nil {
-				l.applyLoadedRecordLocked(rec)
-			}
+	rawBytes, err := os.ReadFile(jsonlFile)
+	if err != nil {
+		return
+	}
+	needHeal := len(rawBytes) > 0 && rawBytes[len(rawBytes)-1] != '\n'
+	validLines := make([][]byte, 0)
+
+	scanner := bufio.NewScanner(strings.NewReader(string(rawBytes)))
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
 		}
+		var rec ChainRecord
+		if uErr := json.Unmarshal([]byte(line), &rec); uErr == nil {
+			l.applyLoadedRecordLocked(rec)
+			validLines = append(validLines, []byte(line))
+		} else {
+			needHeal = true
+		}
+	}
+	if scanner.Err() != nil {
+		needHeal = true
+	}
+
+	if needHeal && l.ledgerDir != "" {
+		l.rewriteJSONLLocked(jsonlFile, validLines)
 	}
 }
 
-// appendRecord 采用 O(1) 仅追加写入 NDJSON，彻底消除全量重写 ledger_history.json 的 O(N^2) I/O 退化
+func (l *MockLedgerService) rewriteJSONLLocked(jsonlFile string, validLines [][]byte) {
+	tmpFile, err := os.CreateTemp(l.ledgerDir, ".ledger-heal-*")
+	if err != nil {
+		return
+	}
+	tmpPath := tmpFile.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	for _, line := range validLines {
+		if _, err := tmpFile.Write(line); err != nil {
+			_ = tmpFile.Close()
+			return
+		}
+		if _, err := tmpFile.Write([]byte("\n")); err != nil {
+			_ = tmpFile.Close()
+			return
+		}
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return
+	}
+	if err := tmpFile.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(tmpPath, jsonlFile); err != nil {
+		_ = os.Remove(jsonlFile)
+		if err2 := os.Rename(tmpPath, jsonlFile); err2 != nil {
+			return
+		}
+	}
+	ok = true
+}
+
+// appendRecord 采用 O(1) 仅追加写入 NDJSON 并 Sync 落盘，消除全量重写 O(N^2) I/O 退化
 func (l *MockLedgerService) appendRecord(rec ChainRecord) {
 	if l.ledgerDir == "" {
 		return
@@ -161,11 +284,46 @@ func (l *MockLedgerService) appendRecord(rec ChainRecord) {
 		return
 	}
 	_, _ = f.Write(line)
+	_ = f.Sync()
 	_ = f.Close()
 }
 
 func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[string]interface{}) (txID string, height uint64, err error) {
+	prefix, stateKey, isUpdate := mockCanonicalStateKey(assetType, assetID)
+
 	l.mu.Lock()
+	if l.stateStore == nil {
+		l.stateStore = make(map[string]string)
+	}
+
+	// 1. 严格对齐真实 Fabric 链码的判重与终态保护语义
+	if !isUpdate {
+		if _, exists := l.stateStore[stateKey]; exists {
+			l.mu.Unlock()
+			switch prefix {
+			case "ASSET_":
+				return "", 0, fmt.Errorf("医疗资产 %s 已存在于账本中，禁止重复覆盖", assetID)
+			case "AUTH_":
+				return "", 0, fmt.Errorf("授权记录 %s 已存在于账本中", assetID)
+			case "EMERG_":
+				return "", 0, fmt.Errorf("紧急访问事件 %s 已存在于账本中", assetID)
+			default:
+				return "", 0, fmt.Errorf("审计日志 %s 已存在于账本中", assetID)
+			}
+		}
+	} else if prefix == "EMERG_" {
+		if existingRaw, exists := l.stateStore[stateKey]; exists {
+			var existingMap map[string]interface{}
+			if json.Unmarshal([]byte(existingRaw), &existingMap) == nil {
+				curStatus := payloadStr(existingMap, "status")
+				if isMockEmergencyTerminalStatus(curStatus) {
+					l.mu.Unlock()
+					return "", 0, fmt.Errorf("紧急事件 %s 已处于终态(%s)，禁止重复裁决或覆盖", assetID, curStatus)
+				}
+			}
+		}
+	}
+
 	l.currentHeight++
 	height = l.currentHeight
 	nowStr := time.Now().Format(time.RFC3339)
@@ -183,8 +341,12 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 	}
 
 	l.appendHistoryLocked(rec)
-	payloadBytes, _ := json.Marshal(payload)
-	l.stateStore[assetID] = string(payloadBytes)
+	if isUpdate {
+		l.stateStore[stateKey] = mergeStatePayload(l.stateStore[stateKey], prefix, payload)
+	} else {
+		payloadBytes, _ := json.Marshal(payload)
+		l.stateStore[stateKey] = string(payloadBytes)
+	}
 	l.appendRecord(rec)
 	recorder := TxRecorder
 	l.mu.Unlock()
@@ -200,7 +362,18 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 func (l *MockLedgerService) QueryAsset(assetID string) (map[string]interface{}, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	str, ok := l.stateStore[assetID]
+
+	var str string
+	var ok bool
+	if strings.HasPrefix(assetID, "ASSET_") || strings.HasPrefix(assetID, "AUTH_") ||
+		strings.HasPrefix(assetID, "EMERG_") || strings.HasPrefix(assetID, "AUDIT_") {
+		str, ok = l.stateStore[assetID]
+	} else {
+		str, ok = l.stateStore["ASSET_"+assetID]
+		if !ok {
+			str, ok = l.stateStore[assetID]
+		}
+	}
 	if !ok {
 		return nil, false
 	}

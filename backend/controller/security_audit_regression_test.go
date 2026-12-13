@@ -455,9 +455,25 @@ func TestDomain_EnvelopeEncryptionUnification(t *testing.T) {
 	}
 	assertAADTamperFails(t, file, rec.PatientID, rec.RecordNo)
 
-	// 路径 2: MedicalService.CompleteEncounterFinal (归档 PDF 走信封加密)
+	// 路径 2: MedicalService.CompleteEncounterFinal (新建未上链初诊单 -> 终诊归档 PDF 走信封加密，不重复覆写已上链资产)
+	initEnc, _, err := service.DefaultMedicalService.CreateEncounterInitial(service.CreateEncounterInitialParams{
+		DoctorID:       docLi.ID,
+		PatientID:      patZhang.ID,
+		EncounterType:  "OUTPATIENT",
+		DepartmentName: "心内科",
+		ChiefComplaint: "信封加密终诊回归主诉",
+		DirectComplete: false,
+	})
+	if err != nil || initEnc == nil {
+		t.Fatalf("CreateEncounterInitial 失败: %v", err)
+	}
+	t.Cleanup(func() {
+		repository.DB.Where("business_id = ?", initEnc.RecordNo).Delete(&model.ConsistencyTask{})
+		repository.DB.Where("record_id = ?", initEnc.ID).Delete(&model.MedicalFile{})
+		repository.DB.Where("id = ?", initEnc.ID).Delete(&model.MedicalRecord{})
+	})
 	final, err := service.DefaultMedicalService.CompleteEncounterFinal(service.CompleteEncounterFinalParams{
-		RecordID:      rec.ID,
+		RecordID:      initEnc.ID,
 		DoctorID:      docLi.ID,
 		Diagnosis:     "最终确诊-信封加密回归",
 		TreatmentPlan: "最终治疗方案-信封加密回归",

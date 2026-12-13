@@ -3,11 +3,15 @@ package service
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"medtrust-backend/config"
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/pkg/crypto"
+	"medtrust-backend/pkg/ipfs"
 	"medtrust-backend/pkg/pdf"
 	"medtrust-backend/repository"
 	"strings"
@@ -85,7 +89,7 @@ func (s *MedicalService) CreateEncounterInitial(p CreateEncounterInitialParams) 
 		NeedExam:         p.NeedExam,
 		ExamItems:        examItemsStr,
 		ExamReason:       p.ExamReason,
-		CreatedAt:        time.Now(),
+		CreatedAt:        time.Now().UTC().Truncate(time.Second),
 	}
 
 	var createdOrders []*model.MedicalExamOrder
@@ -615,6 +619,10 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 		rawClinicalSummary = p.SOAPContent
 	}
 
+	pdfTime := rec.CreatedAt.UTC().Truncate(time.Second)
+	if pdfTime.IsZero() {
+		pdfTime = time.Now().UTC().Truncate(time.Second)
+	}
 	pdfBytes, pdfErr := pdf.GenerateAttestationPDF(pdf.AttestationData{
 		RecordNo:         rec.RecordNo,
 		HospitalName:     rec.HospitalName,
@@ -624,7 +632,8 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 		PatientIDCard:    rec.PatientIDCard,
 		PatientPhone:     rec.PatientPhone,
 		DoctorName:       doc.RealName,
-		CreatedAt:        time.Now(),
+		CreatedAt:        pdfTime,
+		IssuedAt:         pdfTime,
 		ChiefComplaint:   rec.ChiefComplaint,
 		PresentIllness:   rec.PresentIllness,
 		OnsetTime:        rec.OnsetTime,
@@ -650,41 +659,20 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 	if err != nil {
 		return nil, fmt.Errorf("AES-256-GCM 加密失败: %w", err)
 	}
-	clinicalHash := ComputeRecordHashWithFileHash(&rec, fileHash)
 
-	cid, err := s.GetIPFSService().Add(cipherData)
+	ipfsSvc := s.GetIPFSService()
+	cid, err := ipfsSvc.Add(cipherData)
 	if err != nil {
+		if errors.Is(err, ipfs.ErrIPFSNodeUnavailable) && repository.DB != nil {
+			_ = repository.DB.Model(&model.MedicalRecord{}).Where("id = ?", rec.ID).Updates(map[string]interface{}{
+				"sync_status": SyncStatusPending,
+				"sync_error":  fmt.Sprintf("IPFS 节点不可达，保持 PENDING 待补偿: %v", err),
+			}).Error
+		}
 		return nil, fmt.Errorf("IPFS 密文存储失败: %w", err)
 	}
-	// 一旦密文写入 IPFS，无论后续 Fabric 上链或 MySQL 落库失败，均自动清理孤儿密文防链下存储泄漏
-	dbCommitted := false
-	defer func() {
-		if !dbCommitted {
-			_ = s.GetIPFSService().Delete(cid)
-		}
-	}()
 
-	// 3. 单次原子提交联盟链存证（完整绑定 CID、FileHash 与 ClinicalHash，避免链码主键冲突）
-	txID, height, err := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", rec.RecordNo, map[string]interface{}{
-		"record_no":      rec.RecordNo,
-		"patient_id":     rec.PatientID,
-		"doctor_id":      p.DoctorID,
-		"hospital_id":    doc.HospitalID,
-		"cid":            cid,
-		"file_hash":      fileHash,
-		"clinical_hash":  clinicalHash,
-		"data_type":      rec.DataType,
-		"encounter_type": rec.EncounterType,
-		"create_time":    time.Now().Format(time.RFC3339),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("区块链存证写入失败: %w", err)
-	}
-	rec.FabricTxID = txID
-	rec.BlockHeight = height
-
-	// WP-10: 就诊记录与归档附件必须原子持久化，杜绝"记录已更新但附件缺失"的中间态
-	// 4. 保存归档文件凭据到 medical_files（使用标准 Base64 封装的 EncryptedDEK 与 IVNonce）
+	now := time.Now().UTC().Truncate(time.Second)
 	fileRecord := model.MedicalFile{
 		RecordID:     rec.ID,
 		FileName:     fmt.Sprintf("临床就诊规范归档凭据_%s.pdf", rec.RecordNo),
@@ -694,18 +682,103 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 		EncryptedDEK: encDEK,
 		IVNonce:      ivNonce,
 		FileHash:     fileHash,
-		CreatedAt:    time.Now(),
+		CreatedAt:    now,
 	}
+
+	// 将既有医技检查附件与最终归档 PDF 统一纳入 v2 综合哈希锚定
+	allFiles := make([]model.MedicalFile, 0, len(rec.Files)+1)
+	allFiles = append(allFiles, rec.Files...)
+	allFiles = append(allFiles, fileRecord)
+	clinicalHash := ComputeRecordHashV2WithFiles(&rec, fileHash, allFiles)
+
+	chainPayload := map[string]interface{}{
+		"record_no":      rec.RecordNo,
+		"patient_id":     rec.PatientID,
+		"doctor_id":      p.DoctorID,
+		"hospital_id":    doc.HospitalID,
+		"cid":            cid,
+		"file_hash":      fileHash,
+		"clinical_hash":  clinicalHash,
+		"data_type":      rec.DataType,
+		"encounter_type": rec.EncounterType,
+		"create_time":    now.Format(time.RFC3339),
+	}
+	payloadJSON, _ := json.Marshal(chainPayload)
+	outboxTask := model.ConsistencyTask{
+		BusinessType: "MEDICAL_RECORD",
+		BusinessID:   rec.RecordNo,
+		PayloadJSON:  string(payloadJSON),
+		Status:       "PENDING_RETRY",
+		RetryCount:   0,
+		LastError:    "awaiting initial blockchain commit",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+
+	// 3. Transactional Outbox：先在 MySQL 同事务保存终诊病历 + 归档附件 + Outbox 补偿任务，
+	// 仅本地事务回滚时清理孤儿 IPFS 块；一旦 DB 事务提交或上链后，严禁删除已持久化 IPFS 块！
+	dbCommitted := false
+	defer func() {
+		if !dbCommitted {
+			_ = ipfsSvc.Delete(cid)
+		}
+	}()
+
+	rec.SyncStatus = SyncStatusPending
+	rec.SyncError = ""
+	rec.Files = nil
 	if err := repository.Transaction(func(tx *repository.TxRunner) error {
 		if err := tx.Save(&rec); err != nil {
 			return err
 		}
-		return tx.Create(&fileRecord)
+		if err := tx.Create(&fileRecord); err != nil {
+			return err
+		}
+		return tx.Create(&outboxTask)
 	}); err != nil {
 		return nil, fmt.Errorf("保存就诊最终记录失败: %w", err)
 	}
 	dbCommitted = true
-	rec.Files = []model.MedicalFile{fileRecord}
+
+	// 4. 提交联盟链存证（失败时严禁删除 IPFS 块，由 Outbox 后台幂等收敛）
+	txID, height, chainErr := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", rec.RecordNo, chainPayload)
+	if chainErr != nil {
+		if repository.DB != nil {
+			_ = repository.DB.Model(&model.MedicalRecord{}).Where("id = ?", rec.ID).Updates(map[string]interface{}{
+				"sync_status": SyncStatusRetrying,
+				"sync_error":  fmt.Sprintf("区块链存证待补偿: %v", chainErr),
+			}).Error
+			_ = repository.DB.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
+				"last_error": chainErr.Error(),
+				"updated_at": time.Now(),
+			}).Error
+		}
+		return nil, fmt.Errorf("区块链存证写入失败(已写入 Outbox 待补偿): %w", chainErr)
+	}
+
+	rec.FabricTxID = txID
+	rec.BlockHeight = height
+	rec.SyncStatus = SyncStatusCompleted
+	if uErr := repository.Transaction(func(tx *repository.TxRunner) error {
+		if err := tx.Model(&model.MedicalRecord{}).Where("id = ?", rec.ID).Updates(map[string]interface{}{
+			"fabric_tx_id": txID,
+			"block_height": height,
+			"sync_status":  SyncStatusCompleted,
+			"sync_error":   "",
+		}); err != nil {
+			return err
+		}
+		return tx.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
+			"status":     "DONE",
+			"last_error": "",
+			"updated_at": time.Now(),
+		})
+	}); uErr != nil {
+		log.Printf("[CompleteEncounterFinal] ⚠️ 链上存证已确认但回写终态失败 record_no=%s tx=%s err=%v（保留 Outbox 待后台幂等收口）", rec.RecordNo, txID, uErr)
+	}
+
+	allFiles[len(allFiles)-1] = fileRecord
+	rec.Files = allFiles
 
 	s.VerifyRecord(&rec)
 	rec.HasAccess = true

@@ -86,14 +86,14 @@ func main() {
 	service.InitMedicalService(cfg.IPFS.Mode, cfg.IPFS.APIURL, cfg.IPFS.StorageDir)
 	service.InitAccessEngine(cfg.Risk.LowThreshold, cfg.Risk.HighThreshold)
 
-	bgCtx, bgCancel := context.WithCancel(context.Background())
-	defer bgCancel()
-	service.StartBackgroundMaintenance(bgCtx)
-
-	// 4. 固化标准种子病历至 Fabric 账本并清理超过安全宽限期的孤立历史文件（保留 15 分钟宽限期防止滚动更新误删在途密文）
+	// 4. 先完成标准种子病历账本锚定与超宽限期孤儿密文清理，再启动后台定时维护协程，杜绝启动期并发竞态
 	service.EnsureBaselineLedgerAnchored()
 	_, _, _ = service.CleanOrphanedIPFSFiles()
 	fmt.Println("[MedTrust] Fabric Ledger & IPFS Engine Initialized with Baseline Assets")
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+	service.StartBackgroundMaintenance(bgCtx)
 
 	r := router.SetupRouter()
 	var trustedProxies []string

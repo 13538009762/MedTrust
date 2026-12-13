@@ -251,9 +251,16 @@ func TestVerification_MultiFileChainHashCompatibility(t *testing.T) {
 	defer repository.DB.Unscoped().Delete(&model.MedicalRecord{}, rec.ID)
 
 	imgPlain := []byte("ORIGINAL_LAB_IMAGE_BYTES_01")
-	imgHash := crypto.ComputeSHA256(imgPlain)
 	archivePlain := []byte("%PDF-1.4 ARCHIVE_RECEIPT_BYTES_02")
 	masterKey := config.AppConfig.GetAESMasterKey()
+	imgCipher, imgDEK, imgIV, imgHash, err := crypto.EncryptMedicalFile(imgPlain, rec.PatientID, rec.RecordNo, masterKey)
+	if err != nil {
+		t.Fatalf("EncryptMedicalFile (img) failed: %v", err)
+	}
+	imgCID, err := service.DefaultMedicalService.GetIPFSService().Add(imgCipher)
+	if err != nil {
+		t.Fatalf("IPFS Add (img) failed: %v", err)
+	}
 	cipherData, encDEK, ivNonce, archiveHash, err := crypto.EncryptMedicalFile(archivePlain, rec.PatientID, rec.RecordNo, masterKey)
 	if err != nil {
 		t.Fatalf("EncryptMedicalFile failed: %v", err)
@@ -263,7 +270,7 @@ func TestVerification_MultiFileChainHashCompatibility(t *testing.T) {
 		t.Fatalf("IPFS Add failed: %v", err)
 	}
 
-	fImg := model.MedicalFile{RecordID: rec.ID, FileName: "检验影像_01.png", FileHash: imgHash, IPFSCID: "QmMockImgOnlyHashMatch"}
+	fImg := model.MedicalFile{RecordID: rec.ID, FileName: "检验影像_01.png", FileHash: imgHash, IPFSCID: imgCID, EncryptedDEK: imgDEK, IVNonce: imgIV}
 	fArc := model.MedicalFile{RecordID: rec.ID, FileName: "临床就诊规范归档凭据_" + recordNo + ".pdf", FileHash: archiveHash, IPFSCID: archiveCID, EncryptedDEK: encDEK, IVNonce: ivNonce}
 	repository.DB.Create(&fImg)
 	repository.DB.Create(&fArc)
@@ -415,5 +422,300 @@ func TestVerification_ExpandedFieldsAndNoBootOverwrite(t *testing.T) {
 	}
 	if res.Verified {
 		t.Fatalf("篡改 VitalSigns / ExamResult 后 Verify 必须失败")
+	}
+}
+
+func TestVerification_V2OwnershipAllAttachmentsAndV1SeedCompat(t *testing.T) {
+	cfg, err := config.LoadConfig("../config/config.yaml")
+	if err != nil {
+		t.Fatalf("Load config failed: %v", err)
+	}
+	if _, err := repository.InitDB(); err != nil {
+		t.Fatalf("Init DB failed: %v", err)
+	}
+	tempDir := t.TempDir()
+	blockchain.InitBlockchainService(filepath.Join(tempDir, "ledger"), blockchain.FabricGatewayConfig{Mode: "mock"})
+	service.InitMedicalService("mock", cfg.IPFS.APIURL, filepath.Join(tempDir, "ipfs"))
+
+	masterKey := config.AppConfig.GetAESMasterKey()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 0. CRLF -> LF normalization determinism in ComputeRecordHashV2
+	rLF := &model.MedicalRecord{RecordNo: "NORM_1", PatientID: 1, DoctorID: 2, HospitalID: 1, Title: "病历", Diagnosis: "A\nB", CreatedAt: now}
+	rCRLF := &model.MedicalRecord{RecordNo: "NORM_1", PatientID: 1, DoctorID: 2, HospitalID: 1, Title: "病历", Diagnosis: "A\r\nB", CreatedAt: now}
+	if service.ComputeRecordHashV2(rLF) != service.ComputeRecordHashV2(rCRLF) {
+		t.Fatalf("ComputeRecordHashV2 must normalize \\r\\n to \\n")
+	}
+
+	// 1. Legacy v1 seed record compatibility: anchored using ComputeRecordHashWithFileHash (v1) -> MUST still verify true
+	v1RecNo := fmt.Sprintf("REC20250501_V1_%d", time.Now().UnixNano())
+	v1Plain := []byte("v1 legacy seed file")
+	v1Cipher, v1DEK, v1IV, v1FileHash, err := crypto.EncryptMedicalFile(v1Plain, 4, v1RecNo, masterKey)
+	if err != nil {
+		t.Fatalf("Encrypt v1 failed: %v", err)
+	}
+	v1CID, err := service.DefaultMedicalService.GetIPFSService().Add(v1Cipher)
+	if err != nil {
+		t.Fatalf("IPFS Add v1 failed: %v", err)
+	}
+	v1Rec := model.MedicalRecord{
+		RecordNo:       v1RecNo,
+		PatientID:      4,
+		DoctorID:       2,
+		HospitalID:     1,
+		DepartmentName: "心内科",
+		DataType:       "EMR",
+		EncounterType:  "OUTPATIENT",
+		Diagnosis:      "劳力性心绞痛",
+		TreatmentPlan:  "单硝酸异山梨酯",
+		Status:         "COMPLETED",
+		SyncStatus:     service.SyncStatusCompleted,
+		CreatedAt:      now,
+	}
+	repository.DB.Create(&v1Rec)
+	v1File := model.MedicalFile{RecordID: v1Rec.ID, FileName: "规范诊疗记录_" + v1RecNo + ".pdf", FileType: "pdf", IPFSCID: v1CID, FileHash: v1FileHash, EncryptedDEK: v1DEK, IVNonce: v1IV, CreatedAt: now}
+	repository.DB.Create(&v1File)
+	t.Cleanup(func() {
+		repository.DB.Unscoped().Where("record_id = ?", v1Rec.ID).Delete(&model.MedicalFile{})
+		repository.DB.Unscoped().Delete(&model.MedicalRecord{}, v1Rec.ID)
+	})
+	v1Hash := service.ComputeRecordHashWithFileHash(&v1Rec, v1FileHash)
+	v1Tx, v1H, err := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", v1RecNo, map[string]interface{}{
+		"record_no":     v1RecNo,
+		"patient_id":    v1Rec.PatientID,
+		"doctor_id":     v1Rec.DoctorID,
+		"hospital_id":   v1Rec.HospitalID,
+		"cid":           v1CID,
+		"file_hash":     v1FileHash,
+		"clinical_hash": v1Hash,
+	})
+	if err != nil {
+		t.Fatalf("CommitAsset v1 failed: %v", err)
+	}
+	repository.DB.Model(&v1Rec).Updates(map[string]interface{}{"fabric_tx_id": v1Tx, "block_height": v1H})
+	v1Res, err := service.DefaultVerificationService.Verify(v1Rec.ID)
+	if err != nil || !v1Res.Verified {
+		t.Fatalf("legacy v1 seed record must remain Verified=true, got verified=%v msg=%s err=%v", v1Res.Verified, v1Res.Message, err)
+	}
+
+	// 2. V2 record: test ownership tampering, missing medical_files, and appended forged attachment
+	v2RecNo := fmt.Sprintf("REC_V2_%d", time.Now().UnixNano())
+	v2Plain := []byte("v2 authentic pdf bytes")
+	v2Cipher, v2DEK, v2IV, v2FileHash, _ := crypto.EncryptMedicalFile(v2Plain, 4, v2RecNo, masterKey)
+	v2CID, _ := service.DefaultMedicalService.GetIPFSService().Add(v2Cipher)
+	v2Rec := model.MedicalRecord{
+		RecordNo:       v2RecNo,
+		PatientID:      4,
+		DoctorID:       2,
+		HospitalID:     1,
+		Title:          "心血管门诊归档",
+		DepartmentName: "心内科",
+		DataType:       "EMR",
+		EncounterType:  "OUTPATIENT",
+		Diagnosis:      "冠心病",
+		TreatmentPlan:  "阿托伐他汀",
+		ExamDoctor:     "刘主管",
+		ExamTime:       "2026-06-15 10:00:00",
+		Status:         "COMPLETED",
+		SyncStatus:     service.SyncStatusCompleted,
+		CreatedAt:      now,
+	}
+	repository.DB.Create(&v2Rec)
+	v2File := model.MedicalFile{RecordID: v2Rec.ID, FileName: "临床就诊规范归档凭据_" + v2RecNo + ".pdf", FileType: "pdf", IPFSCID: v2CID, FileHash: v2FileHash, EncryptedDEK: v2DEK, IVNonce: v2IV, CreatedAt: now}
+	repository.DB.Create(&v2File)
+	t.Cleanup(func() {
+		repository.DB.Unscoped().Where("record_id = ?", v2Rec.ID).Delete(&model.MedicalFile{})
+		repository.DB.Unscoped().Delete(&model.MedicalRecord{}, v2Rec.ID)
+	})
+	v2Rec.Files = []model.MedicalFile{v2File}
+	v2Hash := service.ComputeRecordHashV2(&v2Rec)
+	v2Tx, v2H, err := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", v2RecNo, map[string]interface{}{
+		"record_no":     v2RecNo,
+		"patient_id":    v2Rec.PatientID,
+		"doctor_id":     v2Rec.DoctorID,
+		"hospital_id":   v2Rec.HospitalID,
+		"cid":           v2CID,
+		"file_hash":     v2FileHash,
+		"clinical_hash": v2Hash,
+	})
+	if err != nil {
+		t.Fatalf("CommitAsset v2 failed: %v", err)
+	}
+	repository.DB.Model(&v2Rec).Updates(map[string]interface{}{"fabric_tx_id": v2Tx, "block_height": v2H})
+
+	// 2a. Clean v2 record passes
+	okRes, err := service.DefaultVerificationService.Verify(v2Rec.ID)
+	if err != nil || !okRes.Verified {
+		t.Fatalf("clean v2 record must pass Verify, got verified=%v msg=%s err=%v", okRes.Verified, okRes.Message, err)
+	}
+
+	// 2b. Tamper doctor_id & hospital_id -> MUST be detected!
+	repository.DB.Model(&v2Rec).Updates(map[string]interface{}{"doctor_id": 999, "hospital_id": 99})
+	ownRes, _ := service.DefaultVerificationService.Verify(v2Rec.ID)
+	if ownRes.Verified {
+		t.Fatalf("tampering doctor_id/hospital_id MUST fail verification")
+	}
+	repository.DB.Model(&v2Rec).Updates(map[string]interface{}{"doctor_id": 2, "hospital_id": 1})
+
+	// 2c. Append a validly encrypted forged 2nd attachment -> MUST be detected!
+	forgedPlain := []byte("FORGED_ARCHIVE_ATTACHMENT")
+	forgedCipher, forgedDEK, forgedIV, forgedHash, _ := crypto.EncryptMedicalFile(forgedPlain, 4, v2RecNo, masterKey)
+	forgedCID, _ := service.DefaultMedicalService.GetIPFSService().Add(forgedCipher)
+	forgedFile := model.MedicalFile{RecordID: v2Rec.ID, FileName: "临床就诊规范归档凭据_forged.pdf", FileType: "pdf", IPFSCID: forgedCID, FileHash: forgedHash, EncryptedDEK: forgedDEK, IVNonce: forgedIV, CreatedAt: now}
+	repository.DB.Create(&forgedFile)
+	forgedRes, _ := service.DefaultVerificationService.Verify(v2Rec.ID)
+	if forgedRes.Verified {
+		t.Fatalf("appending forged 2nd archive attachment MUST fail verification")
+	}
+	repository.DB.Unscoped().Delete(&forgedFile)
+
+	// 2d. Delete all medical_files rows -> MUST be detected (stage1 fail)!
+	repository.DB.Unscoped().Where("record_id = ?", v2Rec.ID).Delete(&model.MedicalFile{})
+	missingFileRes, _ := service.DefaultVerificationService.Verify(v2Rec.ID)
+	if missingFileRes.Verified || (len(missingFileRes.Stages) > 0 && missingFileRes.Stages[0].Passed) {
+		t.Fatalf("deleting medical_files MUST fail Stage 1 and Verify")
+	}
+}
+
+func TestVerification_Stage3SyncStatusAndReversibleTamper(t *testing.T) {
+	cfg, _ := config.LoadConfig("../config/config.yaml")
+	if _, err := repository.InitDB(); err != nil {
+		t.Fatalf("Init DB failed: %v", err)
+	}
+	tempDir := t.TempDir()
+	blockchain.InitBlockchainService(filepath.Join(tempDir, "ledger"), blockchain.FabricGatewayConfig{Mode: "mock"})
+	service.InitMedicalService("mock", cfg.IPFS.APIURL, filepath.Join(tempDir, "ipfs"))
+
+	masterKey := config.AppConfig.GetAESMasterKey()
+	now := time.Now().UTC().Truncate(time.Second)
+	recNo := fmt.Sprintf("REC_ST3_%d", time.Now().UnixNano())
+	cipherData, encDEK, ivNonce, fileHash, _ := crypto.EncryptMedicalFile([]byte("stage3 test pdf"), 4, recNo, masterKey)
+	cid, _ := service.DefaultMedicalService.GetIPFSService().Add(cipherData)
+
+	rec := model.MedicalRecord{
+		RecordNo:       recNo,
+		PatientID:      4,
+		DoctorID:       2,
+		HospitalID:     1,
+		DepartmentName: "心内科",
+		DataType:       "EMR",
+		EncounterType:  "OUTPATIENT",
+		Diagnosis:      "原发性高血压",
+		TreatmentPlan:  "氨氯地平 5mg qd",
+		Status:         "COMPLETED",
+		SyncStatus:     service.SyncStatusNeedsReconciliation,
+		CreatedAt:      now,
+	}
+	repository.DB.Create(&rec)
+	f := model.MedicalFile{RecordID: rec.ID, FileName: "归档凭据_" + recNo + ".pdf", FileType: "pdf", IPFSCID: cid, FileHash: fileHash, EncryptedDEK: encDEK, IVNonce: ivNonce, CreatedAt: now}
+	repository.DB.Create(&f)
+	t.Cleanup(func() {
+		repository.DB.Unscoped().Where("record_id = ?", rec.ID).Delete(&model.MedicalFile{})
+		repository.DB.Unscoped().Delete(&model.MedicalRecord{}, rec.ID)
+	})
+	rec.Files = []model.MedicalFile{f}
+	h := service.ComputeRecordHashV2(&rec)
+	txID, height, _ := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", recNo, map[string]interface{}{
+		"record_no": recNo, "patient_id": rec.PatientID, "doctor_id": rec.DoctorID, "hospital_id": rec.HospitalID,
+		"cid": cid, "file_hash": fileHash, "clinical_hash": h,
+	})
+	repository.DB.Model(&rec).Updates(map[string]interface{}{"fabric_tx_id": txID, "block_height": height})
+
+	// 1. SyncStatus == NEEDS_RECONCILIATION -> Stage 3 MUST fail and Verified MUST be false
+	res, err := service.DefaultVerificationService.Verify(rec.ID)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	if res.Verified || len(res.Stages) < 3 || res.Stages[2].Passed {
+		t.Fatalf("expected Verified=false and Stage3.Passed=false when SyncStatus=NEEDS_RECONCILIATION, got verified=%v stage3=%+v", res.Verified, res.Stages[2])
+	}
+
+	// Restore SyncStatus=COMPLETED and verify reversible SimulateTamper even across process restart (fresh VerificationService without in-memory backup)
+	repository.DB.Model(&rec).Update("sync_status", service.SyncStatusCompleted)
+	if _, err := service.DefaultVerificationService.SimulateTamper(rec.ID); err != nil {
+		t.Fatalf("SimulateTamper failed: %v", err)
+	}
+	freshVerifier := &service.VerificationService{}
+	restored, err := freshVerifier.RestoreTamperedRecord(rec.ID)
+	if err != nil {
+		t.Fatalf("RestoreTamperedRecord without memory backup failed: %v", err)
+	}
+	if !restored.Verified {
+		t.Fatalf("expected reversible SimulateTamper to restore exact Diagnosis & TreatmentPlan and pass Verify even without memory backup, got msg=%s", restored.Message)
+	}
+}
+
+func TestUploadRecord_TransactionalOutboxPreservesIPFSOnChainFailure(t *testing.T) {
+	cfg, _ := config.LoadConfig("../config/config.yaml")
+	db, err := repository.InitDB()
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	repository.SeedInitialData(db)
+
+	docLi, err := repository.DefaultUserRepository.FindByUsername("doc_li")
+	if err != nil {
+		t.Fatalf("missing doc_li: %v", err)
+	}
+	patZhang, err := repository.DefaultUserRepository.FindByUsername("pat_zhang")
+	if err != nil {
+		t.Fatalf("missing pat_zhang: %v", err)
+	}
+
+	tempIPFS := t.TempDir()
+	service.InitMedicalService("mock", cfg.IPFS.APIURL, tempIPFS)
+
+	// Point blockchain to an offline Fabric gateway so CommitAsset fails deterministically
+	origBC := blockchain.DefaultService
+	offlineGW := blockchain.NewFabricGatewayService(blockchain.FabricGatewayConfig{
+		Mode:         "fabric",
+		Enabled:      true,
+		PeerEndpoint: "127.0.0.1:19996",
+		TLSCertPath:  "none",
+		CertPath:     "none",
+		KeyPath:      "none",
+	})
+	blockchain.DefaultService = offlineGW
+	t.Cleanup(func() {
+		_ = offlineGW.Close()
+		blockchain.DefaultService = origBC
+	})
+
+	idemKey := fmt.Sprintf("OUTBOX_TEST_%d", time.Now().UnixNano())
+	_, uploadErr := service.DefaultMedicalService.UploadRecord(service.UploadRecordParams{
+		DoctorID:       docLi.ID,
+		PatientID:      patZhang.ID,
+		DataType:       "EMR",
+		DepartmentName: "心内科",
+		Diagnosis:      "Outbox 防删块测试",
+		TreatmentPlan:  "对症观察",
+		FileData:       []byte("OUTBOX_PRESERVED_CIPHER_PLAINTEXT"),
+		FileName:       "outbox.pdf",
+		FileType:       "pdf",
+		IdempotencyKey: idemKey,
+	})
+	if uploadErr == nil {
+		t.Fatalf("expected UploadRecord to return error when Fabric is offline")
+	}
+
+	// Verify MedicalRecord, MedicalFile, Outbox ConsistencyTask were atomically persisted, AND IPFS block was NOT deleted!
+	var persisted model.MedicalRecord
+	if err := repository.DB.Preload("Files").Where("doctor_id = ? AND idempotency_key = ?", docLi.ID, idemKey).First(&persisted).Error; err != nil {
+		t.Fatalf("expected MedicalRecord to remain persisted via Transactional Outbox when Fabric fails, got err=%v", err)
+	}
+	t.Cleanup(func() {
+		repository.DB.Unscoped().Where("business_id = ?", persisted.RecordNo).Delete(&model.ConsistencyTask{})
+		repository.DB.Unscoped().Where("record_id = ?", persisted.ID).Delete(&model.MedicalFile{})
+		repository.DB.Unscoped().Delete(&model.MedicalRecord{}, persisted.ID)
+	})
+	if len(persisted.Files) == 0 || persisted.Files[0].IPFSCID == "" {
+		t.Fatalf("expected MedicalFile with CID to be persisted")
+	}
+	if _, catErr := service.DefaultMedicalService.GetIPFSService().Cat(persisted.Files[0].IPFSCID); catErr != nil {
+		t.Fatalf("IPFS ciphertext block MUST NOT be deleted after DB commit / chain failure: %v", catErr)
+	}
+	var outbox model.ConsistencyTask
+	if err := repository.DB.Where("business_type = ? AND business_id = ? AND status = ?", "MEDICAL_RECORD", persisted.RecordNo, "PENDING_RETRY").First(&outbox).Error; err != nil {
+		t.Fatalf("expected durable Outbox ConsistencyTask to exist in DB: %v", err)
 	}
 }

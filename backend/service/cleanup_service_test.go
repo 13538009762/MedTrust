@@ -2,8 +2,11 @@ package service_test
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -190,5 +193,63 @@ func TestCompensation_RevokeAuthPreservesGrantTxIDAndAdvancesRetry(t *testing.T)
 	repository.DB.First(&afterFail, failTask.ID)
 	if afterFail.Status != "FAILED" || afterFail.RetryCount != service.MaxChainCompensationRetries {
 		t.Fatalf("达到最大重试次数后应置为 FAILED，实际 status=%s retry=%d", afterFail.Status, afterFail.RetryCount)
+	}
+}
+
+func TestCleanOrphanedIPFSFilesWithGrace_InvokesIPFSServiceDeleteUnpin(t *testing.T) {
+	_, err := config.LoadConfig("../config/config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if _, err := repository.InitDB(); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	var unpinCalled atomic.Int32
+	var lastArg atomic.Value
+	kuboSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v0/pin/rm" {
+			unpinCalled.Add(1)
+			lastArg.Store(r.URL.Query().Get("arg"))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"Pins":["ok"]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer kuboSrv.Close()
+
+	tempDir := t.TempDir()
+	origDir := config.AppConfig.IPFS.StorageDir
+	origMode := config.AppConfig.IPFS.Mode
+	origURL := config.AppConfig.IPFS.APIURL
+	config.AppConfig.IPFS.StorageDir = tempDir
+	config.AppConfig.IPFS.Mode = "live"
+	config.AppConfig.IPFS.APIURL = kuboSrv.URL
+	t.Cleanup(func() {
+		config.AppConfig.IPFS.StorageDir = origDir
+		config.AppConfig.IPFS.Mode = origMode
+		config.AppConfig.IPFS.APIURL = origURL
+	})
+	blockchain.InitBlockchainService(filepath.Join(t.TempDir(), "ledger"), blockchain.FabricGatewayConfig{Mode: "mock"})
+	service.InitMedicalService("live", kuboSrv.URL, tempDir)
+
+	orphanCID := "bafkreiorphanunpintest1234567890abcdef"
+	orphanPath := filepath.Join(tempDir, orphanCID)
+	if err := os.WriteFile(orphanPath, []byte("orphan-cipher"), 0644); err != nil {
+		t.Fatalf("write orphan failed: %v", err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(orphanPath, old, old)
+
+	cleaned, _, err := service.CleanOrphanedIPFSFilesWithGrace(time.Minute)
+	if err != nil {
+		t.Fatalf("CleanOrphanedIPFSFilesWithGrace failed: %v", err)
+	}
+	if cleaned != 1 {
+		t.Fatalf("expected cleaned=1, got %d", cleaned)
+	}
+	if unpinCalled.Load() != 1 || lastArg.Load() != orphanCID {
+		t.Fatalf("expected CleanOrphanedIPFSFilesWithGrace to invoke ipfsService.Delete (Kubo /api/v0/pin/rm) for %s, calls=%d arg=%v", orphanCID, unpinCalled.Load(), lastArg.Load())
 	}
 }

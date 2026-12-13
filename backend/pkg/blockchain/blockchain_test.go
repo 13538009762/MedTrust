@@ -466,3 +466,89 @@ func TestFabricGatewayLive_DualIdentityEmergencyAudit(t *testing.T) {
 	}
 	t.Logf("✅ Supervisor@org1 UpdateEmergencyStatus committed on live Fabric: event=%s txID=%s height=%d", eventNo, auditTxID, auditHeight)
 }
+
+func TestMockLedgerService_PrefixedKeysDuplicateRejectionAndJSONLHalfLineHeal(t *testing.T) {
+	tempDir := t.TempDir()
+	mock := &MockLedgerService{
+		ledgerDir:     tempDir,
+		currentHeight: 100,
+		stateStore:    make(map[string]string),
+		history:       make([]ChainRecord, 0),
+	}
+
+	// 1. Duplicate MEDICAL_RECORD must be rejected (aligned with Fabric chaincode)
+	if _, _, err := mock.CommitAsset("MEDICAL_RECORD", "REC_DUP_001", map[string]interface{}{
+		"record_no":     "REC_DUP_001",
+		"clinical_hash": "hash-1",
+	}); err != nil {
+		t.Fatalf("first CommitAsset failed: %v", err)
+	}
+	if _, _, err := mock.CommitAsset("MEDICAL_RECORD", "REC_DUP_001", map[string]interface{}{
+		"record_no":     "REC_DUP_001",
+		"clinical_hash": "hash-2-overwrite",
+	}); err == nil || !strings.Contains(err.Error(), "已存在") {
+		t.Fatalf("expected duplicate MEDICAL_RECORD rejection with '已存在', got err=%v", err)
+	}
+
+	// 2. Distinct asset types sharing the same ID must NOT overwrite each other (ASSET_ vs AUDIT_)
+	if _, _, err := mock.CommitAsset("AUDIT_LOG", "REC_DUP_001", map[string]interface{}{
+		"log_id": "REC_DUP_001",
+		"action": "VERIFY",
+	}); err != nil {
+		t.Fatalf("AUDIT_LOG with same ID as MEDICAL_RECORD should use AUDIT_ prefix without collision: %v", err)
+	}
+	medAsset, ok := mock.QueryAsset("REC_DUP_001")
+	if !ok || medAsset["clinical_hash"] != "hash-1" {
+		t.Fatalf("MEDICAL_RECORD state was overwritten by AUDIT_LOG: ok=%v asset=%v", ok, medAsset)
+	}
+
+	// 3. Terminal emergency status update must reject duplicate ruling
+	if _, err := mock.CreateEmergencyRecord(EmergencyPayload{
+		EventNo: "EA_TERM_001",
+		Status:  "PENDING_AUDIT",
+	}); err != nil {
+		t.Fatalf("CreateEmergencyRecord failed: %v", err)
+	}
+	if _, err := mock.UpdateEmergencyStatus("EA_TERM_001", "CLOSED_APPROVED"); err != nil {
+		t.Fatalf("first UpdateEmergencyStatus failed: %v", err)
+	}
+	if _, err := mock.UpdateEmergencyStatus("EA_TERM_001", "CLOSED_VIOLATION"); err == nil || !strings.Contains(err.Error(), "终态") {
+		t.Fatalf("expected terminal emergency status rejection with '终态', got err=%v", err)
+	}
+
+	// 4. Truncated JSONL half-line without trailing newline must self-heal on load() so future appends survive reload
+	jsonlPath := filepath.Join(tempDir, "ledger_history.jsonl")
+	f, err := os.OpenFile(jsonlPath, os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		t.Fatalf("open jsonl failed: %v", err)
+	}
+	_, _ = f.WriteString(`{"tx_id":"corrupt-half-line","asset_id":"BROKEN`)
+	_ = f.Close()
+
+	reloaded := &MockLedgerService{
+		ledgerDir:     tempDir,
+		currentHeight: 100,
+		stateStore:    make(map[string]string),
+		history:       make([]ChainRecord, 0),
+	}
+	reloaded.load()
+
+	if _, _, err := reloaded.CommitAsset("MEDICAL_RECORD", "REC_AFTER_HEAL", map[string]interface{}{
+		"record_no":     "REC_AFTER_HEAL",
+		"clinical_hash": "hash-after-heal",
+	}); err != nil {
+		t.Fatalf("CommitAsset after half-line heal failed: %v", err)
+	}
+
+	reloaded2 := &MockLedgerService{
+		ledgerDir:     tempDir,
+		currentHeight: 100,
+		stateStore:    make(map[string]string),
+		history:       make([]ChainRecord, 0),
+	}
+	reloaded2.load()
+	gotHealed, ok := reloaded2.QueryAsset("REC_AFTER_HEAL")
+	if !ok || gotHealed["clinical_hash"] != "hash-after-heal" {
+		t.Fatalf("record committed after corrupt JSONL half-line was lost on reload: ok=%v got=%v", ok, gotHealed)
+	}
+}

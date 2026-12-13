@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"medtrust-backend/model"
@@ -13,7 +14,43 @@ import (
 
 // MaxChainCompensationRetries 补偿任务最大重试次数；超过后标记 FAILED 转人工介入，
 // 避免持续失败的存证无限占用重放队列。
-const MaxChainCompensationRetries = 10
+const (
+	MaxChainCompensationRetries = 10
+	staleProcessingTimeout      = 5 * time.Minute
+	baseCompensationBackoff     = 15 * time.Second
+	maxCompensationBackoff      = 30 * time.Minute
+)
+
+// isChainAlreadyExistsOrTerminalErr 判断链码/模拟账本返回是否为“资产已存在”或“已处于终态”，
+// 表明先前请求已在链上提交成功，应走读回幂等收敛为 DONE，而非重复重试至死信。
+func isChainAlreadyExistsOrTerminalErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "已存在") ||
+		strings.Contains(msg, "already exists") ||
+		strings.Contains(msg, "终态") ||
+		strings.Contains(msg, "already in terminal") ||
+		strings.Contains(msg, "禁止重复裁决") ||
+		strings.Contains(msg, "禁止重复覆盖")
+}
+
+// CompensationBackoffDuration 计算指数退避间隔：15s * 2^(retryCount-1)，上限 30 分钟
+func CompensationBackoffDuration(retryCount int) time.Duration {
+	if retryCount <= 0 {
+		return 0
+	}
+	shift := retryCount - 1
+	if shift > 10 {
+		shift = 10
+	}
+	d := baseCompensationBackoff << uint(shift)
+	if d > maxCompensationBackoff {
+		return maxCompensationBackoff
+	}
+	return d
+}
 
 // CommitAssetWithCompensation (WP-10) 统一链上存证提交入口：
 // 检查 CommitAsset 返回的 err；失败时记录结构化错误上下文、将关联病历置为 RETRYING 状态，
@@ -43,10 +80,10 @@ func CommitAssetWithCompensation(businessType, businessID string, payload map[st
 			}
 		}
 
-		// 2. 幂等插入补偿任务（同业务单号已有 PENDING_RETRY 任务时不重复入队）
+		// 2. 幂等插入补偿任务（同业务单号已有 PENDING_RETRY / PROCESSING 任务时不重复入队）
 		var existing model.ConsistencyTask
-		err2 := repository.DB.Where("business_type = ? AND business_id = ? AND status = ?",
-			businessType, businessID, "PENDING_RETRY").First(&existing).Error
+		err2 := repository.DB.Where("business_type = ? AND business_id = ? AND status IN (?)",
+			businessType, businessID, []string{"PENDING_RETRY", "PROCESSING"}).First(&existing).Error
 		if repository.IsRecordNotFound(err2) {
 			task := model.ConsistencyTask{
 				BusinessType: businessType,
@@ -71,20 +108,56 @@ func CommitAssetWithCompensation(businessType, businessID string, payload map[st
 	return "", 0, err
 }
 
-// ProcessPendingConsistencyTasks 后台处理补偿任务队列（幂等：仅重试仍处于 PENDING_RETRY 的任务）
+// ProcessPendingConsistencyTasks 后台处理补偿任务队列（幂等、条件原子抢占、指数退避与链码已存在/终态收敛）
 func ProcessPendingConsistencyTasks() (processed int, recovered int) {
+	processed, recovered, _ = ProcessPendingConsistencyTasksWithProcessed()
+	return processed, recovered
+}
+
+// ProcessPendingConsistencyTasksWithProcessed 执行一轮补偿队列消费并返回本轮处理过的 MEDICAL_RECORD 编号集合，
+// 供维护协程向 ReconcileAllPendingOrFailedExcluding 去重，防止同 Tick 内双重试。
+func ProcessPendingConsistencyTasksWithProcessed() (processed int, recovered int, processedMedicalRecords map[string]bool) {
+	processedMedicalRecords = make(map[string]bool)
 	if repository.DB == nil {
-		return 0, 0
+		return 0, 0, processedMedicalRecords
 	}
+
+	now := time.Now()
+	// 回收崩溃遗留的超时 PROCESSING 任务，避免永久悬挂
+	_ = repository.DB.Model(&model.ConsistencyTask{}).
+		Where("status = ? AND updated_at < ?", "PROCESSING", now.Add(-staleProcessingTimeout)).
+		Updates(map[string]interface{}{
+			"status":     "PENDING_RETRY",
+			"updated_at": now,
+		}).Error
+
 	var tasks []model.ConsistencyTask
-	if err := repository.DB.Where("status = ?", "PENDING_RETRY").Order("id asc").Limit(50).Find(&tasks).Error; err != nil {
-		return 0, 0
+	if err := repository.DB.
+		Where("status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?)", "PENDING_RETRY", now).
+		Order("id asc").
+		Limit(50).
+		Find(&tasks).Error; err != nil {
+		return 0, 0, processedMedicalRecords
 	}
+
 	for _, t := range tasks {
+		// 条件原子抢占：仅成功将 PENDING_RETRY -> PROCESSING 的 worker 执行上链，杜绝并发双提交
+		claimTime := time.Now()
+		claimRes := repository.DB.Model(&model.ConsistencyTask{}).
+			Where("id = ? AND status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?)", t.ID, "PENDING_RETRY", claimTime).
+			Updates(map[string]interface{}{
+				"status":     "PROCESSING",
+				"updated_at": claimTime,
+			})
+		if claimRes.Error != nil || claimRes.RowsAffected == 0 {
+			continue
+		}
+
 		processed++
 		var recoveredOne bool
 		switch t.BusinessType {
 		case "MEDICAL_RECORD":
+			processedMedicalRecords[t.BusinessID] = true
 			var rec model.MedicalRecord
 			if err := repository.DB.Where("record_no = ?", t.BusinessID).First(&rec).Error; err == nil {
 				if _, rErr := DefaultConsistencyService.ReconcileRecord(rec.ID); rErr == nil {
@@ -92,6 +165,8 @@ func ProcessPendingConsistencyTasks() (processed int, recovered int) {
 				} else {
 					t.LastError = rErr.Error()
 				}
+			} else {
+				t.LastError = fmt.Sprintf("关联病历不存在: %v", err)
 			}
 		default:
 			// 针对 REVOKE_AUTH 先查本地授权表：若用户已通过人工 retry-revoke 接口完成链上确权撤销，则直接收口任务，避免重复上链
@@ -111,62 +186,145 @@ func ProcessPendingConsistencyTasks() (processed int, recovered int) {
 					log.Printf("[ChainCompensation] ⚠️ 补偿任务载荷解析失败 task_id=%d err=%v", t.ID, uErr)
 				}
 			}
-			if replayTxID, _, cErr := blockchain.DefaultService.CommitAsset(t.BusinessType, t.BusinessID, payload); cErr != nil {
-				// 不在此处 continue，确保落入下方重试计数递进逻辑并在耗尽后置为 FAILED
-				t.LastError = cErr.Error()
+			replayTxID, _, cErr := blockchain.DefaultService.CommitAsset(t.BusinessType, t.BusinessID, payload)
+			if cErr != nil {
+				// 若链码/账本明确返回“已存在”或“已处于终态”，执行读回/状态校验并幂等收敛 DONE
+				if isChainAlreadyExistsOrTerminalErr(cErr) && confirmOnChainIdempotentState(t.BusinessType, t.BusinessID) {
+					recoveredOne = true
+					convergeLocalEntityOnAlreadyExists(t.BusinessType, t.BusinessID)
+					log.Printf("[ChainCompensation] ✅ 链上资产已存在/终态，读回幂等收敛 DONE task_id=%d type=%s id=%s", t.ID, t.BusinessType, t.BusinessID)
+				} else {
+					// 不在此处 continue，确保落入下方重试计数递进与指数退避逻辑，并在耗尽后置为 FAILED
+					t.LastError = cErr.Error()
+				}
 			} else {
 				recoveredOne = true
-				switch t.BusinessType {
-				case "AUTHORIZATION", "AUTHORIZATION_KEY", "AUTH_RECORD":
-					if uErr := repository.DB.Model(&model.Authorization{}).Where("auth_no = ?", t.BusinessID).
-						Updates(map[string]interface{}{"fabric_tx_id": replayTxID, "updated_at": time.Now()}).Error; uErr != nil {
-						log.Printf("[ChainCompensation] ⚠️ 回写授权 fabric_tx_id 失败 auth_no=%s txID=%s err=%v", t.BusinessID, replayTxID, uErr)
-					}
-				case "REVOKE_AUTH", "AUTH_REVOKE":
-					if uErr := repository.DB.Model(&model.Authorization{}).Where("auth_no = ?", t.BusinessID).
-						Updates(map[string]interface{}{
-							"status":       "REVOKED",
-							"revoke_tx_id": replayTxID,
-							"revoke_error": "",
-							"updated_at":   time.Now(),
-						}).Error; uErr != nil {
-						log.Printf("[ChainCompensation] ⚠️ 回写授权撤销 revoke_tx_id 失败 auth_no=%s txID=%s err=%v", t.BusinessID, replayTxID, uErr)
-					}
-				case "EMERGENCY_AUDIT", "EMERGENCY_ACCESS", "EMERGENCY", "EMERGENCY_STATUS":
-					if uErr := repository.DB.Model(&model.EmergencyAccessEvent{}).Where("event_no = ?", t.BusinessID).
-						Update("fabric_tx_id", replayTxID).Error; uErr != nil {
-						log.Printf("[ChainCompensation] ⚠️ 回写紧急事件 fabric_tx_id 失败 event_no=%s txID=%s err=%v", t.BusinessID, replayTxID, uErr)
-					}
-				case "AUDIT", "AUDIT_LOG", "AUDIT_RECORD":
-					if uErr := repository.DB.Model(&model.AuditLog{}).Where("log_id = ?", t.BusinessID).
-						Update("fabric_tx_id", replayTxID).Error; uErr != nil {
-						log.Printf("[ChainCompensation] ⚠️ 回写审计日志 fabric_tx_id 失败 log_id=%s txID=%s err=%v", t.BusinessID, replayTxID, uErr)
-					}
-				}
+				writeBackReplayedEntity(t.BusinessType, t.BusinessID, replayTxID)
 			}
 		}
+
 		if recoveredOne {
 			recovered++
-			if dErr := repository.DB.Model(&model.ConsistencyTask{}).Where("id = ?", t.ID).
-				Updates(map[string]interface{}{"status": "DONE", "updated_at": time.Now()}).Error; dErr != nil {
-				// mark-DONE 失败必须显式记录：任务保留 PENDING_RETRY，下轮扫描幂等重放（链上 CommitAsset 幂等），
-				// 绝不能静默丢弃——否则同一笔存证可能被无限重提交或彻底丢失追踪。
-				log.Printf("[ChainCompensation] ⚠️ 补偿任务标记 DONE 失败（已重放成功，任务保留待下轮幂等扫描）task_id=%d business_type=%s business_id=%s err=%v", t.ID, t.BusinessType, t.BusinessID, dErr)
+			if dErr := repository.DB.Model(&model.ConsistencyTask{}).
+				Where("id = ? AND status = ?", t.ID, "PROCESSING").
+				Updates(map[string]interface{}{
+					"status":        "DONE",
+					"last_error":    "",
+					"next_retry_at": nil,
+					"updated_at":    time.Now(),
+				}).Error; dErr != nil {
+				log.Printf("[ChainCompensation] ⚠️ 补偿任务标记 DONE 失败 task_id=%d business_type=%s business_id=%s err=%v", t.ID, t.BusinessType, t.BusinessID, dErr)
 			}
 		} else {
-			// 重试计数达到上限后转为 FAILED，避免永久失败的存证被无限重提交占用补偿队列
 			nextRetry := t.RetryCount + 1
 			nextStatus := "PENDING_RETRY"
+			var nextRetryAt *time.Time
 			if nextRetry >= MaxChainCompensationRetries {
 				nextStatus = "FAILED"
 				log.Printf("[ChainCompensation] ❌ 补偿任务重试次数耗尽，标记 FAILED 待人工介入 task_id=%d business_type=%s business_id=%s last_error=%s",
 					t.ID, t.BusinessType, t.BusinessID, t.LastError)
+			} else {
+				target := time.Now().Add(CompensationBackoffDuration(nextRetry))
+				nextRetryAt = &target
 			}
-			if rErr := repository.DB.Model(&model.ConsistencyTask{}).Where("id = ?", t.ID).
-				Updates(map[string]interface{}{"status": nextStatus, "retry_count": nextRetry, "last_error": t.LastError, "updated_at": time.Now()}).Error; rErr != nil {
+			if rErr := repository.DB.Model(&model.ConsistencyTask{}).
+				Where("id = ? AND status = ?", t.ID, "PROCESSING").
+				Updates(map[string]interface{}{
+					"status":        nextStatus,
+					"retry_count":   nextRetry,
+					"last_error":    t.LastError,
+					"next_retry_at": nextRetryAt,
+					"updated_at":    time.Now(),
+				}).Error; rErr != nil {
 				log.Printf("[ChainCompensation] ⚠️ 补偿任务回写重试计数失败 task_id=%d err=%v", t.ID, rErr)
 			}
 		}
 	}
-	return processed, recovered
+	return processed, recovered, processedMedicalRecords
+}
+
+func confirmOnChainIdempotentState(businessType, businessID string) bool {
+	if blockchain.DefaultService == nil {
+		return false
+	}
+	// 在 MockLedger 下按规范键前缀读回验证；在真实 Fabric 下链码已权威确认资产存在或终态
+	if blockchain.DefaultService.IsLiveFabric() {
+		return true
+	}
+	switch businessType {
+	case "AUTHORIZATION", "AUTHORIZATION_KEY", "AUTH_RECORD", "REVOKE_AUTH", "AUTH_REVOKE":
+		_, ok := blockchain.DefaultService.QueryAsset("AUTH_" + businessID)
+		return ok
+	case "EMERGENCY", "EMERGENCY_ACCESS", "EMERGENCY_RECORD", "EMERGENCY_AUDIT", "EMERGENCY_STATUS":
+		_, ok := blockchain.DefaultService.QueryAsset("EMERG_" + businessID)
+		return ok
+	case "AUDIT", "AUDIT_LOG", "AUDIT_RECORD":
+		_, ok := blockchain.DefaultService.QueryAsset("AUDIT_" + businessID)
+		return ok
+	default:
+		return true
+	}
+}
+
+func convergeLocalEntityOnAlreadyExists(businessType, businessID string) {
+	if repository.DB == nil {
+		return
+	}
+	recoveredTxID, _ := recoverMedicalRecordTxMeta(businessID)
+	switch businessType {
+	case "AUTHORIZATION", "AUTHORIZATION_KEY", "AUTH_RECORD":
+		_ = repository.DB.Model(&model.Authorization{}).
+			Where("auth_no = ? AND fabric_tx_id = ''", businessID).
+			Updates(map[string]interface{}{"fabric_tx_id": recoveredTxID, "updated_at": time.Now()}).Error
+	case "REVOKE_AUTH", "AUTH_REVOKE":
+		updates := map[string]interface{}{
+			"status":       "REVOKED",
+			"revoke_error": "",
+			"updated_at":   time.Now(),
+		}
+		if recoveredTxID != "" {
+			updates["revoke_tx_id"] = recoveredTxID
+		}
+		_ = repository.DB.Model(&model.Authorization{}).
+			Where("auth_no = ?", businessID).
+			Updates(updates).Error
+	case "EMERGENCY_AUDIT", "EMERGENCY_ACCESS", "EMERGENCY", "EMERGENCY_STATUS":
+		_ = repository.DB.Model(&model.EmergencyAccessEvent{}).
+			Where("event_no = ? AND fabric_tx_id = ''", businessID).
+			Update("fabric_tx_id", recoveredTxID).Error
+	case "AUDIT", "AUDIT_LOG", "AUDIT_RECORD":
+		_ = repository.DB.Model(&model.AuditLog{}).
+			Where("log_id = ? AND fabric_tx_id = ''", businessID).
+			Update("fabric_tx_id", recoveredTxID).Error
+	}
+}
+
+func writeBackReplayedEntity(businessType, businessID, replayTxID string) {
+	switch businessType {
+	case "AUTHORIZATION", "AUTHORIZATION_KEY", "AUTH_RECORD":
+		if uErr := repository.DB.Model(&model.Authorization{}).Where("auth_no = ?", businessID).
+			Updates(map[string]interface{}{"fabric_tx_id": replayTxID, "updated_at": time.Now()}).Error; uErr != nil {
+			log.Printf("[ChainCompensation] ⚠️ 回写授权 fabric_tx_id 失败 auth_no=%s txID=%s err=%v", businessID, replayTxID, uErr)
+		}
+	case "REVOKE_AUTH", "AUTH_REVOKE":
+		if uErr := repository.DB.Model(&model.Authorization{}).Where("auth_no = ?", businessID).
+			Updates(map[string]interface{}{
+				"status":       "REVOKED",
+				"revoke_tx_id": replayTxID,
+				"revoke_error": "",
+				"updated_at":   time.Now(),
+			}).Error; uErr != nil {
+			log.Printf("[ChainCompensation] ⚠️ 回写授权撤销 revoke_tx_id 失败 auth_no=%s txID=%s err=%v", businessID, replayTxID, uErr)
+		}
+	case "EMERGENCY_AUDIT", "EMERGENCY_ACCESS", "EMERGENCY", "EMERGENCY_STATUS":
+		if uErr := repository.DB.Model(&model.EmergencyAccessEvent{}).Where("event_no = ?", businessID).
+			Update("fabric_tx_id", replayTxID).Error; uErr != nil {
+			log.Printf("[ChainCompensation] ⚠️ 回写紧急事件 fabric_tx_id 失败 event_no=%s txID=%s err=%v", businessID, replayTxID, uErr)
+		}
+	case "AUDIT", "AUDIT_LOG", "AUDIT_RECORD":
+		if uErr := repository.DB.Model(&model.AuditLog{}).Where("log_id = ?", businessID).
+			Update("fabric_tx_id", replayTxID).Error; uErr != nil {
+			log.Printf("[ChainCompensation] ⚠️ 回写审计日志 fabric_tx_id 失败 log_id=%s txID=%s err=%v", businessID, replayTxID, uErr)
+		}
+	}
 }

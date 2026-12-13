@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/pkg/crypto"
+	"medtrust-backend/pkg/ipfs"
 	"medtrust-backend/pkg/pdf"
 	"medtrust-backend/repository"
 )
@@ -143,15 +145,21 @@ func (s *ConsistencyService) CreateRecordWithConsistency(p UploadRecordParams, i
 	if p.ChiefComplaint == "" && p.Symptoms != "" {
 		p.ChiefComplaint = p.Symptoms
 	}
-	if p.DataType == "" {
-		p.DataType = "门诊"
+	// 落库前统一所有默认值（与 GORM 标签严格对齐），防止先算哈希再由 DB 填充默认科室 "综合门诊" 引发假篡改
+	if strings.TrimSpace(p.DataType) == "" {
+		p.DataType = "EMR"
 	}
-	if p.EncounterType == "" {
-		p.EncounterType = "普通门诊"
+	if strings.TrimSpace(p.EncounterType) == "" {
+		p.EncounterType = "OUTPATIENT"
 	}
-	if p.Status == "" || p.Status == "已接诊" {
+	if strings.TrimSpace(p.DepartmentName) == "" {
+		p.DepartmentName = "综合门诊"
+	}
+	if strings.TrimSpace(p.Status) == "" || p.Status == "已接诊" {
 		p.Status = "COMPLETED"
 	}
+
+	now := time.Now().UTC().Truncate(time.Second)
 
 	patientName := "陈晨"
 	if repository.DB != nil {
@@ -169,6 +177,8 @@ func (s *ConsistencyService) CreateRecordWithConsistency(p UploadRecordParams, i
 			HospitalName:    fmt.Sprintf("医疗机构#%d", doc.HospitalID),
 			EncounterType:   p.EncounterType,
 			DepartmentName:  p.DepartmentName,
+			CreatedAt:       now,
+			IssuedAt:        now,
 			ChiefComplaint:  p.ChiefComplaint,
 			PresentIllness:  p.PresentIllness,
 			DiagnosticBasis: p.DiagnosticBasis,
@@ -217,7 +227,7 @@ func (s *ConsistencyService) CreateRecordWithConsistency(p UploadRecordParams, i
 		IdempotencyKey:   idempotencyKey,
 		SyncStatus:       SyncStatusPending,
 		RetryCount:       0,
-		CreatedAt:        time.Now(),
+		CreatedAt:        now,
 	}
 
 	// 阶段 1: 密文上链下存储 (IPFS) — WP-09: 统一 AES-256-GCM 信封加密 (随机 DEK + MasterKey 封装 + AAD 绑定)
@@ -231,14 +241,18 @@ func (s *ConsistencyService) CreateRecordWithConsistency(p UploadRecordParams, i
 	ipfsSvc := DefaultMedicalService.GetIPFSService()
 	cid, err := ipfsSvc.PutData(pack)
 	if err != nil {
-		record.SyncStatus = SyncStatusFailed
-		record.SyncError = fmt.Sprintf("IPFS 上传失败: %v", err)
+		// fabric+live 下 Kubo 不可达保持 PENDING 待补偿（绝不伪造离线 CID 上链，亦不置为不可恢复终态）
+		if errors.Is(err, ipfs.ErrIPFSNodeUnavailable) {
+			record.SyncStatus = SyncStatusPending
+		} else {
+			record.SyncStatus = SyncStatusPending
+		}
+		record.SyncError = fmt.Sprintf("IPFS 上传失败，保持 PENDING 待补偿: %v", err)
 		if repository.DB != nil {
 			_ = repository.DB.Create(&record)
 		}
-		return nil, fmt.Errorf("阶段一 IPFS 上传失败: %w", err)
+		return nil, fmt.Errorf("阶段一 IPFS 上传失败(已保持 PENDING): %w", err)
 	}
-	record.SyncStatus = SyncStatusIPFSSuccess
 
 	fileRecord := model.MedicalFile{
 		FileName:     p.FileName,
@@ -248,15 +262,12 @@ func (s *ConsistencyService) CreateRecordWithConsistency(p UploadRecordParams, i
 		FileHash:     fileHash,
 		EncryptedDEK: encDEK,
 		IVNonce:      ivNonce,
-		CreatedAt:    time.Now(),
+		CreatedAt:    now,
 	}
-	record.Files = []model.MedicalFile{fileRecord}
 
-	// 计算包含临床结构化字段与文件指纹的全局哈希
-	clinicalHash := ComputeRecordHash(&record)
-
-	// 阶段 2: 资产综合哈希上链存证 (Fabric)
-	txID, height, err := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", recordNo, map[string]interface{}{
+	// 计算包含全归属字段、规范化临床结构化字段与全附件排序指纹的 v2 综合哈希
+	clinicalHash := ComputeRecordHashV2WithFiles(&record, fileHash, []model.MedicalFile{fileRecord})
+	chainPayload := map[string]interface{}{
 		"record_no":      recordNo,
 		"patient_id":     p.PatientID,
 		"doctor_id":      p.DoctorID,
@@ -266,56 +277,91 @@ func (s *ConsistencyService) CreateRecordWithConsistency(p UploadRecordParams, i
 		"clinical_hash":  clinicalHash,
 		"data_type":      p.DataType,
 		"encounter_type": p.EncounterType,
-		"create_time":    record.CreatedAt.Format(time.RFC3339),
-	})
-	if err != nil {
-		record.SyncStatus = SyncStatusRetrying
-		record.SyncError = fmt.Sprintf("Fabric 上链背书失败: %v", err)
-		if repository.DB != nil {
-			record.Files = nil
-			if txErr := repository.Transaction(func(tx *repository.TxRunner) error {
-				if err := tx.Create(&record); err != nil {
-					return err
-				}
-				fileRecord.RecordID = record.ID
-				return tx.Create(&fileRecord)
-			}); txErr != nil {
-				log.Printf("[ConsistencyService] ⚠️ 记录上链待补偿病历失败 record_no=%s err=%v", recordNo, txErr)
-			} else {
-				record.Files = []model.MedicalFile{fileRecord}
-			}
-		}
-		return nil, fmt.Errorf("阶段二 Fabric 上链失败(已置为 RETRYING 待补偿): %w", err)
+		"create_time":    now.Format(time.RFC3339),
+	}
+	payloadJSON, _ := json.Marshal(chainPayload)
+	outboxTask := model.ConsistencyTask{
+		BusinessType: "MEDICAL_RECORD",
+		BusinessID:   recordNo,
+		PayloadJSON:  string(payloadJSON),
+		Status:       "PENDING_RETRY",
+		RetryCount:   0,
+		LastError:    "awaiting initial blockchain commit",
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 
-	record.FabricTxID = txID
-	record.BlockHeight = height
-	record.SyncStatus = SyncStatusFabricSuccess
-
-	// 阶段 3 & 4: 统一使用 repository.Transaction 保证本地 MySQL 持久化与终态更新的原子性及 panic 回滚安全
+	// 阶段 2: Transactional Outbox 先落 MySQL 事务（病历 + 附件 + Outbox 任务）
 	if repository.DB != nil {
-		record.SyncStatus = SyncStatusDBSuccess
+		dbCommitted := false
+		defer func() {
+			if !dbCommitted {
+				_ = ipfsSvc.Delete(cid)
+			}
+		}()
+
+		record.SyncStatus = SyncStatusPending
 		record.Files = nil
 		if err := repository.Transaction(func(tx *repository.TxRunner) error {
 			if err := tx.Create(&record); err != nil {
-				record.SyncStatus = SyncStatusFailed
-				record.SyncError = fmt.Sprintf("DB 写入事务失败: %v", err)
-				return fmt.Errorf("阶段三 DB 写入失败: %w", err)
+				return fmt.Errorf("阶段二 DB 事务写入失败: %w", err)
 			}
 			fileRecord.RecordID = record.ID
 			if err := tx.Create(&fileRecord); err != nil {
 				return fmt.Errorf("保存病历附件失败: %w", err)
 			}
-			return tx.Model(&model.MedicalRecord{}).Where("id = ?", record.ID).Updates(map[string]interface{}{
-				"sync_status": SyncStatusCompleted,
-				"sync_error":  "",
-			})
+			if err := tx.Create(&outboxTask); err != nil {
+				return fmt.Errorf("写入 Outbox 补偿任务失败: %w", err)
+			}
+			return nil
 		}); err != nil {
 			return nil, err
 		}
+		dbCommitted = true
+	}
+
+	// 阶段 3: 资产综合哈希上链存证 (Fabric)；失败时保留已落库记录、IPFS 块与 Outbox 任务
+	txID, height, chainErr := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", recordNo, chainPayload)
+	if chainErr != nil {
+		record.SyncStatus = SyncStatusRetrying
+		record.SyncError = fmt.Sprintf("Fabric 上链背书失败: %v", chainErr)
+		if repository.DB != nil {
+			_ = repository.DB.Model(&model.MedicalRecord{}).Where("id = ?", record.ID).Updates(map[string]interface{}{
+				"sync_status": SyncStatusRetrying,
+				"sync_error":  record.SyncError,
+			}).Error
+			_ = repository.DB.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
+				"last_error": chainErr.Error(),
+				"updated_at": time.Now(),
+			}).Error
+		}
+		return nil, fmt.Errorf("阶段三 Fabric 上链失败(已写入 Outbox 置为 RETRYING 待补偿): %w", chainErr)
+	}
+
+	record.FabricTxID = txID
+	record.BlockHeight = height
+	record.SyncStatus = SyncStatusCompleted
+	record.SyncError = ""
+
+	if repository.DB != nil {
+		if uErr := repository.Transaction(func(tx *repository.TxRunner) error {
+			if err := tx.Model(&model.MedicalRecord{}).Where("id = ?", record.ID).Updates(map[string]interface{}{
+				"fabric_tx_id": txID,
+				"block_height": height,
+				"sync_status":  SyncStatusCompleted,
+				"sync_error":   "",
+			}); err != nil {
+				return err
+			}
+			return tx.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
+				"status":     "DONE",
+				"last_error": "",
+				"updated_at": time.Now(),
+			})
+		}); uErr != nil {
+			log.Printf("[ConsistencyService] ⚠️ 链上存证成功但回写终态失败 record_no=%s tx=%s err=%v（保留 Outbox 待后台幂等收口）", recordNo, txID, uErr)
+		}
 		record.Files = []model.MedicalFile{fileRecord}
-		record.SyncStatus = SyncStatusCompleted
-		record.SyncError = ""
 
 		uploadIP := p.ClientIP
 		if uploadIP == "" {
@@ -323,8 +369,7 @@ func (s *ConsistencyService) CreateRecordWithConsistency(p UploadRecordParams, i
 		}
 		DefaultAuditService.Log(p.DoctorID, "UPLOAD", "RECORD", recordNo, doc.HospitalID, "SUCCESS", "LOW", uploadIP)
 	} else {
-		record.SyncStatus = SyncStatusCompleted
-		record.SyncError = ""
+		record.Files = []model.MedicalFile{fileRecord}
 	}
 
 	return &record, nil
@@ -351,7 +396,13 @@ func (s *ConsistencyService) ReconcileRecord(recordID uint64) (*model.MedicalRec
 		fileHash = primary.FileHash
 		cid = primary.IPFSCID
 	}
-	clinicalHash := ComputeRecordHash(&rec)
+	// 若病历处于 PENDING 且尚未产出任何有效 IPFS CID（如 fabric+live 下 Kubo 写入失败），禁止提交空 CID 伪资产上链
+	if rec.SyncStatus == SyncStatusPending && cid == "" && len(rec.Files) == 0 {
+		return &rec, errors.New("病历尚未完成 IPFS 密文上传（CID 缺失），保持 PENDING 等待重传，禁止锚定空 CID")
+	}
+	v2Hash := ComputeRecordHashV2(&rec)
+	v1Hash := ComputeRecordHashV1(&rec)
+	clinicalHash := v2Hash
 
 	chainData, exists := blockchain.DefaultService.QueryAsset(rec.RecordNo)
 
@@ -367,38 +418,44 @@ func (s *ConsistencyService) ReconcileRecord(recordID uint64) (*model.MedicalRec
 			"clinical_hash":  clinicalHash,
 			"data_type":      rec.DataType,
 			"encounter_type": rec.EncounterType,
-			"create_time":    rec.CreatedAt.Format(time.RFC3339),
+			"create_time":    rec.CreatedAt.UTC().Truncate(time.Second).Format(time.RFC3339),
 		})
 		if err != nil {
-			rec.RetryCount++
-			rec.SyncStatus = SyncStatusNeedsReconciliation
-			rec.SyncError = fmt.Sprintf("对账补偿上链重试失败: %v", err)
+			// 若并发上链导致链码返回“已存在”，读回链上状态进入下方幂等核验收敛，绝不反复重放至死信
+			if isChainAlreadyExistsOrTerminalErr(err) {
+				chainData, exists = blockchain.DefaultService.QueryAsset(rec.RecordNo)
+			}
+			if !exists || chainData == nil {
+				rec.RetryCount++
+				rec.SyncStatus = SyncStatusNeedsReconciliation
+				rec.SyncError = fmt.Sprintf("对账补偿上链重试失败: %v", err)
+				repository.DB.Model(&rec).Updates(map[string]interface{}{
+					"retry_count": rec.RetryCount,
+					"sync_status": rec.SyncStatus,
+					"sync_error":  rec.SyncError,
+				})
+				return &rec, fmt.Errorf("补偿上链失败: %w", err)
+			}
+		} else {
+			rec.FabricTxID = txID
+			rec.BlockHeight = height
+			rec.SyncStatus = SyncStatusCompleted
+			rec.SyncError = ""
 			repository.DB.Model(&rec).Updates(map[string]interface{}{
-				"retry_count": rec.RetryCount,
-				"sync_status": rec.SyncStatus,
-				"sync_error":  rec.SyncError,
+				"fabric_tx_id": txID,
+				"block_height": height,
+				"sync_status":  SyncStatusCompleted,
+				"sync_error":   "",
 			})
-			return &rec, fmt.Errorf("补偿上链失败: %w", err)
+			log.Printf("[ConsistencyService] ✅ 成功对账并补齐病历 %s 链上存证: TxID=%s, Height=%d", rec.RecordNo, txID, height)
+			return &rec, nil
 		}
-
-		rec.FabricTxID = txID
-		rec.BlockHeight = height
-		rec.SyncStatus = SyncStatusCompleted
-		rec.SyncError = ""
-		repository.DB.Model(&rec).Updates(map[string]interface{}{
-			"fabric_tx_id": txID,
-			"block_height": height,
-			"sync_status":  SyncStatusCompleted,
-			"sync_error":   "",
-		})
-		log.Printf("[ConsistencyService] ✅ 成功对账并补齐病历 %s 链上存证: TxID=%s, Height=%d", rec.RecordNo, txID, height)
-		return &rec, nil
 	}
 
-	// 情况 2: 链上存在，核查临床哈希一致性
+	// 情况 2: 链上存在，核查临床哈希一致性（兼容 v2 与存量 v1）
 	currChainHash := chainStringField(chainData, "clinical_hash", "file_hash")
 
-	if currChainHash != clinicalHash {
+	if currChainHash != v2Hash && currChainHash != v1Hash {
 		// 存在不一致，标记为 NEEDS_RECONCILIATION 并累计重试计数防止后台无限循环
 		rec.RetryCount++
 		rec.SyncStatus = SyncStatusNeedsReconciliation
@@ -411,23 +468,77 @@ func (s *ConsistencyService) ReconcileRecord(recordID uint64) (*model.MedicalRec
 		return &rec, fmt.Errorf("数据存在一致性冲突: %s", rec.SyncError)
 	}
 
-	// 状态一致，纠正为 COMPLETED
+	// 状态一致：若 FabricTxID 缺失（如 CommitAsset 成功后进程崩溃），从本地交易存证表或链历史回填
+	updates := map[string]interface{}{}
+	if rec.FabricTxID == "" {
+		recoveredTxID, recoveredHeight := recoverMedicalRecordTxMeta(rec.RecordNo)
+		if recoveredTxID != "" {
+			rec.FabricTxID = recoveredTxID
+			updates["fabric_tx_id"] = recoveredTxID
+		}
+		if recoveredHeight > 0 && rec.BlockHeight == 0 {
+			rec.BlockHeight = recoveredHeight
+			updates["block_height"] = recoveredHeight
+		}
+	}
 	if rec.SyncStatus != SyncStatusCompleted {
 		rec.SyncStatus = SyncStatusCompleted
 		rec.SyncError = ""
-		repository.DB.Model(&rec).Updates(map[string]interface{}{
-			"sync_status": SyncStatusCompleted,
-			"sync_error":  "",
-		})
+		updates["sync_status"] = SyncStatusCompleted
+		updates["sync_error"] = ""
+	}
+	if len(updates) > 0 {
+		repository.DB.Model(&rec).Updates(updates)
 	}
 
 	return &rec, nil
 }
 
+func recoverMedicalRecordTxMeta(recordNo string) (string, uint64) {
+	if repository.DB != nil {
+		var btx model.BlockchainTransaction
+		if err := repository.DB.Where("business_id = ? AND tx_id <> ''", recordNo).Order("id desc").First(&btx).Error; err == nil && btx.TxID != "" {
+			return btx.TxID, btx.BlockNo
+		}
+	}
+	if blockchain.DefaultService != nil {
+		if hist, err := blockchain.DefaultService.GetHistory(recordNo); err == nil {
+			for i := len(hist) - 1; i >= 0; i-- {
+				if hist[i].TxID != "" {
+					return hist[i].TxID, hist[i].BlockHeight
+				}
+			}
+		}
+	}
+	return "RECONCILED_ON_CHAIN", 0
+}
+
 // ReconcileAllPendingOrFailed 批量对账补偿任务，分批处理未超过重试上限且已进入终态就诊的异常病历
 func (s *ConsistencyService) ReconcileAllPendingOrFailed() (scanned int, reconciled int, err error) {
+	return s.ReconcileAllPendingOrFailedExcluding(nil)
+}
+
+// ReconcileAllPendingOrFailedExcluding 批量对账补偿任务，跳过本轮已由 Outbox 补偿队列调度或仍持有活跃补偿任务的病历，
+// 彻底消除单 Tick 内重复重试与绕过指数退避的问题。
+func (s *ConsistencyService) ReconcileAllPendingOrFailedExcluding(excludeRecordNos map[string]bool) (scanned int, reconciled int, err error) {
 	if repository.DB == nil {
 		return 0, 0, nil
+	}
+
+	// 查询所有已由 ConsistencyTask (Outbox) 接管的活跃病历编号，避免与 ProcessPendingConsistencyTasks 同 Tick 双重试
+	activeTaskRecordNos := make(map[string]bool)
+	for k, v := range excludeRecordNos {
+		if v {
+			activeTaskRecordNos[k] = true
+		}
+	}
+	var activeBizIDs []string
+	if tErr := repository.DB.Model(&model.ConsistencyTask{}).
+		Where("business_type = ? AND status IN (?)", "MEDICAL_RECORD", []string{"PENDING_RETRY", "PROCESSING"}).
+		Pluck("business_id", &activeBizIDs).Error; tErr == nil {
+		for _, id := range activeBizIDs {
+			activeTaskRecordNos[id] = true
+		}
 	}
 
 	var records []model.MedicalRecord
@@ -448,8 +559,11 @@ func (s *ConsistencyService) ReconcileAllPendingOrFailed() (scanned int, reconci
 		return 0, 0, err
 	}
 
-	scanned = len(records)
 	for _, r := range records {
+		if activeTaskRecordNos[r.RecordNo] {
+			continue
+		}
+		scanned++
 		_, recErr := s.ReconcileRecord(r.ID)
 		if recErr == nil {
 			reconciled++

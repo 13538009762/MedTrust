@@ -11,6 +11,7 @@ import (
 
 	"medtrust-backend/config"
 	"medtrust-backend/pkg/blockchain"
+	"medtrust-backend/pkg/ipfs"
 	"medtrust-backend/repository"
 )
 
@@ -82,20 +83,25 @@ func StartBackgroundMaintenance(ctx context.Context) {
 	}()
 }
 
-func runCompensationMaintenanceTick() {
+// RunCompensationMaintenanceTick 执行单轮补偿与对账巡检，确保同 Tick 内不重复重试同一病历
+func RunCompensationMaintenanceTick() {
 	if repository.DB == nil || blockchain.DefaultService == nil {
 		return
 	}
-	processed, recovered := ProcessPendingConsistencyTasks()
+	processed, recovered, handledRecords := ProcessPendingConsistencyTasksWithProcessed()
 	if processed > 0 {
 		log.Printf("[CompensationWorker] 补偿队列本轮处理 %d 笔，成功恢复 %d 笔", processed, recovered)
 	}
-	scanned, reconciled, recErr := DefaultConsistencyService.ReconcileAllPendingOrFailed()
+	scanned, reconciled, recErr := DefaultConsistencyService.ReconcileAllPendingOrFailedExcluding(handledRecords)
 	if recErr != nil {
 		log.Printf("[CompensationWorker] 病历一致性扫描异常: %v", recErr)
 	} else if scanned > 0 {
 		log.Printf("[CompensationWorker] 病历一致性巡检扫描 %d 份，自动对齐 %d 份", scanned, reconciled)
 	}
+}
+
+func runCompensationMaintenanceTick() {
+	RunCompensationMaintenanceTick()
 }
 
 func cleanExpiredRequests() {
@@ -152,7 +158,22 @@ func CleanOrphanedIPFSFilesWithGrace(gracePeriod time.Duration) (int, int64, err
 		return 0, 0, err
 	}
 
-	// 2. 遍历 IPFS 存储目录，清理超过安全宽限期且与数据库无关联的历史遗留块
+	// 2. 遍历 IPFS 存储目录，通过 ipfsService.Delete 同步清理本地缓存并通知 Kubo /api/v0/pin/rm 释放远端 Pin
+	var ipfsSvc ipfs.IPFSService
+	if DefaultMedicalService != nil {
+		candidate := DefaultMedicalService.GetIPFSService()
+		if dirProvider, ok := candidate.(interface{ StorageDir() string }); ok && filepath.Clean(dirProvider.StorageDir()) == filepath.Clean(storageDir) {
+			ipfsSvc = candidate
+		}
+	}
+	if ipfsSvc == nil {
+		mode := config.AppConfig.IPFS.Mode
+		if mode == "" {
+			mode = "mock"
+		}
+		ipfsSvc = ipfs.CreateIPFSService(mode, config.AppConfig.IPFS.APIURL, storageDir)
+	}
+
 	cleanedCount := 0
 	var freedBytes int64 = 0
 	now := time.Now()
@@ -175,10 +196,11 @@ func CleanOrphanedIPFSFilesWithGrace(gracePeriod time.Duration) (int, int64, err
 				continue
 			}
 			fileSize := info.Size()
-			filePath := filepath.Join(storageDir, name)
-			if err := os.Remove(filePath); err == nil {
+			if err := ipfsSvc.Delete(name); err == nil {
 				cleanedCount++
 				freedBytes += fileSize
+			} else {
+				log.Printf("[IPFS-Cleanup] ⚠️ 清理孤儿密文块失败 cid=%s err=%v", name, err)
 			}
 		}
 	}

@@ -159,48 +159,27 @@ func (m *MockLedgerService) CreateMedicalAsset(asset MedicalAssetPayload) (txID 
 		"creator_id":  asset.CreatorID,
 		"create_time": asset.CreateTime,
 	}
-	txID, blockHeight, err = m.CommitAsset("MEDICAL_ASSET", asset.RecordID, payload)
-	if err == nil {
-		// 同时记录带 ASSET_ 前缀的世界状态以便快速按键查验
-		m.mu.Lock()
-		b, _ := json.Marshal(asset)
-		m.stateStore["ASSET_"+asset.RecordID] = string(b)
-		m.mu.Unlock()
-	}
-	return txID, blockHeight, err
+	return m.CommitAsset("MEDICAL_ASSET", asset.RecordID, payload)
 }
 
 func (m *MockLedgerService) QueryMedicalAsset(recordNo string) (*MedicalAssetPayload, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	// 优先查询 ASSET_ 前缀
-	if raw, ok := m.stateStore["ASSET_"+recordNo]; ok {
-		var payload MedicalAssetPayload
-		if err := json.Unmarshal([]byte(raw), &payload); err == nil && payload.RecordID != "" {
-			return &payload, nil
-		}
+	data, ok := m.QueryAsset(recordNo)
+	if !ok || data == nil {
+		return nil, fmt.Errorf("medical asset %s not found on chain", recordNo)
 	}
-
-	// 备用通过 QueryAsset
-	if data, ok := m.stateStore[recordNo]; ok {
-		var cr ChainRecord
-		if err := json.Unmarshal([]byte(data), &cr); err == nil && cr.Payload != nil {
-			pb, _ := json.Marshal(cr.Payload)
-			var payload MedicalAssetPayload
-			_ = json.Unmarshal(pb, &payload)
-			if payload.RecordID == "" {
-				if rNo, ok := cr.Payload["record_no"].(string); ok {
-					payload.RecordID = rNo
-				}
-			}
-			if payload.RecordID != "" {
-				return &payload, nil
-			}
-		}
+	payload := MedicalAssetPayload{
+		RecordID:   payloadStr(data, "record_id", "record_no"),
+		PatientID:  payloadStr(data, "patient_id"),
+		CID:        payloadStr(data, "cid"),
+		FileHash:   payloadStr(data, "file_hash"),
+		HospitalID: payloadStr(data, "hospital_id"),
+		CreatorID:  payloadStr(data, "creator_id", "doctor_id"),
+		CreateTime: payloadStr(data, "create_time"),
 	}
-
-	return nil, fmt.Errorf("medical asset %s not found on chain", recordNo)
+	if payload.RecordID == "" {
+		return nil, fmt.Errorf("medical asset %s not found on chain", recordNo)
+	}
+	return &payload, nil
 }
 
 func (m *MockLedgerService) CreateAuthorizationRecord(auth AuthorizationPayload) (txID string, err error) {
@@ -216,43 +195,17 @@ func (m *MockLedgerService) CreateAuthorizationRecord(auth AuthorizationPayload)
 		"status":      auth.Status,
 	}
 	txID, _, err = m.CommitAsset("AUTH_RECORD", auth.AuthID, payload)
-	if err == nil {
-		m.mu.Lock()
-		b, _ := json.Marshal(auth)
-		m.stateStore["AUTH_"+auth.AuthID] = string(b)
-		m.mu.Unlock()
-	}
 	return txID, err
 }
 
 func (m *MockLedgerService) RevokeAuthorizationRecord(authNo string) (txID string, err error) {
-	m.mu.RLock()
-	raw, ok := m.stateStore["AUTH_"+authNo]
-	if !ok {
-		// 尝试不带前缀
-		raw, ok = m.stateStore[authNo]
-	}
-	m.mu.RUnlock()
-
-	var auth AuthorizationPayload
-	if ok {
-		_ = json.Unmarshal([]byte(raw), &auth)
-	}
-	auth.Status = "REVOKED"
-
 	payload := map[string]interface{}{
 		"auth_no": authNo,
 		"status":  "REVOKED",
 		"time":    time.Now().Format(time.RFC3339),
 	}
-	// CommitAsset 内部自行加锁，严禁在持有 m.mu 时重入调用 CommitAsset 导致自死锁
+	// CommitAsset 内部自行加锁并合并更新 AUTH_<authNo> 状态，杜绝锁重入死锁
 	txID, _, err = m.CommitAsset("AUTH_REVOKE", authNo, payload)
-	if err == nil {
-		m.mu.Lock()
-		b, _ := json.Marshal(auth)
-		m.stateStore["AUTH_"+authNo] = string(b)
-		m.mu.Unlock()
-	}
 	return txID, err
 }
 
@@ -268,39 +221,18 @@ func (m *MockLedgerService) CreateEmergencyRecord(ev EmergencyPayload) (txID str
 		"status":      ev.Status,
 	}
 	txID, _, err = m.CommitAsset("EMERGENCY_RECORD", ev.EventNo, payload)
-	if err == nil {
-		m.mu.Lock()
-		b, _ := json.Marshal(ev)
-		m.stateStore["EMERG_"+ev.EventNo] = string(b)
-		m.mu.Unlock()
-	}
 	return txID, err
 }
 
 func (m *MockLedgerService) UpdateEmergencyStatus(eventNo string, newStatus string) (txID string, err error) {
-	m.mu.RLock()
-	raw, ok := m.stateStore["EMERG_"+eventNo]
-	m.mu.RUnlock()
-
-	var ev EmergencyPayload
-	if ok {
-		_ = json.Unmarshal([]byte(raw), &ev)
-	}
-	ev.Status = newStatus
-
 	payload := map[string]interface{}{
 		"event_no":   eventNo,
 		"new_status": newStatus,
+		"status":     newStatus,
 		"time":       time.Now().Format(time.RFC3339),
 	}
-	// CommitAsset 内部自行加锁，先释放锁再提交避免同一 sync.RWMutex 重入死锁
+	// CommitAsset 内部自行加锁、校验终态防重并合并更新 EMERG_<eventNo> 状态
 	txID, _, err = m.CommitAsset("EMERGENCY_STATUS", eventNo, payload)
-	if err == nil {
-		m.mu.Lock()
-		b, _ := json.Marshal(ev)
-		m.stateStore["EMERG_"+eventNo] = string(b)
-		m.mu.Unlock()
-	}
 	return txID, err
 }
 
@@ -314,12 +246,6 @@ func (m *MockLedgerService) CreateAuditRecord(audit AuditPayload) (txID string, 
 		"timestamp":   audit.Timestamp,
 	}
 	txID, _, err = m.CommitAsset("AUDIT_RECORD", audit.LogID, payload)
-	if err == nil {
-		m.mu.Lock()
-		b, _ := json.Marshal(audit)
-		m.stateStore["AUDIT_"+audit.LogID] = string(b)
-		m.mu.Unlock()
-	}
 	return txID, err
 }
 

@@ -147,6 +147,65 @@ func TestGenerateAttestationPDF_MultiPageAndXref(t *testing.T) {
 	}
 }
 
+func TestGenerateAttestationPDF_DeterministicIssuedAtPageCapAndRow2Truncation(t *testing.T) {
+	fixedTime := time.Date(2026, 6, 15, 9, 30, 45, 0, time.UTC)
+	base := AttestationData{
+		RecordNo:       "ENC202606150001",
+		HospitalName:   "广州第一附属医院",
+		EncounterType:  "OUTPATIENT",
+		DepartmentName: "心血管内科",
+		PatientName:    "张三",
+		DoctorName:     "李建国",
+		CreatedAt:      fixedTime,
+		IssuedAt:       fixedTime,
+		ChiefComplaint: "活动后胸痛1周",
+		Diagnosis:      "冠心病",
+		TreatmentPlan:  "规范抗缺血治疗",
+	}
+
+	pdf1, err := GenerateAttestationPDF(base)
+	if err != nil {
+		t.Fatalf("first GenerateAttestationPDF failed: %v", err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	pdf2, err := GenerateAttestationPDF(base)
+	if err != nil {
+		t.Fatalf("second GenerateAttestationPDF failed: %v", err)
+	}
+	if !bytes.Equal(pdf1, pdf2) {
+		t.Fatalf("expected deterministic PDF bytes across seconds when IssuedAt is fixed, got different outputs (len1=%d len2=%d)", len(pdf1), len(pdf2))
+	}
+
+	// Verify maxPages <= 50 cap with massive input
+	huge := base
+	huge.PresentIllness = strings.Repeat("患者反复出现胸骨后闷痛伴放射至左肩背部不适，活动后加重休息后稍缓解，持续监测生命体征与心肌标志物。\n", 2600)
+	hugePDF, err := GenerateAttestationPDF(huge)
+	if err != nil {
+		t.Fatalf("huge GenerateAttestationPDF failed: %v", err)
+	}
+	countMatch := regexp.MustCompile(`/Count (\d+)`).FindSubmatch(hugePDF)
+	if len(countMatch) < 2 {
+		t.Fatalf("missing /Count in capped PDF")
+	}
+	pageCount, err := strconv.Atoi(string(countMatch[1]))
+	if err != nil || pageCount > 50 {
+		t.Fatalf("expected PDF page count capped at <= 50, got %d", pageCount)
+	}
+
+	// Verify drawRow2 truncates overly long left-column value instead of overflowing into right column
+	longDept := strings.Repeat("超长科室名称", 15) // 90 runes = 180 display units
+	overflow := base
+	overflow.DepartmentName = longDept
+	overflowPDF, err := GenerateAttestationPDF(overflow)
+	if err != nil {
+		t.Fatalf("overflow GenerateAttestationPDF failed: %v", err)
+	}
+	fullLongHex := strings.TrimSuffix(strings.TrimPrefix(encodeUTF16BEHex(longDept), "<FEFF"), ">")
+	if bytes.Contains(overflowPDF, []byte(fullLongHex)) {
+		t.Fatalf("expected drawRow2 to truncate overly long left-column value, but full untruncated string was emitted")
+	}
+}
+
 func minInt(a, b int) int {
 	if a < b {
 		return a

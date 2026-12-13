@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/driver/mysql"
@@ -14,7 +15,11 @@ import (
 	"medtrust-backend/model"
 )
 
-var DB *gorm.DB
+var (
+	DB             *gorm.DB
+	initDBMu       sync.Mutex
+	initializedDSN string
+)
 
 // TxRunner 事务内写操作收口：service 层通过它执行事务写入，不直接触碰 GORM 构建器
 type TxRunner struct {
@@ -120,13 +125,21 @@ func Transaction(fn func(tx *TxRunner) error) error {
 // InitDB 初始化 MySQL 数据库连接、自动迁移表结构并幂等写入标准测试种子数据
 func InitDB() (*gorm.DB, error) {
 	dsn := ensureDSNTimeouts(config.AppConfig.Database.DSN)
+	initDBMu.Lock()
+	defer initDBMu.Unlock()
+	if DB != nil && initializedDSN == dsn {
+		return DB, nil
+	}
+
 	var err error
-	DB, err = gorm.Open(mysql.Open(dsn), &gorm.Config{
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Warn),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to MySQL database: %w", err)
 	}
+	DB = db
+	initializedDSN = dsn
 
 	// 配置连接池参数与空闲回收时间，防止高并发及长时运行耗尽系统 TCP 端口与 MySQL 最大连接数
 	if sqlDB, err := DB.DB(); err == nil {

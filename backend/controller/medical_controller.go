@@ -350,18 +350,29 @@ func (ctrl *MedicalController) serveRecordAttestationPDF(c *gin.Context, current
 	}
 
 	fileName := fmt.Sprintf("临床规范电子病历凭据_%s.pdf", rec.RecordNo)
-	if len(rec.Files) > 0 && rec.Files[0].FileName != "" {
-		fileName = rec.Files[0].FileName
-	}
-
 	cid := ""
 	fileHash := ""
-	if len(rec.Files) > 0 {
-		cid = rec.Files[0].IPFSCID
-		fileHash = rec.Files[0].FileHash
+	if primary := service.SelectPrimaryMedicalFile(&rec); primary != nil {
+		cid = primary.IPFSCID
+		fileHash = primary.FileHash
+		if candidate := strings.TrimSpace(primary.FileName); candidate != "" {
+			if !strings.HasSuffix(strings.ToLower(candidate), ".pdf") {
+				ext := filepath.Ext(candidate)
+				base := strings.TrimSpace(strings.TrimSuffix(candidate, ext))
+				if base != "" {
+					candidate = base + ".pdf"
+				} else {
+					candidate = fileName
+				}
+			}
+			fileName = candidate
+		}
 	}
 
-	clinicalHash := service.ComputeRecordHash(&rec)
+	clinicalHash := rec.CurrentHash
+	if clinicalHash == "" {
+		clinicalHash = service.ComputeRecordHashV2(&rec)
+	}
 
 	pdfBytes, err := pdf.GenerateAttestationPDF(pdf.AttestationData{
 		RecordNo:         rec.RecordNo,
@@ -373,6 +384,7 @@ func (ctrl *MedicalController) serveRecordAttestationPDF(c *gin.Context, current
 		PatientPhone:     rec.PatientPhone,
 		DoctorName:       rec.DoctorName,
 		CreatedAt:        rec.CreatedAt,
+		IssuedAt:         rec.CreatedAt,
 		ChiefComplaint:   rec.ChiefComplaint,
 		PresentIllness:   rec.PresentIllness,
 		OnsetTime:        rec.OnsetTime,

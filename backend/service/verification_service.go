@@ -95,12 +95,13 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 		}(),
 	}
 
-	// 阶段 3: 联盟链分布式账本与节点背书凭证核验（核验交易ID非空且未处于待补偿/失败态）
+	// 阶段 3: 联盟链分布式账本与节点背书凭证核验（核验链上存在、交易ID非空且同步状态已达 COMPLETED 终态）
 	channelID := strings.TrimSpace(config.AppConfig.Blockchain.ChannelID)
 	if channelID == "" {
 		channelID = "medicalchannel"
 	}
-	stage3Pass := record.FabricTxID != "" && record.SyncStatus != SyncStatusRetrying && record.SyncStatus != SyncStatusFailed
+	syncReady := record.SyncStatus == "" || record.SyncStatus == SyncStatusCompleted
+	stage3Pass := chainData != nil && record.FabricTxID != "" && syncReady
 	stage3 := VerificationStageItem{
 		StageName: "阶段三：联盟链分布式背书与出块凭据核验",
 		Passed:    stage3Pass,
@@ -110,8 +111,8 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 			if stage3Pass {
 				return "Hyperledger Fabric 2.5 智能合约多组织背书有效，区块真实固化存证"
 			}
-			if record.SyncStatus == SyncStatusRetrying || record.SyncStatus == SyncStatusFailed {
-				return "该病历链上存证仍处于待补偿或失败状态，尚未完成最终落块确认"
+			if !syncReady {
+				return fmt.Sprintf("该病历链上存证同步状态为 %s（非 COMPLETED 终态），尚未完成最终对账确认", record.SyncStatus)
 			}
 			return "尚未在联盟链网络形成完整交易背书"
 		}(),
@@ -119,10 +120,12 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 
 	stages := []VerificationStageItem{stage1, stage2, stage3}
 
-	verified := !record.IsTampered && record.Verified
+	verified := stage1.Passed && stage2.Passed && stage3.Passed && !record.IsTampered && record.Verified
 	msg := "动态核验成功：数据库临床内容与 Fabric 链上固化凭证完全一致，数据真实完整，未遭篡改"
 	if record.IsTampered {
 		msg = "【高危安全警报】检测到数据完整性哈希不匹配！数据库中的病历数据已被非法篡改！"
+	} else if !stage3Pass {
+		msg = "【区块链同步告警】" + stage3.Detail
 	} else if !record.Verified {
 		msg = record.TamperReason
 		if msg == "" {
@@ -165,7 +168,13 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 	}, nil
 }
 
-// SimulateTamper 模拟真实数据库恶意篡改演练 (答辩核心演示亮点)
+const (
+	tamperDiagnosisSuffix     = " [恶意篡改：伪造头孢曲松钠严重过敏史与青霉素休克体征]"
+	tamperTreatmentPlanSuffix = " [非法篡改医嘱：立即停用原方案，改用大剂量高糖输注 (篡改指纹)]"
+	legacyTamperTreatmentPlan = "【非法篡改医嘱】立即停用原方案，改用大剂量高糖输注 (篡改指纹)"
+)
+
+// SimulateTamper 模拟真实数据库恶意篡改演练 (可逆后缀标记，服务重启后亦可 100% 无损恢复原文)
 func (s *VerificationService) SimulateTamper(recordID uint64, clientIP ...string) (*VerificationResult, error) {
 	ip := "SYSTEM_INTERNAL"
 	if len(clientIP) > 0 && clientIP[0] != "" {
@@ -178,6 +187,9 @@ func (s *VerificationService) SimulateTamper(recordID uint64, clientIP ...string
 	}
 
 	s.mu.Lock()
+	if s.backups == nil {
+		s.backups = make(map[uint64]RecordBackup)
+	}
 	if _, exists := s.backups[recordID]; !exists {
 		s.backups[recordID] = RecordBackup{
 			Diagnosis:     record.Diagnosis,
@@ -187,9 +199,13 @@ func (s *VerificationService) SimulateTamper(recordID uint64, clientIP ...string
 	}
 	s.mu.Unlock()
 
-	// 模拟黑客绕过应用层直接篡改底层数据库内容
-	record.Diagnosis = record.Diagnosis + " [恶意篡改：伪造头孢曲松钠严重过敏史与青霉素休克体征]"
-	record.TreatmentPlan = "【非法篡改医嘱】立即停用原方案，改用大剂量高糖输注 (篡改指纹)"
+	// 模拟黑客绕过应用层直接篡改底层数据库内容（采用幂等可逆后缀，不破坏原始医嘱文本）
+	if !strings.Contains(record.Diagnosis, tamperDiagnosisSuffix) {
+		record.Diagnosis = record.Diagnosis + tamperDiagnosisSuffix
+	}
+	if !strings.Contains(record.TreatmentPlan, tamperTreatmentPlanSuffix) {
+		record.TreatmentPlan = record.TreatmentPlan + tamperTreatmentPlanSuffix
+	}
 	if err := repository.DefaultMedicalRepository.UpdateMedicalRecord(record); err != nil {
 		return nil, fmt.Errorf("模拟篡改保存失败: %w", err)
 	}
@@ -213,15 +229,20 @@ func (s *VerificationService) RestoreTamperedRecord(recordID uint64, clientIP ..
 	}
 
 	s.mu.Lock()
-	backup, exists := s.backups[recordID]
+	var backup RecordBackup
+	var exists bool
+	if s.backups != nil {
+		backup, exists = s.backups[recordID]
+	}
 	if exists {
 		record.Diagnosis = backup.Diagnosis
 		record.TreatmentPlan = backup.TreatmentPlan
 		record.Symptoms = backup.Symptoms
 		delete(s.backups, recordID)
 	} else {
-		record.Diagnosis = strings.ReplaceAll(record.Diagnosis, " [恶意篡改：伪造头孢曲松钠严重过敏史与青霉素休克体征]", "")
-		record.TreatmentPlan = strings.ReplaceAll(record.TreatmentPlan, "【非法篡改医嘱】立即停用原方案，改用大剂量高糖输注 (篡改指纹)", "")
+		record.Diagnosis = strings.ReplaceAll(record.Diagnosis, tamperDiagnosisSuffix, "")
+		record.TreatmentPlan = strings.ReplaceAll(record.TreatmentPlan, tamperTreatmentPlanSuffix, "")
+		record.TreatmentPlan = strings.ReplaceAll(record.TreatmentPlan, legacyTamperTreatmentPlan, "")
 	}
 	s.mu.Unlock()
 

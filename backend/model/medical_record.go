@@ -2,6 +2,8 @@ package model
 
 import (
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // MedicalRecord 4. 医疗数据记录主表 (medical_records)
@@ -74,6 +76,14 @@ func (MedicalRecord) TableName() string {
 	return "medical_records"
 }
 
+// BeforeCreate 在落库前将 CreatedAt 截断至秒精度，防止 MySQL DATETIME 四舍五入导致内存哈希与回读哈希出现 1 秒偏差
+func (m *MedicalRecord) BeforeCreate(_ *gorm.DB) error {
+	if !m.CreatedAt.IsZero() {
+		m.CreatedAt = m.CreatedAt.Truncate(time.Second)
+	}
+	return nil
+}
+
 // MedicalFile 5. 医疗文件与链下存储映射表 (medical_files)
 type MedicalFile struct {
 	ID           uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
@@ -144,15 +154,16 @@ func (MedicalExamOrder) TableName() string {
 // ConsistencyTask 链上存证失败补偿任务队列 (consistency_tasks)：
 // 当 CommitAsset 失败时落库一条 PENDING_RETRY 任务，由 ConsistencyService 后台自动对账补偿
 type ConsistencyTask struct {
-	ID           uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
-	BusinessType string    `gorm:"size:64;index" json:"business_type"` // MEDICAL_RECORD / AUTHORIZATION / EMERGENCY_AUDIT ...
-	BusinessID   string    `gorm:"size:64;index" json:"business_id"`   // record_no / auth_no / event_no
-	PayloadJSON  string    `gorm:"type:text" json:"payload_json"`      // WP-10: 序列化上链载荷，支持全业务类型自动重放补偿
-	Status       string    `gorm:"size:32;default:'PENDING_RETRY';index" json:"status"` // PENDING_RETRY, DONE, FAILED
-	RetryCount   int       `gorm:"default:0" json:"retry_count"`
-	LastError    string    `gorm:"type:text" json:"last_error"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           uint64     `gorm:"primaryKey;autoIncrement" json:"id"`
+	BusinessType string     `gorm:"size:64;index" json:"business_type"` // MEDICAL_RECORD / AUTHORIZATION / EMERGENCY_AUDIT ...
+	BusinessID   string     `gorm:"size:64;index" json:"business_id"`   // record_no / auth_no / event_no
+	PayloadJSON  string     `gorm:"type:text" json:"payload_json"`      // WP-10: 序列化上链载荷，支持全业务类型自动重放补偿
+	Status       string     `gorm:"size:32;default:'PENDING_RETRY';index" json:"status"` // PENDING_RETRY, PROCESSING, DONE, FAILED
+	RetryCount   int        `gorm:"default:0" json:"retry_count"`
+	LastError    string     `gorm:"type:text" json:"last_error"`
+	NextRetryAt  *time.Time `gorm:"index" json:"next_retry_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 func (ConsistencyTask) TableName() string {

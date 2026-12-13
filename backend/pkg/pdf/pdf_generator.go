@@ -19,6 +19,7 @@ type AttestationData struct {
 	PatientPhone     string
 	DoctorName       string
 	CreatedAt        time.Time
+	IssuedAt         time.Time
 	ChiefComplaint   string
 	PresentIllness   string
 	OnsetTime        string
@@ -50,6 +51,45 @@ func encodeUTF16BEHex(s string) string {
 	return b.String()
 }
 
+const maxPDFPages = 50
+
+// truncateDisplayWidth 按中英文显示宽度（汉字=2，ASCII=1）截断单行文本，防止双列重叠或越界
+func truncateDisplayWidth(s string, maxUnits int) string {
+	if maxUnits <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	total := 0
+	for _, r := range runes {
+		if r <= 0x7F {
+			total++
+		} else {
+			total += 2
+		}
+	}
+	if total <= maxUnits {
+		return s
+	}
+	if maxUnits <= 3 {
+		return strings.Repeat(".", maxUnits)
+	}
+	limit := maxUnits - 3
+	units := 0
+	end := 0
+	for end < len(runes) {
+		w := 2
+		if runes[end] <= 0x7F {
+			w = 1
+		}
+		if units+w > limit {
+			break
+		}
+		units += w
+		end++
+	}
+	return string(runes[:end]) + "..."
+}
+
 // GenerateAttestationPDF 生成符合 PDF 1.4 标准的合法二进制电子病历存证文档
 func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 	if data.HospitalName == "" {
@@ -70,13 +110,26 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 	if data.CreatedAt.IsZero() {
 		data.CreatedAt = time.Now()
 	}
+	if data.IssuedAt.IsZero() {
+		data.IssuedAt = data.CreatedAt
+	}
 
-	// 构造多页 PDF 内容流 (Content Streams)
+	// 构造多页 PDF 内容流 (Content Streams)，并严格限制最大页数防止超大输入内存放大
 	var pages []*bytes.Buffer
 	var stream *bytes.Buffer
 	curY := 760
+	truncated := false
 
-	startPage := func(isFirst bool) {
+	startPage := func(isFirst bool) bool {
+		if !isFirst && len(pages) >= maxPDFPages {
+			if !truncated && stream != nil {
+				truncated = true
+				stream.WriteString("BT\n0.75 0.15 0.15 rg\n/F2 8 Tf\n52 56 Td\n")
+				stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("（文档内容超过 %d 页安全上限，剩余内容已按规范截断）", maxPDFPages)))
+				stream.WriteString(" Tj\nET\n")
+			}
+			return false
+		}
 		stream = &bytes.Buffer{}
 		pages = append(pages, stream)
 
@@ -97,7 +150,7 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 			// 首页主体外框
 			stream.WriteString("q\n0.85 0.88 0.92 RG 1 w\n40 50 515 720 re S\nQ\n")
 			curY = 760
-			return
+			return true
 		}
 
 		// 续页简洁标题栏 (x=40, y=792, w=515, h=26)
@@ -119,24 +172,34 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 		// 续页主体外框
 		stream.WriteString("q\n0.85 0.88 0.92 RG 1 w\n40 50 515 735 re S\nQ\n")
 		curY = 778
+		return true
 	}
 
-	ensureSpace := func(needed int) {
-		if curY-needed < 68 {
-			startPage(false)
+	ensureSpace := func(needed int) bool {
+		if truncated {
+			return false
 		}
+		if curY-needed < 68 {
+			return startPage(false)
+		}
+		return true
 	}
 
 	startPage(true)
 
 	// 辅助绘制水平分割线
 	drawHLine := func(y int) {
+		if truncated {
+			return
+		}
 		stream.WriteString(fmt.Sprintf("q 0.88 0.90 0.94 RG 0.75 w 45 %d m 550 %d l S Q\n", y, y))
 	}
 
 	// 辅助绘制区块小标题
 	drawSectionTitle := func(title string) {
-		ensureSpace(44)
+		if !ensureSpace(44) {
+			return
+		}
 		curY -= 18
 		stream.WriteString("q 0.94 0.96 0.98 rg 45 " + fmt.Sprintf("%d", curY-4) + " 505 18 re f Q\n")
 		stream.WriteString("BT\n0.09 0.28 0.58 rg\n/F2 10 Tf\n")
@@ -146,29 +209,39 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 		curY -= 8
 	}
 
-	// 辅助输出键值对单行
+	// 辅助输出键值对单行（按列宽安全截断，杜绝左列侵入右列或右列越界）
 	drawRow2 := func(k1, v1, k2, v2 string) {
-		ensureSpace(18)
+		if !ensureSpace(18) {
+			return
+		}
 		curY -= 15
+		col1Limit := 72
+		if k2 != "" {
+			col1Limit = 36
+		}
+		col1Text := truncateDisplayWidth(fmt.Sprintf("%-6s %s", k1, v1), col1Limit)
 		stream.WriteString("BT\n0.2 0.2 0.2 rg\n/F2 8.5 Tf\n")
 		stream.WriteString(fmt.Sprintf("52 %d Td\n", curY))
-		stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("%-6s %s", k1, v1)))
+		stream.WriteString(encodeUTF16BEHex(col1Text))
 		stream.WriteString(" Tj\nET\n")
 
 		if k2 != "" {
+			col2Text := truncateDisplayWidth(fmt.Sprintf("%-6s %s", k2, v2), 34)
 			stream.WriteString("BT\n0.2 0.2 0.2 rg\n/F2 8.5 Tf\n")
 			stream.WriteString(fmt.Sprintf("310 %d Td\n", curY))
-			stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("%-6s %s", k2, v2)))
+			stream.WriteString(encodeUTF16BEHex(col2Text))
 			stream.WriteString(" Tj\nET\n")
 		}
 	}
 
-	// 辅助输出换行长文本（支持换行符与自动分页）
+	// 辅助输出换行长文本（支持换行符、自动分页与最大页数安全截断）
 	drawLongText := func(label, content string) {
 		if content == "" {
 			content = "无特殊记录 / 暂缺"
 		}
-		ensureSpace(32)
+		if !ensureSpace(32) {
+			return
+		}
 		curY -= 15
 		stream.WriteString("BT\n0.15 0.15 0.15 rg\n/F2 8.5 Tf\n")
 		stream.WriteString(fmt.Sprintf("52 %d Td\n", curY))
@@ -180,9 +253,14 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 		// 按显示宽度折行 (每行约 36 个汉字 / 72 个 ASCII 字符)
 		const maxUnitsPerLine = 72
 		for _, para := range paragraphs {
+			if truncated {
+				return
+			}
 			runes := []rune(para)
 			if len(runes) == 0 {
-				ensureSpace(16)
+				if !ensureSpace(16) {
+					return
+				}
 				curY -= 10
 				continue
 			}
@@ -201,7 +279,9 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 					end++
 				}
 				chunk := string(runes[start:end])
-				ensureSpace(16)
+				if !ensureSpace(16) {
+					return
+				}
 				curY -= 13
 				stream.WriteString("BT\n0.25 0.25 0.25 rg\n/F2 8 Tf\n")
 				stream.WriteString(fmt.Sprintf("65 %d Td\n", curY))
@@ -243,12 +323,13 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 
 	// 4. 区块链分布式账本与 IPFS 存证凭据
 	drawSectionTitle("三、区块链分布式账本与密码学存证背书")
-	ensureSpace(24)
-	stream.WriteString("BT\n0.05 0.45 0.25 rg\n/F2 8.5 Tf\n")
-	stream.WriteString(fmt.Sprintf("52 %d Td\n", curY-14))
-	stream.WriteString(encodeUTF16BEHex("● 联盟链网络: Hyperledger Fabric 2.5 (通道: medicalchannel, 合约: medical_contract, 加密: AES-256-GCM AAD)"))
-	stream.WriteString(" Tj\nET\n")
-	curY -= 15
+	if ensureSpace(24) {
+		stream.WriteString("BT\n0.05 0.45 0.25 rg\n/F2 8.5 Tf\n")
+		stream.WriteString(fmt.Sprintf("52 %d Td\n", curY-14))
+		stream.WriteString(encodeUTF16BEHex("● 联盟链网络: Hyperledger Fabric 2.5 (通道: medicalchannel, 合约: medical_contract, 加密: AES-256-GCM AAD)"))
+		stream.WriteString(" Tj\nET\n")
+		curY -= 15
+	}
 
 	drawRow2("存证区块高度:", fmt.Sprintf("#%d", data.BlockHeight), "", "")
 	drawLongText("存证交易 TxID", data.FabricTxID)
@@ -260,28 +341,30 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 
 	// 5. 防伪声明与电子防伪签章
 	drawSectionTitle("四、电子防伪与安全验真声明")
-	ensureSpace(38)
-	stream.WriteString("BT\n0.4 0.4 0.4 rg\n/F2 7.5 Tf\n")
-	stream.WriteString(fmt.Sprintf("52 %d Td\n", curY-12))
-	stream.WriteString(encodeUTF16BEHex("1. 本凭证由 MedTrust 平台基于国密及国际密码学算法生成，具有不可篡改与防抵赖特性。"))
-	stream.WriteString(" Tj\nET\n")
-	stream.WriteString("BT\n0.4 0.4 0.4 rg\n/F2 7.5 Tf\n")
-	stream.WriteString(fmt.Sprintf("52 %d Td\n", curY-24))
-	stream.WriteString(encodeUTF16BEHex("2. 任何字段修改将导致链上 ClinicalHash 校验失败。真伪核验请登录平台安全验真中心。"))
-	stream.WriteString(" Tj\nET\n")
-	curY -= 26
+	if ensureSpace(38) {
+		stream.WriteString("BT\n0.4 0.4 0.4 rg\n/F2 7.5 Tf\n")
+		stream.WriteString(fmt.Sprintf("52 %d Td\n", curY-12))
+		stream.WriteString(encodeUTF16BEHex("1. 本凭证由 MedTrust 平台基于国密及国际密码学算法生成，具有不可篡改与防抵赖特性。"))
+		stream.WriteString(" Tj\nET\n")
+		stream.WriteString("BT\n0.4 0.4 0.4 rg\n/F2 7.5 Tf\n")
+		stream.WriteString(fmt.Sprintf("52 %d Td\n", curY-24))
+		stream.WriteString(encodeUTF16BEHex("2. 任何字段修改将导致链上 ClinicalHash 校验失败。真伪核验请登录平台安全验真中心。"))
+		stream.WriteString(" Tj\nET\n")
+		curY -= 26
+	}
 
-	// 签章栏
-	ensureSpace(42)
-	stream.WriteString("BT\n0.09 0.28 0.58 rg\n/F2 8.5 Tf\n")
-	stream.WriteString(fmt.Sprintf("340 %d Td\n", curY-14))
-	stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("出具医生电子签章: %s", data.DoctorName)))
-	stream.WriteString(" Tj\nET\n")
+	// 签章栏（采用确定性 IssuedAt，保证重放生成与验真字节完全一致）
+	if ensureSpace(42) {
+		stream.WriteString("BT\n0.09 0.28 0.58 rg\n/F2 8.5 Tf\n")
+		stream.WriteString(fmt.Sprintf("340 %d Td\n", curY-14))
+		stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("出具医生电子签章: %s", data.DoctorName)))
+		stream.WriteString(" Tj\nET\n")
 
-	stream.WriteString("BT\n0.4 0.4 0.4 rg\n/F2 7.5 Tf\n")
-	stream.WriteString(fmt.Sprintf("340 %d Td\n", curY-26))
-	stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("签发时间: %s", time.Now().Format("2006-01-02 15:04:05"))))
-	stream.WriteString(" Tj\nET\n")
+		stream.WriteString("BT\n0.4 0.4 0.4 rg\n/F2 7.5 Tf\n")
+		stream.WriteString(fmt.Sprintf("340 %d Td\n", curY-26))
+		stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("签发时间: %s", data.IssuedAt.Format("2006-01-02 15:04:05"))))
+		stream.WriteString(" Tj\nET\n")
+	}
 
 	totalPages := len(pages)
 	for idx, p := range pages {

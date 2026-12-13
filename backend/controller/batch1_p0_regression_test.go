@@ -284,11 +284,10 @@ func TestBatch1P0_TicketDownloadAndNoRedirectFallback(t *testing.T) {
 		EncounterType:  "OUTPATIENT",
 		DepartmentName: "心内科",
 		ChiefComplaint: "凭据直出下载测试",
-		Diagnosis:      "窦性心动过速",
-		DirectComplete: true,
+		DirectComplete: false,
 	})
 	if err != nil || rec == nil {
-		t.Fatalf("创建已存证测试病历失败: %v", err)
+		t.Fatalf("创建初诊测试病历失败: %v", err)
 	}
 	medFile := model.MedicalFile{
 		RecordID:  rec.ID,
@@ -296,12 +295,22 @@ func TestBatch1P0_TicketDownloadAndNoRedirectFallback(t *testing.T) {
 		FileType:  "pdf",
 		FileSize:  0,
 		IPFSCID:   "",
-		CreatedAt: time.Now(),
+		CreatedAt: time.Now().UTC().Truncate(time.Second),
 	}
 	if err := repository.DB.Create(&medFile).Error; err != nil {
 		t.Fatalf("创建空 CID 测试附件失败: %v", err)
 	}
+	rec, err = service.DefaultMedicalService.CompleteEncounterFinal(service.CompleteEncounterFinalParams{
+		RecordID:      rec.ID,
+		DoctorID:      docLi.ID,
+		Diagnosis:     "窦性心动过速",
+		TreatmentPlan: "门诊随访观察",
+	})
+	if err != nil || rec == nil {
+		t.Fatalf("终诊归档测试病历失败: %v", err)
+	}
 	t.Cleanup(func() {
+		repository.DB.Where("business_id = ?", rec.RecordNo).Delete(&model.ConsistencyTask{})
 		repository.DB.Where("record_id = ?", rec.ID).Delete(&model.MedicalFile{})
 		repository.DB.Where("id = ?", rec.ID).Delete(&model.MedicalRecord{})
 	})
