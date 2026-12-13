@@ -23,7 +23,7 @@
 | Stage | 对应批次 | 核心目标 | 预计涉及文件数 | 状态 | Commit Hash |
 | :---: | :---: | :--- | :---: | :---: | :---: |
 | **Stage 1** | Batch 4A | Git 基线 `pre-batch4` + 路线 A 真 Fabric CA + 链码加固 + 双身份真链门禁 | ~6 文件 | `[x] 已完成` | `ab37067` |
-| **Stage 2** | Batch 4B | 双哈希 v2 / 多附件验真 / Outbox 同事务防删块 / IPFS 直连与补偿退避 | ~11 文件 | `[ ] 待执行` | - |
+| **Stage 2** | Batch 4B | 双哈希 v2 / 多附件验真 / Outbox 同事务防删块 / IPFS 直连与补偿退避 | ~11 文件 | `[x] 已完成` | `bde17d2` |
 | **Stage 3** | Batch 4C | 信封 DEK AAD + 双密钥轮转 + 矢量 SVG 验证码 + 认证/缓存隔离 + **Batch 4 总检** | ~13 文件 | `[ ] 待执行` | - |
 | **Stage 4** | Batch 5 | DD-02 三处收敛 + 隐私锁统一 + `tech_*` 守卫 + 风控分片去重 + 破窗/申请/密钥解锁 | ~12 文件 | `[ ] 待执行` | - |
 | **Stage 5** | Batch 6 | DD-03 共享黄金语料院感双端同构 + AI 三层防线（Go/Py 双端护栏）+ 靶场加固 | ~9 文件 | `[ ] 待执行` | - |
@@ -54,18 +54,18 @@
 
 ### Stage 2（Batch 4B）：双哈希 v2、多附件全验真、Outbox 防删块与 IPFS/补偿治理
 
-- [ ] **仅读取范围**：`medical_upload_service.go`, `medical_verify_service.go`, `verification_service.go`, `encounter_service.go`, `pdf_generator.go`, `medical_controller.go`, `pkg/ipfs/client.go`, `pkg/blockchain/{ledger.go,gateway.go}`, `consistency_service.go`, `chain_compensation.go`, `cleanup_service.go`, `cmd/main.go`。
-- [ ] **Task 2 实现**：
+- [x] **仅读取范围**：`medical_upload_service.go`, `medical_verify_service.go`, `verification_service.go`, `encounter_service.go`, `pdf_generator.go`, `medical_controller.go`, `pkg/ipfs/client.go`, `pkg/blockchain/{ledger.go,gateway.go}`, `consistency_service.go`, `chain_compensation.go`, `cleanup_service.go`, `cmd/main.go`。
+- [x] **Task 2 实现**：
   - 新增 `ComputeRecordHashV2`（纳入 `PatientID/DoctorID/HospitalID/Title/NeedExam/ExamDoctor/ExamTime/CreatedAt` 及全附件排序指纹，归一化 `\r\n`→`\n`），验真兼容存量 v1 种子病历；
   - `VerifyRecordDetailed` 强校验链上 `patient_id/hospital_id/creator_id`、缺失 `medical_files` 报篡改、全附件解密防追加伪造附件绕过；
   - `VerificationService.Verify` 令 `Verified = stage1 && stage2 && stage3`（含 `SyncStatus != NEEDS_RECONCILIATION`），`SimulateTamper` 改为可逆后缀；
   - `UploadRecord` / `CompleteEncounterFinal` 改为 **MySQL 同事务写入病历 + `MedicalFile` + Outbox `ConsistencyTask`**，上链后回写 `FabricTxID`/`SyncStatus`，严禁 `CommitAsset` 后 `defer` 删 IPFS 块；
   - `pdf_generator.go` 新增确定性 `IssuedAt`、`maxPages=50`、`drawRow2` 宽截断；`serveRecordAttestationPDF` 用 `SelectPrimaryMedicalFile` 且强制 `.pdf` 文件名。
-- [ ] **Task 3 实现**：
+- [x] **Task 3 实现**：
   - `IPFSService` 增加 `CatVerified(cid, bypassLocalCache)` 验真直连 Kubo；`fabric + live` 模式下 Kubo `/api/v0/add` 失败保持 `PENDING` 待补偿（绝不伪造离线 CID 上链）；`CleanOrphanedIPFSFilesWithGrace` 走 `ipfsService.Delete`；
   - `MockLedgerService` 对齐真实链码键前缀与判重语义并修复 JSONL 半行自愈；
   - `CreateRecordWithConsistency` 落库前统一默认值；`chain_compensation.go` 对链码 `"已存在/终态"` 读回幂等收敛 `DONE`、去重单 Tick 双重试、加指数退避与条件原子抢占；`cmd/main.go` 锚定完成后再启动后台维护。
-- [ ] **门禁验收**：
+- [x] **门禁验收**：
   `Push-Location backend; go test -race ./pkg/ipfs/... ./pkg/blockchain/... ./pkg/pdf/... ./service/... ./controller/...; Pop-Location`
   提交 `git commit -m "fix(verification-sync): add v2 multi-file hash, transactional outbox, live IPFS verify, and idempotent compensation"` 并更新进度表。
 
