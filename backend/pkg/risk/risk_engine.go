@@ -97,16 +97,19 @@ const maxAccessWindowItems = 10000
 
 func (e *RiskEngine) pruneAccessWindowLocked(now time.Time) {
 	cutoff := now.Add(-10 * time.Minute)
-	valid := make([]AccessRecordItem, 0, len(e.accessWindow))
+	n := 0
 	for _, item := range e.accessWindow {
 		if item.Time.After(cutoff) {
-			valid = append(valid, item)
+			e.accessWindow[n] = item
+			n++
 		}
 	}
-	if len(valid) > maxAccessWindowItems {
-		valid = valid[len(valid)-maxAccessWindowItems:]
+	e.accessWindow = e.accessWindow[:n]
+	if len(e.accessWindow) > maxAccessWindowItems {
+		excess := len(e.accessWindow) - maxAccessWindowItems
+		copy(e.accessWindow, e.accessWindow[excess:])
+		e.accessWindow = e.accessWindow[:maxAccessWindowItems]
 	}
-	e.accessWindow = valid
 }
 
 // Evaluate 多因子动态风险评估引擎

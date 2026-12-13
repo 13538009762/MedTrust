@@ -4,6 +4,7 @@
     title="Hyperledger Fabric 联盟链数据完整性核验报告"
     width="min(680px, 94vw)"
     top="8vh"
+    :lock-scroll="false"
     class="integrity-dialog"
     @update:model-value="$emit('update:modelValue', $event)"
   >

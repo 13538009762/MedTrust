@@ -190,6 +190,37 @@ func TestRewrapDEK_Success(t *testing.T) {
 	}
 }
 
+func TestAESGCM_InvalidNonceLengthReturnsErrorNoPanic(t *testing.T) {
+	masterKey := []byte("12345678901234567890123456789012")
+	plain := []byte("nonce length safety test")
+	cipherData, encDEK, _, _, err := EncryptMedicalFile(plain, 1, "REC-NONCE-01", masterKey)
+	if err != nil {
+		t.Fatalf("setup EncryptMedicalFile failed: %v", err)
+	}
+
+	invalidIVs := [][]byte{
+		{},
+		[]byte("12345678"),
+		[]byte("1234567890123456"),
+	}
+	for _, iv := range invalidIVs {
+		if _, err := EncryptAES256GCM(masterKey, iv, plain, nil); err == nil {
+			t.Fatalf("expected error for invalid EncryptAES256GCM iv len=%d", len(iv))
+		}
+		if _, err := DecryptAES256GCM(masterKey, iv, cipherData, nil); err == nil {
+			t.Fatalf("expected error for invalid DecryptAES256GCM iv len=%d", len(iv))
+		}
+	}
+
+	// Base64 encoded invalid IVs (0 bytes, 8 bytes, 16 bytes) in DecryptMedicalFile must return error, not panic
+	invalidB64 := []string{"", "MTIzNDU2Nzg=", "MTIzNDU2Nzg5MDEyMzQ1Ng=="}
+	for _, b64 := range invalidB64 {
+		if _, err := DecryptMedicalFile(cipherData, encDEK, b64, 1, "REC-NONCE-01", masterKey); err == nil {
+			t.Fatalf("expected error for invalid DecryptMedicalFile ivBase64=%q", b64)
+		}
+	}
+}
+
 func BenchmarkEncryptRecordFile(b *testing.B) {
 	data := bytes.Repeat([]byte("A"), 1024*64) // 64KB 典型结构化病历与检验报告
 	patientID := uint64(2001)

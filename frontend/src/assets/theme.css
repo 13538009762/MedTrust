@@ -4,8 +4,8 @@
    90-7-3 克制色板 · 临床档案纸感 · 触感化控件 · 高信息密度低视觉噪点
    ========================================================================== */
 
-body, #app, .medtrust-layout-wrapper, .medtrust-sidebar, .medtrust-content-card, .el-card {
-  transition: background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+.el-card.is-hover-shadow {
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 :root {
@@ -288,7 +288,8 @@ body {
 .el-dialog:not(.is-fullscreen) {
   border-radius: var(--mt-radius-lg) !important;
   overflow: hidden;
-  box-shadow: 0 20px 44px -8px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.05) !important;
+  contain: style;
+  box-shadow: 0 12px 28px -6px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.05) !important;
 }
 
 .el-dialog:not(.is-fullscreen) .el-dialog__header {
@@ -307,6 +308,7 @@ body {
 
 .el-dialog:not(.is-fullscreen) .el-dialog__body {
   padding: 20px 24px !important;
+  overscroll-behavior: contain;
 }
 
 .el-dialog:not(.is-fullscreen) .el-dialog__footer {
@@ -325,6 +327,89 @@ body {
 
 .el-drawer__body {
   padding: 20px 24px !important;
+  overscroll-behavior: contain;
+}
+
+/* ==========================================================================
+   GPU 硬件加速弹窗与抽屉动效（消除全屏遮罩重绘与首帧掉帧）
+   ========================================================================== */
+.el-overlay {
+  backface-visibility: hidden;
+}
+
+.el-dialog:not(.is-fullscreen) {
+  backface-visibility: hidden;
+}
+
+.dialog-fade-enter-active {
+  will-change: opacity;
+  animation: mt-overlay-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+}
+.dialog-fade-leave-active {
+  will-change: opacity;
+  animation: mt-overlay-out 0.15s cubic-bezier(0.4, 0, 1, 1) both !important;
+}
+.dialog-fade-enter-active .el-overlay-dialog,
+.dialog-fade-leave-active .el-overlay-dialog {
+  animation: none !important;
+}
+.dialog-fade-enter-active .el-dialog {
+  will-change: transform, opacity;
+  animation: mt-dialog-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+}
+.dialog-fade-leave-active .el-dialog {
+  will-change: transform, opacity;
+  animation: mt-dialog-out 0.15s cubic-bezier(0.4, 0, 1, 1) both !important;
+}
+
+@keyframes mt-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes mt-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes mt-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale3d(0.985, 0.985, 1);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+@keyframes mt-dialog-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale3d(0.985, 0.985, 1);
+  }
+}
+
+/* 抽屉动画：将全屏 background-color 重绘替换为遮罩 opacity + 抽屉面板纯 GPU transform */
+.el-drawer-fade-enter-active,
+.el-drawer-fade-leave-active {
+  will-change: opacity;
+  transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+.el-drawer-fade-enter-from,
+.el-drawer-fade-leave-to {
+  opacity: 0 !important;
+  background-color: var(--el-overlay-color-lighter) !important;
+}
+.el-drawer {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  backface-visibility: hidden;
+}
+.el-drawer-fade-enter-active .el-drawer,
+.el-drawer-fade-leave-active .el-drawer {
+  will-change: transform;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
 /* ==========================================================================
@@ -477,7 +562,7 @@ body {
   font-family: var(--mt-font-mono);
   font-size: 12px;
   color: #334155;
-  transition: all 0.2s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
 }
 
 .hash-capsule:hover {
@@ -496,7 +581,7 @@ body {
 .el-button {
   border-radius: var(--mt-radius-sm);
   font-weight: 500;
-  transition: all 0.18s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
 }
 
 .el-button--primary:not(.is-disabled):not(.is-link):not(.is-plain):not(.login-btn):not(.btn-trigger-ai-inline):not(.ai-diagnose-capsule-btn):not(.btn-cross-ai-diagnose):not(.btn-primary-gradient):not(.btn-ai-gradient):not([class*="gradient"]) {
@@ -526,10 +611,22 @@ body {
   height: 0 !important;
 }
 
-/* 键盘可达性：统一清晰聚焦环 (Apple HIG Accessibility / Keyboard Navigation) */
-:is(a, button, [role="button"], [tabindex]:not([tabindex="-1"]), summary):focus-visible {
+/* 键盘可达性：统一清晰聚焦环 (Apple HIG Accessibility / Keyboard Navigation)
+   排除表单输入控件及其内部原生输入框，避免与 Element Plus 外层 .el-input__wrapper.is-focus 产生双层嵌套直角蓝框 */
+:is(a, button, [role="button"], [tabindex]:not([tabindex="-1"]), summary):not(input):not(textarea):not(select):not(.el-select__wrapper):focus-visible {
   outline: 2px solid var(--mt-primary, #0369a1);
   outline-offset: 2px;
+}
+
+.el-input__inner:focus,
+.el-input__inner:focus-visible,
+.el-textarea__inner:focus,
+.el-textarea__inner:focus-visible,
+.el-select__input:focus,
+.el-select__input:focus-visible,
+.el-range-input:focus,
+.el-range-input:focus-visible {
+  outline: none;
 }
 
 /* 尊重系统“减弱动态效果”设置 (Apple HIG Accessibility › Cognitive / Motion) */

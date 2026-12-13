@@ -78,7 +78,7 @@
               plain
               :icon="Refresh"
               :loading="refreshingStatus"
-              @click="fetchBlockchainStatus"
+              @click="fetchBlockchainStatus(false)"
             >
               刷新状态
             </el-button>
@@ -450,11 +450,16 @@ const chainStatus = ref<BlockchainStatus>({
   message: '正在检测底层区块链状态...',
 })
 const refreshingStatus = ref(false)
+let isFetchingChainStatus = false
 
-async function fetchBlockchainStatus() {
-  refreshingStatus.value = true
+async function fetchBlockchainStatus(silentArg: boolean | Event = false) {
+  const silent = silentArg === true
+  if (isFetchingChainStatus || isUnmounted) return
+  isFetchingChainStatus = true
+  if (!silent) refreshingStatus.value = true
   try {
-    const res: any = await getBlockchainStatusApi()
+    const res: any = await getBlockchainStatusApi(silent ? { silent: true } : undefined)
+    if (isUnmounted) return
     const st = (res && res.data !== undefined) ? res.data : res
     if (st && st.mode) {
       chainStatus.value = st
@@ -463,6 +468,7 @@ async function fetchBlockchainStatus() {
       }
     }
   } catch (e) {
+    if (isUnmounted) return
     chainStatus.value = {
       mode: 'fabric',
       connected: false,
@@ -473,7 +479,8 @@ async function fetchBlockchainStatus() {
       message: 'Fabric Unavailable: 网络连接断开',
     }
   } finally {
-    refreshingStatus.value = false
+    isFetchingChainStatus = false
+    if (!silent) refreshingStatus.value = false
   }
 }
 
@@ -534,19 +541,26 @@ const filteredEvents = computed(() => {
   return securityEvents.value
 })
 
+let isFetchingSecurityEvents = false
+
 async function fetchSecurityEvents(silent = false) {
+  if (isFetchingSecurityEvents || isUnmounted) return
+  isFetchingSecurityEvents = true
   if (!silent) loadingEvents.value = true
   try {
-    const res: any = await listAuditLogsApi()
+    const res: any = await listAuditLogsApi(undefined, silent ? { silent: true } : undefined)
+    if (isUnmounted) return
     if (res.code === 200 && Array.isArray(res.data)) {
       securityEvents.value = res.data
     } else if (!silent) {
       securityEvents.value = []
     }
   } catch (err) {
+    if (isUnmounted) return
     console.warn('fetchSecurityEvents error', err)
     if (!silent) securityEvents.value = []
   } finally {
+    isFetchingSecurityEvents = false
     if (!silent) loadingEvents.value = false
   }
 }
@@ -583,18 +597,24 @@ function formatOpType(op?: string) {
 
 const blockchainTransactions = ref<any[]>([])
 const loadingTx = ref(false)
+let isFetchingChainTx = false
 
 async function fetchBlockchainTransactions(silent = false) {
+  if (isFetchingChainTx || isUnmounted) return
+  isFetchingChainTx = true
   if (!silent) loadingTx.value = true
   try {
-    const res: any = await listBlockchainTransactionsApi(1, 30)
+    const res: any = await listBlockchainTransactionsApi(1, 30, silent ? { silent: true } : undefined)
+    if (isUnmounted) return
     if (res.code === 200 && res.data) {
       blockchainTransactions.value = Array.isArray(res.data) ? res.data : (res.data.items || res.data.list || [])
     }
   } catch (err) {
+    if (isUnmounted) return
     console.warn('fetchBlockchainTransactions fallback error', err)
     if (!silent) blockchainTransactions.value = []
   } finally {
+    isFetchingChainTx = false
     if (!silent) loadingTx.value = false
   }
 }
@@ -644,11 +664,11 @@ onMounted(async () => {
   fetchBlockchainStatus()
   fetchSecurityEvents()
   fetchBlockchainTransactions()
-  // 静默后台轮询且在标签页不可见时暂停，避免每 10 秒闪现表格 Loading 遮罩打断阅读
+  // 静默后台轮询且在标签页不可见时暂停，并配合在途锁与 silent: true 避免并发堆积和 Toast 轰炸
   pollTimer = setInterval(() => {
     if (document.hidden || isUnmounted) return
     fetchSecurityEvents(true)
-    fetchBlockchainStatus()
+    fetchBlockchainStatus(true)
     fetchBlockchainTransactions(true)
   }, 10000)
 
@@ -690,6 +710,7 @@ onUnmounted(() => {
       c && c.dispose()
     } catch {}
   })
+  chartInstances.length = 0
 })
 
 function renderCharts(data: any) {
@@ -850,18 +871,32 @@ async function loadAdvancedCharts() {
       getHospitalFlowApi().catch(() => ({ code: 200, data: [] as any })),
       getAuthFunnelApi().catch(() => ({ code: 200, data: null as any })),
     ])
+    if (isUnmounted) return
 
     await nextTick()
+    if (isUnmounted) return
 
     if (heatRes && heatRes.data !== undefined) {
-      renderHeatmapChart(heatRes.data)
+      try {
+        renderHeatmapChart(heatRes.data)
+      } catch (err) {
+        console.warn('renderHeatmapChart error', err)
+      }
     }
     if (flowRes && flowRes.data !== undefined) {
-      renderSankeyChart(flowRes.data)
+      try {
+        renderSankeyChart(flowRes.data)
+      } catch (err) {
+        console.warn('renderSankeyChart error', err)
+      }
     }
     if (funnelRes && funnelRes.data) {
       funnelStats.value = funnelRes.data
-      renderFunnelChart(funnelRes.data)
+      try {
+        renderFunnelChart(funnelRes.data)
+      } catch (err) {
+        console.warn('renderFunnelChart error', err)
+      }
     }
   } catch (err) {
     console.warn('loadAdvancedCharts error', err)
@@ -924,16 +959,27 @@ function renderHeatmapChart(data: [number, number, number][]) {
   }, true)
 }
 
-// 2. 跨机构医疗数据流向拓扑 (Sankey 桑基图)
+// 2. 跨机构医疗数据流向拓扑 (Sankey 桑基图：拆分为严格二分 DAG，彻底规避双向流转环路异常)
 function renderSankeyChart(flowList: any[]) {
   if (!sankeyChartRef.value) return
   const chart = getOrInitChart(sankeyChartRef.value)
   const flows = Array.isArray(flowList) ? flowList.filter((f: any) => f && f.source && f.target && f.source !== f.target && f.value > 0) : []
 
+  const SOURCE_SUFFIX = '（调阅方）'
+  const TARGET_SUFFIX = '（归属方）'
   const nodeSet = new Set<string>()
-  flows.forEach((f: any) => {
-    nodeSet.add(f.source)
-    nodeSet.add(f.target)
+  const bipartiteLinks = flows.map((f: any) => {
+    const src = `${f.source}${SOURCE_SUFFIX}`
+    const tgt = `${f.target}${TARGET_SUFFIX}`
+    nodeSet.add(src)
+    nodeSet.add(tgt)
+    return {
+      source: src,
+      target: tgt,
+      value: f.value,
+      rawSource: f.source,
+      rawTarget: f.target,
+    }
   })
   const nodes = Array.from(nodeSet).map(name => ({ name }))
 
@@ -945,18 +991,20 @@ function renderSankeyChart(flowList: any[]) {
       ...CLINICAL_TOOLTIP_STYLE,
       formatter: (params: any) => {
         if (params.dataType === 'edge') {
-          return `数据调阅流向: <b>${escapeHtml(params.data?.source)}</b> → <b>${escapeHtml(params.data?.target)}</b><br/>共识上链记录: <b>${escapeHtml(params.data?.value)} 份</b>`
+          const srcLabel = params.data?.rawSource || params.data?.source
+          const tgtLabel = params.data?.rawTarget || params.data?.target
+          return `数据调阅流向: <b>${escapeHtml(srcLabel)}</b> → <b>${escapeHtml(tgtLabel)}</b><br/>共识上链记录: <b>${escapeHtml(params.data?.value)} 份</b>`
         }
         return `医疗机构节点: <b>${escapeHtml(params.name)}</b>`
       }
     },
-    graphic: flows.length === 0 ? [{ type: 'text', left: 'center', top: 'middle', style: { text: '暂无跨院数据流向记录', fill: '#94a3b8', fontSize: 13 } }] : [],
-    series: flows.length > 0 ? [{
+    graphic: bipartiteLinks.length === 0 ? [{ type: 'text', left: 'center', top: 'middle', style: { text: '暂无跨院数据流向记录', fill: '#94a3b8', fontSize: 13 } }] : [],
+    series: bipartiteLinks.length > 0 ? [{
       type: 'sankey',
       layout: 'none',
       emphasis: { focus: 'adjacency' },
       data: nodes,
-      links: flows,
+      links: bipartiteLinks,
       top: '12%',
       bottom: '12%',
       left: '4%',
@@ -1223,6 +1271,7 @@ function renderFunnelChart(funnelData: any) {
   height: 7px;
   border-radius: 50%;
   background: #10b981;
+  will-change: transform, opacity;
   animation: pulse-green 1.8s infinite;
 }
 .stream-filter-box {
@@ -1291,11 +1340,11 @@ function renderFunnelChart(funnelData: any) {
 @keyframes pulse-green {
   0%, 100% {
     opacity: 1;
-    transform: scale(1);
+    transform: scale3d(1, 1, 1);
   }
   50% {
     opacity: 0.45;
-    transform: scale(1.25);
+    transform: scale3d(1.25, 1.25, 1);
   }
 }
 </style>

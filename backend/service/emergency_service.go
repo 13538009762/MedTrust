@@ -40,10 +40,14 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 		record = *recordPtr
 	}
 
-	// 生成事件单号
+	// 生成事件单号并锚定破窗事件 + 24小时临时应急授权凭证上链（保证后续患者撤销时链码端 AUTH_EMG* 条目存在）
 	randBytes := make([]byte, 3)
 	_, _ = rand.Read(randBytes)
-	eventNo := fmt.Sprintf("EA%s%s", time.Now().Format("20060102"), hex.EncodeToString(randBytes))
+	now := time.Now()
+	eventNo := fmt.Sprintf("EA%s%s", now.Format("20060102"), hex.EncodeToString(randBytes))
+	authNo := fmt.Sprintf("AUTH_EMG%s%s", now.Format("20060102"), hex.EncodeToString(randBytes))
+	startTime := now
+	endTime := now.Add(24 * time.Hour)
 
 	// 上链存证 (WP-10: 失败自动登记补偿队列，而非硬失败中断急救流程)
 	txID, _, cErr := CommitAssetWithCompensation("EMERGENCY_ACCESS", eventNo, map[string]interface{}{
@@ -54,12 +58,31 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 		"hospital_id": fmt.Sprintf("%d", doctor.HospitalID),
 		"reason":      reason,
 		"description": desc,
-		"timestamp":   time.Now().Format(time.RFC3339),
+		"timestamp":   now.Format(time.RFC3339),
 		"status":      "PENDING_AUDIT",
 	})
 	if cErr != nil {
 		// 修复 5：破窗事件已落库（急救不中断），但链上凭证缺失必须显式审计，禁止静默
 		AuditChainAnchoringPending(doctorID, "BREAK_GLASS_ANCHOR_PENDING", "EVENT", eventNo, doctor.HospitalID, cErr)
+	}
+
+	authTxID, _, authChainErr := CommitAssetWithCompensation("AUTHORIZATION", authNo, map[string]interface{}{
+		"auth_no":     authNo,
+		"patient_id":  record.PatientID,
+		"target_type": "DOCTOR",
+		"target_id":   doctorID,
+		"hospital_id": doctor.HospitalID,
+		"scope":       "SINGLE",
+		"record_id":   recordID,
+		"expire_time": endTime.Format(time.RFC3339),
+		"status":      "ACTIVE",
+		"timestamp":   now.Format(time.RFC3339),
+	})
+	if authChainErr != nil {
+		AuditChainAnchoringPending(doctorID, "BREAK_GLASS_AUTH_ANCHOR_PENDING", "AUTH", authNo, doctor.HospitalID, authChainErr)
+	}
+	if authTxID == "" {
+		authTxID = txID
 	}
 
 	event := model.EmergencyAccessEvent{
@@ -75,12 +98,11 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 		PatientFeedback:  "PENDING",
 		AuditStatus:      "PENDING_AUDIT",
 		FabricTxID:       txID,
-		CreatedAt:        time.Now(),
-		UpdatedAt:        time.Now(),
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	// 自动生成 24 小时紧急破窗临时通行授权，确保急救期间及随诊期间直接放行，重启服务依然生效
-	authNo := fmt.Sprintf("AUTH_EMG%s%s", time.Now().Format("20060102"), hex.EncodeToString(randBytes))
 	emgAuth := model.Authorization{
 		AuthNo:         authNo,
 		PatientID:      record.PatientID,
@@ -88,11 +110,11 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 		AuthTargetID:   doctorID,
 		ScopeType:      "SINGLE",
 		RecordID:       recordID,
-		StartTime:      time.Now(),
-		EndTime:        time.Now().Add(24 * time.Hour),
+		StartTime:      startTime,
+		EndTime:        endTime,
 		Status:         "ACTIVE",
-		FabricTxID:     txID,
-		CreatedAt:      time.Now(),
+		FabricTxID:     authTxID,
+		CreatedAt:      now,
 	}
 
 	// WP-10: 事件单与 24 小时临时绿色通道授权必须包裹在同一本地事务中，保证原子性
@@ -183,11 +205,27 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 		ip = clientIP[0]
 	}
 
+	auditStatus = strings.TrimSpace(auditStatus)
+	punishment = strings.TrimSpace(punishment)
+	switch auditStatus {
+	case "UNDER_INVESTIGATION", "CLOSED_APPROVED", "CLOSED_VIOLATION":
+	default:
+		return fmt.Errorf("非法的紧急访问裁决状态: %s", auditStatus)
+	}
+	switch punishment {
+	case "", "NORMAL", "RESTRICTED", "DISABLED":
+	default:
+		return fmt.Errorf("非法的阶梯惩戒措施: %s", punishment)
+	}
+
 	eventPtr, emgErr := repository.DefaultEmergencyRepository.FindByEventNo(eventNo)
 	if emgErr != nil || eventPtr == nil {
 		return fmt.Errorf("未找到紧急事件单: %w", emgErr)
 	}
 	event := *eventPtr
+	if event.AuditStatus == "CLOSED_APPROVED" || event.AuditStatus == "CLOSED_VIOLATION" {
+		return fmt.Errorf("该紧急事件单已完成终态裁决 (%s)，禁止重复修改", event.AuditStatus)
+	}
 
 	event.AuditStatus = auditStatus
 	event.SupervisorID = supervisorID
@@ -200,7 +238,7 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 			return fmt.Errorf("保存审核结果失败: %w", err)
 		}
 
-		// 执行惩戒联动 (NORMAL, RESTRICTED, DISABLED)
+		// 执行惩戒联动 (RESTRICTED, DISABLED)
 		if auditStatus == "CLOSED_VIOLATION" || (punishment != "" && punishment != "NORMAL") {
 			if err := tx.Model(&model.Authorization{}).
 				Where("patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
@@ -210,7 +248,12 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 			}
 		}
 		if punishment != "" && punishment != "NORMAL" {
-			if err := tx.Model(&model.User{}).Where("id = ?", event.DoctorID).Update("status", punishment); err != nil {
+			// 安全铁律：严禁通过后续破窗审核将管理员永久封禁(DISABLED)账号降级为 RESTRICTED，防止借道复权解封
+			query := tx.Model(&model.User{}).Where("id = ?", event.DoctorID)
+			if punishment == "RESTRICTED" {
+				query = query.Where("status != ?", "DISABLED")
+			}
+			if err := query.Update("status", punishment); err != nil {
 				return err
 			}
 		}

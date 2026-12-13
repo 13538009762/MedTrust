@@ -333,7 +333,7 @@
     </el-card>
 
     <!-- 新增数据访问授权策略弹窗 (增强级联筛选与单份指定病历选择) -->
-    <el-dialog v-model="dialogVisible" title="新增数据访问授权策略" width="min(620px, 94vw)" :close-on-click-modal="false" @open="initDialogData" @close="resetAuthDialog">
+    <el-dialog v-model="dialogVisible" title="新增数据访问授权策略" width="min(620px, 94vw)" :lock-scroll="false" :close-on-click-modal="false" @open="initDialogData" @close="resetAuthDialog">
       <el-form :model="form" label-width="110px">
         <el-form-item label="授权目标类型" required>
           <el-radio-group v-model="form.auth_target_type" size="default" @change="onTargetTypeChange">
@@ -490,6 +490,7 @@
       title="申请调阅的目标就诊病历详情 (核实无误后再决定授权)"
       width="820px"
       top="4vh"
+      :lock-scroll="false"
     >
       <div v-if="viewingRecord" class="detail-body">
         <!-- 篡改与存证核验横幅 -->
@@ -592,6 +593,7 @@
       v-model="pdfPreviewVisible"
       width="960px"
       top="3vh"
+      :lock-scroll="false"
       :close-on-click-modal="false"
       class="pdf-preview-dialog"
     >
@@ -787,6 +789,7 @@
       title="修改跨院病历调阅专属密钥" 
       v-model="medicalKeyVisible" 
       width="480px"
+      :lock-scroll="false"
       :close-on-click-modal="false"
       @close="resetMedicalKeyForm"
     >
@@ -845,6 +848,7 @@
       title="Hyperledger Fabric 联盟链数据完整性核验报告"
       width="680px"
       top="8vh"
+      :lock-scroll="false"
       class="integrity-dialog"
     >
       <div v-loading="verifyingIntegrity" class="integrity-body">
@@ -1249,7 +1253,7 @@ async function loadAuths() {
   try {
     const res: any = await listAuthorizationsApi()
     if (res.code === 200) {
-      authorizations.value = res.data
+      authorizations.value = Array.isArray(res.data) ? res.data : []
     }
   } finally {
     loading.value = false

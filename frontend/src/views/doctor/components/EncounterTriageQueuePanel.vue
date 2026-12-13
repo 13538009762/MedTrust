@@ -251,6 +251,7 @@
       direction="rtl"
       size="540px"
       append-to-body
+      :lock-scroll="false"
       destroy-on-close
     >
       <template #header>

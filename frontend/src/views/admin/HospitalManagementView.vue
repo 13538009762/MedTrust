@@ -191,6 +191,7 @@
       v-model="hospitalDialogVisible"
       :title="isEditingHospital ? '编辑医疗机构' : '接入新医疗机构'"
       width="480px"
+      :lock-scroll="false"
       destroy-on-close
     >
       <el-form :model="hospitalForm" label-width="90px">
@@ -229,6 +230,7 @@
       v-model="deptDialogVisible"
       :title="isEditingDept ? '编辑科室字典' : '添加专科科室'"
       width="480px"
+      :lock-scroll="false"
       destroy-on-close
     >
       <el-form :model="deptForm" label-width="90px">
@@ -416,7 +418,7 @@ async function fetchHospitals() {
   try {
     const res: any = await listHospitalsApi()
     if (res.code === 200) {
-      hospitals.value = res.data
+      hospitals.value = Array.isArray(res.data) ? res.data : []
     }
   } catch (err: any) {
     if (!isErrorToastShown(err)) {
@@ -432,7 +434,7 @@ async function fetchDepartments() {
   try {
     const res: any = await listDepartmentsApi(selectedHospitalId.value || undefined)
     if (res.code === 200) {
-      departments.value = res.data
+      departments.value = Array.isArray(res.data) ? res.data : []
     }
   } catch (err: any) {
     if (!isErrorToastShown(err)) {

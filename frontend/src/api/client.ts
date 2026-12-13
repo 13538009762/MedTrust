@@ -18,6 +18,13 @@ const api = axios.create({
 let isHandling401 = false
 let reset401Timer: ReturnType<typeof setTimeout> | null = null
 
+const PUBLIC_AUTH_PATHS = ['/auth/login', '/auth/register', '/auth/captcha']
+
+function isPublicAuthRequest(url?: string): boolean {
+  if (!url) return false
+  return PUBLIC_AUTH_PATHS.some((p) => url.includes(p))
+}
+
 function markToastShown<T>(payload: T): T {
   if (payload && typeof payload === 'object') {
     try {
@@ -42,7 +49,7 @@ function generateRequestId(): string {
 
 api.interceptors.request.use((config) => {
   const token = sessionStorage.getItem('medtrust_token')
-  if (token) {
+  if (token && !isPublicAuthRequest(config.url)) {
     config.headers.Authorization = `Bearer ${token}`
   }
   if (!config.headers['X-Request-ID']) {
@@ -72,6 +79,14 @@ api.interceptors.response.use(
         }
       }
       if (error.response.status === 401) {
+        const reqUrl = error?.config?.url || error?.response?.config?.url
+        if (isPublicAuthRequest(reqUrl)) {
+          if (!isSilent) {
+            ElMessage.error({ message: data?.message || '认证失败，请检查账号或密码', grouping: true })
+            return Promise.reject(markToastShown(data))
+          }
+          return Promise.reject(data)
+        }
         const rawAuthHeader =
           error?.config?.headers?.Authorization ??
           error?.config?.headers?.authorization ??
@@ -94,9 +109,6 @@ api.interceptors.response.use(
         }
         if (!isHandling401) {
           isHandling401 = true
-          if (!isSilent) {
-            ElMessage.error({ message: data?.message || '登录已过期，请重新登录', grouping: true })
-          }
           if (router.currentRoute.value.name !== 'login') {
             const currentFullPath = router.currentRoute.value.fullPath
             if (currentFullPath && currentFullPath !== '/' && !currentFullPath.startsWith('/login')) {
@@ -111,7 +123,11 @@ api.interceptors.response.use(
             reset401Timer = null
           }, 1500)
         }
-        return Promise.reject(markToastShown(data))
+        if (!isSilent) {
+          ElMessage.error({ message: data?.message || '登录已过期，请重新登录', grouping: true })
+          return Promise.reject(markToastShown(data))
+        }
+        return Promise.reject(data)
       } else if (error.response.status === 403) {
         // 403 留给业务层做定制引导或权限提示
         return Promise.reject(data)

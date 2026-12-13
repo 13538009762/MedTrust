@@ -105,6 +105,9 @@ func EncryptAES256GCM(key, iv, plainData, aad []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(iv) != aesGCM.NonceSize() {
+		return nil, fmt.Errorf("invalid GCM nonce length: got %d, want %d", len(iv), aesGCM.NonceSize())
+	}
 	ciphertext := aesGCM.Seal(nil, iv, plainData, aad)
 	return ciphertext, nil
 }
@@ -118,6 +121,9 @@ func DecryptAES256GCM(key, iv, ciphertext, aad []byte) ([]byte, error) {
 	aesGCM, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
+	}
+	if len(iv) != aesGCM.NonceSize() {
+		return nil, fmt.Errorf("invalid GCM nonce length: got %d, want %d", len(iv), aesGCM.NonceSize())
 	}
 	plaintext, err := aesGCM.Open(nil, iv, ciphertext, aad)
 	if err != nil {
@@ -224,8 +230,11 @@ func EncryptMedicalFile(plainData []byte, patientID uint64, recordNo string, mas
 
 // DecryptMedicalFile 解封 DEK 并校验 AAD 与 AuthTag，还原病历明文
 func DecryptMedicalFile(cipherData []byte, encryptedDEK string, ivBase64 string, patientID uint64, recordNo string, masterKey []byte) ([]byte, error) {
+	if len(masterKey) != 32 {
+		return nil, errors.New("masterKey must be 32 bytes for AES-256")
+	}
 	sealedDEK, err := base64.StdEncoding.DecodeString(encryptedDEK)
-	if err != nil || len(sealedDEK) < 12 {
+	if err != nil || len(sealedDEK) < 12+16 {
 		return nil, errors.New("invalid encrypted DEK")
 	}
 	iv, err := base64.StdEncoding.DecodeString(ivBase64)
@@ -256,6 +265,9 @@ func DecryptMedicalFile(cipherData []byte, encryptedDEK string, ivBase64 string,
 	aesGCM, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
+	}
+	if len(iv) != aesGCM.NonceSize() {
+		return nil, fmt.Errorf("invalid IV nonce length: got %d, want %d", len(iv), aesGCM.NonceSize())
 	}
 	aad := BuildAAD(patientID, recordNo)
 	plainData, err := aesGCM.Open(nil, iv, cipherData, aad)

@@ -166,7 +166,7 @@ func (c *Config) Validate() error {
 			log.Printf("[Security WARNING (Demo Mode)] AES 主密钥长度为 %d 字节，已在内存中平滑适配为 32 字节", len(rawKey))
 		}
 		if isKnownWeakAESKey(rawKey) {
-			log.Printf("[Security WARNING (Demo Mode)] AESMasterKey 正使用模板默认弱密钥 (%s)", rawKey)
+			log.Printf("[Security WARNING (Demo Mode)] AESMasterKey 正使用模板默认弱密钥，生产环境请通过 AES_MASTER_KEY 环境变量注入 32 字节强随机密钥")
 		}
 	}
 

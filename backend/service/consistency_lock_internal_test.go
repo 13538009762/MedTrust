@@ -33,3 +33,17 @@ func TestConsistency_KeyLocksReleasedAfterUnlock(t *testing.T) {
 		t.Fatalf("expected all keyLocks entries to be released after unlock, got %d remaining", count)
 	}
 }
+
+func TestConsistency_ChainStringFieldAvoidsNilLiteral(t *testing.T) {
+	m := map[string]interface{}{
+		"clinical_hash": nil,
+		"file_hash":     "abc123def",
+	}
+	if got := chainStringField(m, "clinical_hash", "file_hash"); got != "abc123def" {
+		t.Fatalf("expected fallback to file_hash 'abc123def', got %q", got)
+	}
+	emptyMap := map[string]interface{}{"clinical_hash": nil}
+	if got := chainStringField(emptyMap, "clinical_hash", "file_hash"); got != "" {
+		t.Fatalf("expected empty string instead of '<nil>', got %q", got)
+	}
+}

@@ -10,7 +10,7 @@ type MedicalRecord struct {
 	RecordNo        string    `gorm:"size:64;uniqueIndex" json:"record_no"`
 	PatientID       uint64    `gorm:"index;index:idx_rec_patient_created,priority:1" json:"patient_id"`
 	DoctorID        uint64    `gorm:"index:idx_doctor_hosp" json:"doctor_id"`
-	HospitalID      uint64    `gorm:"index:idx_doctor_hosp" json:"hospital_id"`
+	HospitalID      uint64    `gorm:"index:idx_doctor_hosp;index:idx_rec_hospital_id" json:"hospital_id"`
 	DepartmentID    uint64    `gorm:"default:0" json:"department_id"`
 	DataType        string    `gorm:"size:32" json:"data_type"` // EMR, REPORT, IMAGE
 	Title           string    `gorm:"size:128;default:''" json:"title"`

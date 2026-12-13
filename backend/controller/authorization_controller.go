@@ -208,11 +208,57 @@ func (ctrl *AccessController) ListAuthorizations(c *gin.Context) {
 		}
 	}
 
-	// WP-03: 监管视角全局审计脱敏——临床诊断对非诊疗关联方保密
+	// WP-03: 监管视角全局审计脱敏；医生视角对已撤销、已过期、被 PRIVATE 覆盖或账号受限的失效授权脱敏临床诊断
 	if role == "supervisor" {
 		for i := range list {
 			if list[i].RecordDiagnosis != "" {
 				list[i].RecordDiagnosis = "*** [监管脱敏] ***"
+			}
+		}
+	} else if role == "doctor" {
+		now := time.Now()
+		docRestrictedOrDisabled := false
+		if docStatus, dErr := repository.DefaultUserRepository.FindUserStatusByID(patientID); dErr == nil {
+			if docStatus == "RESTRICTED" || docStatus == "DISABLED" {
+				docRestrictedOrDisabled = true
+			}
+		} else if !repository.IsRecordNotFound(dErr) {
+			docRestrictedOrDisabled = true
+		}
+
+		latestPrivByRecord := make(map[uint64]model.Authorization)
+		if len(recIDs) > 0 {
+			if privList, pErr := repository.DefaultAuthPolicyRepository.ListPrivAuthsByRecordIDs(recIDs, now); pErr == nil {
+				for _, p := range privList {
+					if cur, exists := latestPrivByRecord[p.RecordID]; !exists || repository.IsAuthorizationNewerThan(p, cur) {
+						latestPrivByRecord[p.RecordID] = p
+					}
+				}
+			}
+		}
+
+		for i := range list {
+			if list[i].RecordID == 0 {
+				continue
+			}
+			isEffective := !docRestrictedOrDisabled &&
+				list[i].Status == "ACTIVE" &&
+				(list[i].StartTime.IsZero() || !now.Before(list[i].StartTime)) &&
+				(list[i].EndTime.IsZero() || list[i].EndTime.After(now))
+			if isEffective {
+				if priv, hasPriv := latestPrivByRecord[list[i].RecordID]; hasPriv {
+					if !repository.IsAuthorizationNewerThan(list[i], priv) ||
+						list[i].AuthTargetType == "ALL_DOCTORS" ||
+						list[i].AuthTargetType == "HOSPITAL" {
+						isEffective = false
+					}
+				}
+			}
+			if !isEffective {
+				if list[i].RecordDiagnosis != "" {
+					list[i].RecordDiagnosis = "*** [授权已失效/脱敏] ***"
+				}
+				list[i].RecordDepartment = ""
 			}
 		}
 	}

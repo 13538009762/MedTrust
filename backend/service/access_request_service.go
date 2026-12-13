@@ -28,12 +28,6 @@ type AccessRequestInput struct {
 
 // SubmitAccessRequest 医生发起常规访问申请：风控评估 + 申请单落库 + 审计
 func (s *AccessRequestService) SubmitAccessRequest(ctx context.Context, doctorID uint64, input AccessRequestInput) (*AccessDecision, error) {
-	decision, err := DefaultAccessEngine.EvaluateAccess(doctorID, input.PatientID, input.RecordID, false)
-	if err != nil {
-		return nil, err
-	}
-
-	// 记录访问申请与系统决策
 	var doctor model.User
 	if d, err := repository.DefaultUserRepository.FindByID(doctorID); err == nil && d != nil {
 		doctor = *d
@@ -41,6 +35,21 @@ func (s *AccessRequestService) SubmitAccessRequest(ctx context.Context, doctorID
 	var record model.MedicalRecord
 	if r, err := repository.DefaultMedicalRepository.FindRecordByID(input.RecordID); err == nil && r != nil {
 		record = *r
+	}
+
+	decision, err := DefaultAccessEngine.EvaluateAccess(doctorID, input.PatientID, input.RecordID, false)
+	if err != nil {
+		return nil, err
+	}
+
+	// IDOR 或高危拒绝拦截：绝不允许将患者与非本人病历关联入库为 PENDING 申请，防止跨患者信息探测与泄露
+	if record.ID == 0 || record.PatientID != input.PatientID || decision.Decision == "REJECTED" {
+		targetID := record.RecordNo
+		if targetID == "" {
+			targetID = fmt.Sprintf("REC_%d", input.RecordID)
+		}
+		DefaultAuditService.Log(doctorID, "ACCESS", "RECORD", targetID, doctor.HospitalID, "INTERCEPTED", decision.RiskEvaluation.Level, clientIPFromContext(ctx))
+		return decision, nil
 	}
 
 	accessRec := model.AccessRequest{
@@ -61,7 +70,9 @@ func (s *AccessRequestService) SubmitAccessRequest(ctx context.Context, doctorID
 		ExpireAt:         time.Now().AddDate(0, 0, 7),
 		CreatedAt:        time.Now(),
 	}
-	_ = repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec)
+	if err := repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec); err != nil {
+		return nil, fmt.Errorf("创建调阅申请失败: %w", err)
+	}
 
 	result := "INTERCEPTED"
 	if decision.Allowed {
@@ -281,7 +292,7 @@ func (s *AccessRequestService) ListPendingRequests(ctx context.Context, patientI
 			}
 		}
 		if list[i].RecordID > 0 {
-			if rec, ok := recMap[list[i].RecordID]; ok {
+			if rec, ok := recMap[list[i].RecordID]; ok && rec.PatientID == patientID {
 				list[i].RecordNo = rec.RecordNo
 				list[i].RecordDiagnosis = rec.Diagnosis
 				list[i].RecordDepartment = rec.DepartmentName

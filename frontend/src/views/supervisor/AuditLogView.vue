@@ -183,7 +183,7 @@ async function loadLogs() {
       risk_level: filterRisk.value,
     })
     if (res.code === 200) {
-      logs.value = res.data
+      logs.value = Array.isArray(res.data) ? res.data : []
     }
   } finally {
     loading.value = false

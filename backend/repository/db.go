@@ -73,6 +73,40 @@ func escapeLikePattern(s string) string {
 	return r.Replace(s)
 }
 
+// ensureDSNTimeouts 为 MySQL DSN 补充默认连接/读写超时参数（仅补充缺失项），防止慢查询无限阻塞连接池
+func ensureDSNTimeouts(dsn string) string {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" {
+		return dsn
+	}
+	base, query, hasQuery := strings.Cut(trimmed, "?")
+	existing := make(map[string]bool)
+	if hasQuery && query != "" {
+		for _, part := range strings.Split(query, "&") {
+			if k, _, ok := strings.Cut(part, "="); ok {
+				existing[strings.ToLower(strings.TrimSpace(k))] = true
+			}
+		}
+	}
+	var additions []string
+	if !existing["timeout"] {
+		additions = append(additions, "timeout=5s")
+	}
+	if !existing["readtimeout"] {
+		additions = append(additions, "readTimeout=15s")
+	}
+	if !existing["writetimeout"] {
+		additions = append(additions, "writeTimeout=15s")
+	}
+	if len(additions) == 0 {
+		return trimmed
+	}
+	if !hasQuery || query == "" {
+		return base + "?" + strings.Join(additions, "&")
+	}
+	return trimmed + "&" + strings.Join(additions, "&")
+}
+
 // Transaction WP-14/WP-15: 多表原子写事务封装。fn 返回 error 时自动回滚。
 func Transaction(fn func(tx *TxRunner) error) error {
 	if DB == nil {
@@ -85,7 +119,7 @@ func Transaction(fn func(tx *TxRunner) error) error {
 
 // InitDB 初始化 MySQL 数据库连接、自动迁移表结构并幂等写入标准测试种子数据
 func InitDB() (*gorm.DB, error) {
-	dsn := config.AppConfig.Database.DSN
+	dsn := ensureDSNTimeouts(config.AppConfig.Database.DSN)
 	var err error
 	DB, err = gorm.Open(mysql.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Warn),
@@ -94,11 +128,12 @@ func InitDB() (*gorm.DB, error) {
 		return nil, fmt.Errorf("failed to connect to MySQL database: %w", err)
 	}
 
-	// 配置连接池参数，防止高并发场景下耗尽系统 TCP 端口与 MySQL 最大连接数
+	// 配置连接池参数与空闲回收时间，防止高并发及长时运行耗尽系统 TCP 端口与 MySQL 最大连接数
 	if sqlDB, err := DB.DB(); err == nil {
 		sqlDB.SetMaxIdleConns(20)
 		sqlDB.SetMaxOpenConns(40)
 		sqlDB.SetConnMaxLifetime(10 * time.Minute)
+		sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	}
 
 	// 无损迁移历史误拼列名 medical_exam_orders.ip_fsc_id -> ipfs_cid，防止 AutoMigrate 新建空列导致历史 CID 孤立

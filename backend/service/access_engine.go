@@ -450,6 +450,20 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		if isAllDoctorsConsent {
 			reason = "患者已将该病历设置为向全体执业医生公开可见，系统核验放行"
 		}
+		// 解除 18:00-08:00 夜间跨院授权死锁：仅触发跨院(D1)/非工作时段(T1)基线因子且无异常行为(F1/F2/H1/S1/A1)时，
+		// 若患者近期（30分钟内）刚在线批准或现场密钥解锁了面向该医生的显式授权，则直接核验放行。
+		if eval.Level == "MEDIUM" && hasOnlyBaselineCrossOrTimeRisk(eval) && hasRecentExplicitDoctorConfirm(auths, user.ID, req.RecordID, now) {
+			return &AccessDecision{
+				Allowed:         true,
+				Decision:        "ALLOWED",
+				Reason:          "患者近期已完成在线确认或密钥解锁，夜间跨院授权核验放行",
+				RiskScore:       eval.TotalScore,
+				RiskLevel:       eval.Level,
+				RiskFactors:     eval.Factors,
+				AuthorizationOK: true,
+				RiskEvaluation:  eval,
+			}, nil
+		}
 		return buildConsentedDecision(eval, reason), nil
 	}
 
@@ -573,4 +587,50 @@ func buildConsentedDecision(eval risk.RiskEvaluation, allowReason string) *Acces
 			RiskEvaluation:  eval,
 		}
 	}
+}
+
+func hasOnlyBaselineCrossOrTimeRisk(eval risk.RiskEvaluation) bool {
+	if eval.Level != "MEDIUM" {
+		return false
+	}
+	for _, f := range eval.Factors {
+		if !f.Triggered {
+			continue
+		}
+		switch f.RuleID {
+		case "RULE-D1", "RULE-T1":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func hasRecentExplicitDoctorConfirm(auths []model.Authorization, doctorID, recordID uint64, now time.Time) bool {
+	const confirmWindow = 30 * time.Minute
+	for _, a := range auths {
+		if a.Status != "" && a.Status != "ACTIVE" {
+			continue
+		}
+		if a.AuthTargetType != "DOCTOR" || a.AuthTargetID != doctorID {
+			continue
+		}
+		if a.ScopeType == "SINGLE" && a.RecordID != recordID {
+			continue
+		}
+		if a.ScopeType != "ALL" && a.ScopeType != "SINGLE" {
+			continue
+		}
+		if (!a.StartTime.IsZero() && a.StartTime.After(now)) || (!a.EndTime.IsZero() && !a.EndTime.After(now)) {
+			continue
+		}
+		if a.CreatedAt.IsZero() {
+			continue
+		}
+		age := now.Sub(a.CreatedAt)
+		if age >= -1*time.Minute && age <= confirmWindow {
+			return true
+		}
+	}
+	return false
 }

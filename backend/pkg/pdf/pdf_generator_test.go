@@ -1,7 +1,13 @@
 package pdf
 
 import (
+	"bytes"
+	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -44,6 +50,106 @@ func TestGenerateAttestationPDF(t *testing.T) {
 		t.Fatalf("PDF output too small: %d bytes", len(pdfBytes))
 	}
 
-	_ = os.WriteFile("sample_attestation.pdf", pdfBytes, 0644)
+	outPath := filepath.Join(t.TempDir(), "sample_attestation.pdf")
+	if err := os.WriteFile(outPath, pdfBytes, 0644); err != nil {
+		t.Fatalf("write sample pdf failed: %v", err)
+	}
 	t.Logf("Generated valid PDF: %d bytes", len(pdfBytes))
+}
+
+func TestGenerateAttestationPDF_MultiPageAndXref(t *testing.T) {
+	longParagraph := strings.Repeat("患者持续胸痛伴随放射痛及呼吸困难，复查心肌酶谱及心电图动态演变，需严密监护并持续抗栓治疗。", 12)
+	data := AttestationData{
+		RecordNo:         "ENC202604018888",
+		HospitalName:     "广州第一附属医院",
+		EncounterType:    "急诊抢救",
+		DepartmentName:   "急诊重症医学科",
+		PatientName:      "王五",
+		PatientIDCard:    "440101198505051234",
+		PatientPhone:     "13900139000",
+		DoctorName:       "陈明远主任医师",
+		CreatedAt:        time.Date(2026, 4, 1, 14, 30, 0, 0, time.Local),
+		ChiefComplaint:   "突发意识障碍伴胸闷气促 2 小时",
+		PresentIllness:   longParagraph + "\n" + longParagraph,
+		OnsetTime:        "2026-04-01 12:30",
+		Duration:         "2小时",
+		VitalSigns:       "BP 92/58mmHg, HR 118bpm, SpO2 88%",
+		ExamResult:       longParagraph,
+		InitialDiagnosis: "急性冠脉综合征合并心源性休克",
+		DiagnosticBasis:  "肌钙蛋白显著升高及床旁超声心动图左室射血分数下降",
+		Diagnosis:        "急性心肌梗死合并心源性休克",
+		Etiology:         "冠状动脉左主干次全闭塞",
+		TreatmentPlan:    longParagraph + "\n" + strings.Repeat("多巴胺泵入维持灌注压并准备急诊冠脉介入。", 8),
+		FabricTxID:       "0xabcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+		BlockHeight:      2048,
+		IPFSCID:          "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+		FileHash:         "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff",
+		ClinicalHash:     "ffff0000eeee1111dddd2222cccc3333bbbb4444aaaa55559999666688887777",
+	}
+
+	pdfBytes, err := GenerateAttestationPDF(data)
+	if err != nil {
+		t.Fatalf("GenerateAttestationPDF failed: %v", err)
+	}
+
+	if !bytes.HasPrefix(pdfBytes, []byte("%PDF-1.4\n")) {
+		t.Fatalf("missing PDF-1.4 header")
+	}
+	if !bytes.HasSuffix(bytes.TrimSpace(pdfBytes), []byte("%%EOF")) {
+		t.Fatalf("missing %%%%EOF trailer")
+	}
+
+	// Verify /Count N >= 2
+	countMatch := regexp.MustCompile(`/Count (\d+)`).FindSubmatch(pdfBytes)
+	if len(countMatch) < 2 {
+		t.Fatalf("missing /Count in Pages object")
+	}
+	pageCount, err := strconv.Atoi(string(countMatch[1]))
+	if err != nil || pageCount < 2 {
+		t.Fatalf("expected multi-page PDF (/Count >= 2), got %q", string(countMatch[1]))
+	}
+
+	// Verify every xref offset points to exact "<id> 0 obj"
+	xrefIdx := bytes.Index(pdfBytes, []byte("\nxref\n"))
+	if xrefIdx < 0 {
+		t.Fatalf("missing xref table")
+	}
+	xrefSection := string(pdfBytes[xrefIdx+6:])
+	lines := strings.Split(xrefSection, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("malformed xref table")
+	}
+	expectedTotalObjs := 6 + 2*pageCount
+	if strings.TrimSpace(lines[0]) != fmt.Sprintf("0 %d", expectedTotalObjs+1) {
+		t.Fatalf("unexpected xref header %q, want %q", lines[0], fmt.Sprintf("0 %d", expectedTotalObjs+1))
+	}
+	for i := 1; i <= expectedTotalObjs; i++ {
+		fields := strings.Fields(lines[i+1])
+		if len(fields) < 3 || fields[2] != "n" {
+			t.Fatalf("invalid xref entry %d: %q", i, lines[i+1])
+		}
+		off, err := strconv.Atoi(fields[0])
+		if err != nil || off < 0 || off >= len(pdfBytes) {
+			t.Fatalf("out-of-range xref offset %d: %v", i, lines[i+1])
+		}
+		wantPrefix := fmt.Sprintf("%d 0 obj", i)
+		if !bytes.HasPrefix(pdfBytes[off:], []byte(wantPrefix)) {
+			t.Fatalf("xref object %d offset %d does not start with %q (got %q)", i, off, wantPrefix, pdfBytes[off:minInt(off+20, len(pdfBytes))])
+		}
+	}
+
+	// Verify tail credentials & signature are preserved across continuation pages
+	for _, needle := range []string{data.FabricTxID, data.ClinicalHash, data.DoctorName} {
+		encodedHex := strings.TrimSuffix(strings.TrimPrefix(encodeUTF16BEHex(needle), "<FEFF"), ">")
+		if !bytes.Contains(pdfBytes, []byte(encodedHex)) {
+			t.Fatalf("expected encoded %q (%s) in multi-page PDF output", needle, encodedHex)
+		}
+	}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }

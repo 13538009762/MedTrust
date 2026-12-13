@@ -15,6 +15,21 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 app = Flask(__name__)
 TAMPER_SESSION_TOKEN = os.environ.get('TAMPER_CONSOLE_TOKEN') or secrets.token_urlsafe(32)
+SNAPSHOT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.tamper_snapshots.json')
+SNAPSHOT_FIELDS = (
+    'onset_time',
+    'duration',
+    'symptoms',
+    'chief_complaint',
+    'etiology',
+    'treatment_plan',
+    'vital_signs',
+    'diagnosis',
+)
+
+
+def _is_production_env() -> bool:
+    return os.environ.get('APP_ENV', '').strip().lower() in ('prod', 'production')
 
 
 def _require_tamper_token():
@@ -22,6 +37,61 @@ def _require_tamper_token():
     if not provided or not hmac.compare_digest(provided, TAMPER_SESSION_TOKEN):
         return jsonify({'code': 403, 'message': '安全拦截：缺少或无效的本地演示控制台会话令牌 (X-Tamper-Token)'}), 403
     return None
+
+
+@app.before_request
+def _block_in_production():
+    if _is_production_env():
+        return jsonify({'code': 403, 'message': '生产环境 (APP_ENV=production) 严禁启用防篡改攻防演示控制台'}), 403
+    return None
+
+
+def _load_snapshots() -> dict:
+    if not os.path.exists(SNAPSHOT_FILE):
+        return {}
+    try:
+        with open(SNAPSHOT_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_snapshots(snaps: dict) -> None:
+    tmp_path = f'{SNAPSHOT_FILE}.tmp'
+    with open(tmp_path, 'w', encoding='utf-8') as f:
+        json.dump(snaps, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, SNAPSHOT_FILE)
+
+
+def _capture_snapshot_if_absent(cur, rec_id: int) -> None:
+    key = str(rec_id)
+    snaps = _load_snapshots()
+    if key in snaps:
+        return
+    cols = ', '.join(SNAPSHOT_FIELDS)
+    cur.execute(f'SELECT {cols} FROM medical_records WHERE id = %s', (rec_id,))
+    row = cur.fetchone()
+    if not row:
+        return
+    if isinstance(row, dict):
+        snap = {col: row.get(col) for col in SNAPSHOT_FIELDS}
+    else:
+        snap = {col: row[idx] for idx, col in enumerate(SNAPSHOT_FIELDS)}
+    snaps[key] = snap
+    _save_snapshots(snaps)
+
+
+def _select_demo_target_row(cur):
+    cur.execute(
+        """
+        SELECT id, record_no FROM medical_records
+        WHERE record_no = 'REC20250501001' OR id = 1
+        ORDER BY CASE WHEN record_no = 'REC20250501001' THEN 0 ELSE 1 END, id ASC
+        LIMIT 1
+        """
+    )
+    return cur.fetchone()
 
 
 @app.after_request
@@ -134,24 +204,62 @@ BASELINE_CHAIN_HASHES = {
     'REC20260720C01': 'd1752f9b35104504be57a289ba8f6b953ad30183d66f3dfbd66799a648495571'
 }
 
+_LEDGER_HASH_CACHE = {}
+
+
+def _get_cached_ledger_hashes(path, is_jsonl=False):
+    st = os.stat(path)
+    sig = (st.st_mtime_ns, st.st_size)
+    cached = _LEDGER_HASH_CACHE.get(path)
+    if cached and cached[0] == sig[0] and cached[1] == sig[1]:
+        return cached[2]
+
+    hashes = {}
+    if is_jsonl:
+        with open(path, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except Exception:
+                    continue
+                asset_id = item.get('asset_id') or item.get('AssetID')
+                payload = item.get('payload') or item.get('Payload') or {}
+                ch = payload.get('clinical_hash') or payload.get('file_hash')
+                if asset_id and ch:
+                    hashes[str(asset_id)] = str(ch)
+    else:
+        with open(path, 'r', encoding='utf-8') as f:
+            items = json.load(f)
+        for item in items:
+            asset_id = item.get('asset_id') or item.get('AssetID')
+            payload = item.get('payload') or item.get('Payload') or {}
+            ch = payload.get('clinical_hash') or payload.get('file_hash')
+            if asset_id and ch:
+                hashes[str(asset_id)] = str(ch)
+
+    _LEDGER_HASH_CACHE[path] = (sig[0], sig[1], hashes)
+    return hashes
+
+
 def load_chain_hash_from_ledger(record_no, default_hash=''):
     base_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = [
-        os.path.join(base_dir, '..', 'backend', 'data', 'fabric_ledger', 'ledger_history.json'),
-        os.path.join(base_dir, '..', 'backend', 'ledger_data', 'ledger_history.json'),
-        os.path.join(base_dir, '..', 'backend', 'data', 'ledger_history.json'),
+        (os.path.join(base_dir, '..', 'backend', 'data', 'fabric_ledger', 'ledger_history.jsonl'), True),
+        (os.path.join(base_dir, '..', 'backend', 'ledger_data', 'ledger_history.jsonl'), True),
+        (os.path.join(base_dir, '..', 'backend', 'data', 'ledger_history.jsonl'), True),
+        (os.path.join(base_dir, '..', 'backend', 'data', 'fabric_ledger', 'ledger_history.json'), False),
+        (os.path.join(base_dir, '..', 'backend', 'ledger_data', 'ledger_history.json'), False),
+        (os.path.join(base_dir, '..', 'backend', 'data', 'ledger_history.json'), False),
     ]
-    for path in candidates:
+    for path, is_jsonl in candidates:
         if os.path.exists(path):
             try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    items = json.load(f)
-                for item in reversed(items):
-                    if item.get('asset_id') == record_no or item.get('AssetID') == record_no:
-                        payload = item.get('payload') or item.get('Payload') or {}
-                        ch = payload.get('clinical_hash') or payload.get('file_hash')
-                        if ch:
-                            return str(ch)
+                hashes = _get_cached_ledger_hashes(path, is_jsonl=is_jsonl)
+                if record_no in hashes:
+                    return hashes[record_no]
             except Exception:
                 pass
     return BASELINE_CHAIN_HASHES.get(record_no, default_hash)
@@ -773,18 +881,23 @@ def attack():
     if auth_err is not None:
         return auth_err
     conn = get_db()
+    target = None
     try:
-        with conn.cursor() as cur:
+        with conn.cursor(pymysql.cursors.DictCursor) as cur:
+            target = _select_demo_target_row(cur)
+            if not target:
+                return jsonify({'code': 404, 'message': '未找到可演示篡改的基准病历记录'}), 404
+            _capture_snapshot_if_absent(cur, int(target['id']))
             cur.execute("""
-                UPDATE medical_records 
-                SET etiology = %s, treatment_plan = %s, diagnosis = %s 
-                WHERE record_no = 'REC20250501001' OR id = 1
-            """, (TAMPERED_RECORD_1['etiology'], TAMPERED_RECORD_1['treatment_plan'], TAMPERED_RECORD_1['diagnosis']))
+                UPDATE medical_records
+                SET etiology = %s, treatment_plan = %s, diagnosis = %s
+                WHERE id = %s
+            """, (TAMPERED_RECORD_1['etiology'], TAMPERED_RECORD_1['treatment_plan'], TAMPERED_RECORD_1['diagnosis'], target['id']))
     finally:
         conn.close()
     return jsonify({
         'code': 200,
-        'message': '🚨 [ATTACK SUCCESS] 攻击完成！病历1 (REC20250501001) 的临床诱因、诊断与处置方案已在底层 MySQL 数据库中被直接篡改！'
+        'message': f"🚨 [ATTACK SUCCESS] 攻击完成！病历 #{target['id']} ({target['record_no']}) 的临床诱因、诊断与处置方案已在底层 MySQL 数据库中被直接篡改！"
     })
 
 @app.route('/api/rollback', methods=['POST'])
@@ -792,15 +905,40 @@ def rollback():
     auth_err = _require_tamper_token()
     if auth_err is not None:
         return auth_err
+    body = request.get_json(silent=True) or {}
+    req_id = body.get('id') if isinstance(body, dict) else None
     conn = get_db()
+    restored_from_snapshot = False
+    target = None
     try:
         with conn.cursor(pymysql.cursors.DictCursor) as cur:
-            cur.execute("SELECT id, record_no FROM medical_records WHERE record_no = 'REC20250501001' OR id = 1 ORDER BY id ASC LIMIT 1")
-            target = cur.fetchone()
-            if target and target.get('record_no') == 'REC202609001':
+            if req_id is not None:
+                try:
+                    tid = int(req_id)
+                except (TypeError, ValueError):
+                    return jsonify({'code': 400, 'message': '非法的病历 ID'}), 400
+                cur.execute("SELECT id, record_no FROM medical_records WHERE id = %s", (tid,))
+                target = cur.fetchone()
+            else:
+                target = _select_demo_target_row(cur)
+
+            if not target:
+                return jsonify({'code': 404, 'message': '未找到需要还原的病历记录'}), 404
+
+            target_id = int(target['id'])
+            snaps = _load_snapshots()
+            snap = snaps.get(str(target_id))
+            if isinstance(snap, dict) and snap:
+                set_clause = ', '.join(f'{col} = %s' for col in SNAPSHOT_FIELDS)
+                vals = [snap.get(col) for col in SNAPSHOT_FIELDS] + [target_id]
+                cur.execute(f'UPDATE medical_records SET {set_clause} WHERE id = %s', tuple(vals))
+                snaps.pop(str(target_id), None)
+                _save_snapshots(snaps)
+                restored_from_snapshot = True
+            elif target.get('record_no') == 'REC202609001':
                 cur.execute("""
-                    UPDATE medical_records 
-                    SET onset_time = %s, duration = %s, symptoms = %s, etiology = %s, treatment_plan = %s, vital_signs = %s, diagnosis = %s 
+                    UPDATE medical_records
+                    SET onset_time = %s, duration = %s, symptoms = %s, etiology = %s, treatment_plan = %s, vital_signs = %s, diagnosis = %s
                     WHERE id = %s
                 """, (
                     LEGACY_RECORD_1['onset_time'],
@@ -810,13 +948,13 @@ def rollback():
                     LEGACY_RECORD_1['treatment_plan'],
                     LEGACY_RECORD_1['vital_signs'],
                     LEGACY_RECORD_1['diagnosis'],
-                    target['id']
+                    target_id,
                 ))
             else:
                 cur.execute("""
-                    UPDATE medical_records 
-                    SET onset_time = %s, duration = %s, symptoms = %s, chief_complaint = %s, etiology = %s, treatment_plan = %s, diagnosis = %s 
-                    WHERE record_no = 'REC20250501001' OR id = 1
+                    UPDATE medical_records
+                    SET onset_time = %s, duration = %s, symptoms = %s, chief_complaint = %s, etiology = %s, treatment_plan = %s, diagnosis = %s
+                    WHERE id = %s
                 """, (
                     ORIGINAL_RECORD_1['onset_time'],
                     ORIGINAL_RECORD_1['duration'],
@@ -824,13 +962,15 @@ def rollback():
                     ORIGINAL_RECORD_1['chief_complaint'],
                     ORIGINAL_RECORD_1['etiology'],
                     ORIGINAL_RECORD_1['treatment_plan'],
-                    ORIGINAL_RECORD_1['diagnosis']
+                    ORIGINAL_RECORD_1['diagnosis'],
+                    target_id,
                 ))
     finally:
         conn.close()
+    src_note = '动态攻击前快照' if restored_from_snapshot else '静态基准数据'
     return jsonify({
         'code': 200,
-        'message': '✅ [ROLLBACK SUCCESS] 还原完成！病历1 (REC20250501001) 已重置为与 Fabric 链上基线完全一致的原始医疗数据！'
+        'message': f"✅ [ROLLBACK SUCCESS] 还原完成！已依据{src_note}将病历 #{target['id']} ({target['record_no']}) 重置为原始医疗数据！"
     })
 
 @app.route('/api/custom_tamper', methods=['POST'])
@@ -863,7 +1003,8 @@ def custom_tamper():
 
     conn = get_db()
     try:
-        with conn.cursor() as cur:
+        with conn.cursor(pymysql.cursors.DictCursor) as cur:
+            _capture_snapshot_if_absent(cur, rec_id)
             cur.execute(sql, (val, rec_id))
             if cur.rowcount == 0:
                 return jsonify({'code': 404, 'message': f'记录 ID={rec_id} 不存在或值未变更'}), 404
@@ -875,6 +1016,9 @@ def custom_tamper():
     })
 
 if __name__ == '__main__':
+    if _is_production_env():
+        print('[ERROR] 生产环境 (APP_ENV=production) 严禁启动 Tamper Tool 防篡改演练控制台！', file=sys.stderr)
+        sys.exit(1)
     print("=" * 70)
     print(" MedTrust 区块链防篡改攻防演示控制台启动中...")
     print(" 访问地址: http://127.0.0.1:8090")

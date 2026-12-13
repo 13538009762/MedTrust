@@ -135,7 +135,7 @@
     <!-- 影像大图全屏查阅弹窗 -->
     <el-dialog
       v-model="imageModalVisible" :title="imageModalTitle || '医学检验/影像检查原图'"
-      width="860px" top="4vh"
+      width="860px" top="4vh" :lock-scroll="false"
     >
       <div class="text-center p-3">
         <img :src="imageModalUrl"

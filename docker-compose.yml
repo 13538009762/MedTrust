@@ -6,8 +6,9 @@ services:
     command:
       - --default-authentication-plugin=mysql_native_password
       - --character-set-server=utf8mb4
-      - --collation-server=utf8mb4_unicode_ci
+      - --collation-server=utf8mb4_0900_ai_ci
       - --max_connections=500
+    mem_limit: 1g
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: ${MYSQL_DATABASE}
@@ -30,7 +31,8 @@ services:
     image: redis:7.0
     container_name: medtrust-redis
     restart: unless-stopped
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-medtrust_redis_2026_change_me}"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-medtrust_redis_2026_change_me}", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    mem_limit: 384m
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:-medtrust_redis_2026_change_me}
     ports:
@@ -52,6 +54,7 @@ services:
     image: medtrust-ai-agent:2.0
     container_name: medtrust-ai-agent
     restart: unless-stopped
+    mem_limit: 512m
     environment:
       GO_BACKEND_URL: http://backend:8080/api/v1
       JWT_SECRET: ${JWT_SECRET}
@@ -80,6 +83,7 @@ services:
     image: medtrust-backend:2.0
     container_name: medtrust-backend
     restart: unless-stopped
+    mem_limit: 768m
     environment:
       APP_ENV: ${APP_ENV:-demo}
       DB_DSN: "root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/${MYSQL_DATABASE}?charset=utf8mb4&parseTime=True&loc=Local"
@@ -121,6 +125,7 @@ services:
     image: medtrust-frontend:2.0
     container_name: medtrust-frontend
     restart: unless-stopped
+    mem_limit: 256m
     ports:
       - "${FRONTEND_PORT:-5173}:80"
     depends_on:
@@ -134,7 +139,7 @@ services:
 networks:
   medtrust-fabric-net:
     name: medtrust-fabric-net
-    driver: bridge
+    external: true
   medtrust-frontend-net:
     name: medtrust-frontend-net
     driver: bridge

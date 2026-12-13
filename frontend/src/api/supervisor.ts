@@ -1,3 +1,4 @@
+import type { AxiosRequestConfig } from 'axios'
 import client from './client'
 import type {
   ApiEnvelope,
@@ -38,15 +39,22 @@ export function liftDoctorRestrictionApi(data: LiftDoctorRestrictionReq): Promis
   return client.post('/supervisor/lift-doctor-restriction', data)
 }
 
-export function listBlockchainTransactionsApi(page = 1, pageSize = 30): Promise<ApiEnvelope<any>> {
-  return client.get(`/blockchain/transactions?page=${page}&page_size=${pageSize}`)
+export function listBlockchainTransactionsApi(
+  page = 1,
+  pageSize = 30,
+  config?: AxiosRequestConfig
+): Promise<ApiEnvelope<any>> {
+  return client.get(`/blockchain/transactions?page=${page}&page_size=${pageSize}`, config)
 }
 
-export function listAuditLogsApi(params?: {
-  operation_type?: string
-  risk_level?: string
-}): Promise<ApiEnvelope<AuditLog[]>> {
-  return client.get('/audit-logs', { params })
+export function listAuditLogsApi(
+  params?: {
+    operation_type?: string
+    risk_level?: string
+  },
+  config?: AxiosRequestConfig
+): Promise<ApiEnvelope<AuditLog[]>> {
+  return client.get('/audit-logs', { ...config, params })
 }
 
 export function verifyRecordApi(recordId: number): Promise<ApiEnvelope<VerificationResult>> {

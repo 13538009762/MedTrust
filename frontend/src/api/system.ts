@@ -1,3 +1,4 @@
+import type { AxiosRequestConfig } from 'axios'
 import client from './client'
 import type {
   ApiEnvelope,
@@ -12,8 +13,8 @@ import type {
   CreateUserReq,
 } from '@/types'
 
-export function getBlockchainStatusApi(): Promise<ApiEnvelope<BlockchainStatus>> {
-  return client.get('/system/blockchain/status')
+export function getBlockchainStatusApi(config?: AxiosRequestConfig): Promise<ApiEnvelope<BlockchainStatus>> {
+  return client.get('/system/blockchain/status', config)
 }
 
 export function listHospitalsApi(): Promise<ApiEnvelope<Hospital[]>> {

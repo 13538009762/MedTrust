@@ -2,25 +2,42 @@ package repository
 
 import (
 	"log"
+	"sort"
 	"sync"
 	"time"
 )
+
+const defaultMaxCacheEntries = 20000
 
 type memoryCacheItem struct {
 	val      interface{}
 	expireAt time.Time
 }
 
-// MemoryCache 用于在无 Redis 环境下的内存降级容灾实现 (具备惰性淘汰与后台 Ticker 定期回收机制，杜绝内存泄漏)
+// MemoryCache 用于在无 Redis 环境下的内存降级容灾实现 (具备容量上限淘汰、惰性淘汰与后台 Ticker 定期回收机制，杜绝内存泄漏)
 type MemoryCache struct {
-	data      sync.Map
-	stop      chan struct{}
-	closeOnce sync.Once
+	mu         sync.RWMutex
+	items      map[string]memoryCacheItem
+	maxEntries int
+	stop       chan struct{}
+	closeOnce  sync.Once
 }
 
 func NewMemoryCache(cleanInterval time.Duration) *MemoryCache {
+	return NewMemoryCacheWithCap(cleanInterval, defaultMaxCacheEntries)
+}
+
+func NewMemoryCacheWithCap(cleanInterval time.Duration, maxEntries int) *MemoryCache {
+	if cleanInterval <= 0 {
+		cleanInterval = 1 * time.Minute
+	}
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxCacheEntries
+	}
 	c := &MemoryCache{
-		stop: make(chan struct{}),
+		items:      make(map[string]memoryCacheItem),
+		maxEntries: maxEntries,
+		stop:       make(chan struct{}),
 	}
 	go func() {
 		defer func() {
@@ -39,15 +56,14 @@ func NewMemoryCache(cleanInterval time.Duration) *MemoryCache {
 							log.Printf("[MemoryCache] ⚠️ sweep tick panic recovered: %v", r)
 						}
 					}()
+					c.mu.Lock()
 					now := time.Now()
-					c.data.Range(func(k, v interface{}) bool {
-						if item, ok := v.(memoryCacheItem); ok {
-							if now.After(item.expireAt) {
-								c.data.Delete(k)
-							}
+					for k, item := range c.items {
+						if now.After(item.expireAt) {
+							delete(c.items, k)
 						}
-						return true
-					})
+					}
+					c.mu.Unlock()
 				}()
 			case <-c.stop:
 				return
@@ -59,38 +75,91 @@ func NewMemoryCache(cleanInterval time.Duration) *MemoryCache {
 
 var DefaultCache = NewMemoryCache(1 * time.Minute)
 
+func (c *MemoryCache) Len() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.items)
+}
+
 func (c *MemoryCache) Set(key string, val interface{}, ttl time.Duration) {
-	expireAt := time.Now().Add(ttl)
-	c.data.Store(key, memoryCacheItem{val: val, expireAt: expireAt})
+	now := time.Now()
+	expireAt := now.Add(ttl)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.items == nil {
+		c.items = make(map[string]memoryCacheItem)
+	}
+	if _, exists := c.items[key]; !exists && c.maxEntries > 0 && len(c.items) >= c.maxEntries {
+		// 1. 先清理已过期条目
+		for k, item := range c.items {
+			if now.After(item.expireAt) {
+				delete(c.items, k)
+			}
+		}
+		// 2. 仍达容量上限时，批量淘汰最早过期的条目，严控堆内存上限
+		if len(c.items) >= c.maxEntries {
+			type keyExpiry struct {
+				key      string
+				expireAt time.Time
+			}
+			candidates := make([]keyExpiry, 0, len(c.items))
+			for k, item := range c.items {
+				candidates = append(candidates, keyExpiry{key: k, expireAt: item.expireAt})
+			}
+			sort.Slice(candidates, func(i, j int) bool {
+				return candidates[i].expireAt.Before(candidates[j].expireAt)
+			})
+			evictBatch := c.maxEntries / 10
+			if evictBatch < 1 {
+				evictBatch = 1
+			}
+			need := len(c.items) - c.maxEntries + evictBatch
+			if need > len(candidates) {
+				need = len(candidates)
+			}
+			for i := 0; i < need; i++ {
+				delete(c.items, candidates[i].key)
+			}
+		}
+	}
+
+	c.items[key] = memoryCacheItem{val: val, expireAt: expireAt}
 }
 
 func (c *MemoryCache) Get(key string) (interface{}, bool) {
-	v, ok := c.data.Load(key)
-	if !ok {
-		return nil, false
-	}
-	item, ok := v.(memoryCacheItem)
+	c.mu.RLock()
+	item, ok := c.items[key]
+	c.mu.RUnlock()
 	if !ok {
 		return nil, false
 	}
 	if time.Now().After(item.expireAt) {
-		c.data.Delete(key)
+		c.mu.Lock()
+		if cur, exists := c.items[key]; exists && time.Now().After(cur.expireAt) {
+			delete(c.items, key)
+		}
+		c.mu.Unlock()
 		return nil, false
 	}
 	return item.val, true
 }
 
 func (c *MemoryCache) Delete(key string) {
-	c.data.Delete(key)
+	c.mu.Lock()
+	delete(c.items, key)
+	c.mu.Unlock()
 }
 
-// GetAndDelete 原子地取出并删除键 (sync.Map.LoadAndDelete)，供一次性票据等防重放场景使用。
+// GetAndDelete 原子地取出并删除键，供一次性票据等防重放场景使用。
 func (c *MemoryCache) GetAndDelete(key string) (interface{}, bool) {
-	v, ok := c.data.LoadAndDelete(key)
-	if !ok {
-		return nil, false
+	c.mu.Lock()
+	item, ok := c.items[key]
+	if ok {
+		delete(c.items, key)
 	}
-	item, ok := v.(memoryCacheItem)
+	c.mu.Unlock()
 	if !ok {
 		return nil, false
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -183,15 +184,21 @@ func (ctrl *AuthController) UpdateAvatar(c *gin.Context) {
 }
 
 func (ctrl *AuthController) UploadAvatar(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 5<<20)
+	const maxAvatarBytes = 5 << 20
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAvatarBytes+(64<<10))
 	userID := c.GetUint64("user_id")
 	file, err := c.FormFile("avatar")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "请选择要上传的头像图片"})
 		return
 	}
+	defer func() {
+		if c.Request.MultipartForm != nil {
+			_ = c.Request.MultipartForm.RemoveAll()
+		}
+	}()
 
-	if file.Size > 5*1024*1024 {
+	if file.Size > maxAvatarBytes {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "头像文件大小不能超过 5MB"})
 		return
 	}
@@ -203,9 +210,17 @@ func (ctrl *AuthController) UploadAvatar(c *gin.Context) {
 	}
 	defer f.Close()
 
-	buf := make([]byte, file.Size)
-	if _, err := f.Read(buf); err != nil {
+	buf, err := io.ReadAll(io.LimitReader(f, maxAvatarBytes+1))
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "读取图片内容失败"})
+		return
+	}
+	if len(buf) == 0 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "头像文件内容为空"})
+		return
+	}
+	if len(buf) > maxAvatarBytes {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "头像文件大小不能超过 5MB"})
 		return
 	}
 

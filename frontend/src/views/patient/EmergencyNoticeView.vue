@@ -83,7 +83,7 @@
       <el-empty v-else-if="!loadingEvents" description="暂无紧急访问事件通知，您的医疗数据安全在控" />
     </el-card>
 
-    <el-dialog v-model="dialogVisible" title="提出紧急调阅异议投诉" width="min(500px, 92vw)">
+    <el-dialog v-model="dialogVisible" title="提出紧急调阅异议投诉" width="min(500px, 92vw)" :lock-scroll="false">
       <el-form label-width="80px">
         <el-form-item label="异议理由" required>
           <el-input v-model="comment" type="textarea" :rows="3" placeholder="请如实填写您的异议说明（例如：本人当时未在该院就诊、意识清醒未被告知等）..." />

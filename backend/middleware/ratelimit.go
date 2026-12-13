@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
@@ -12,6 +13,22 @@ import (
 )
 
 const maxRateLimitBuckets = 10000
+
+var (
+	rateLimitersMu         sync.Mutex
+	registeredRateLimiters []*MemoryRateLimiter
+)
+
+// StopAllRateLimiters 优雅停止所有由路由注册的限流器后台清理协程
+func StopAllRateLimiters() {
+	rateLimitersMu.Lock()
+	limiters := registeredRateLimiters
+	registeredRateLimiters = nil
+	rateLimitersMu.Unlock()
+	for _, l := range limiters {
+		l.Stop()
+	}
+}
 
 type ipBucket struct {
 	count     int
@@ -85,27 +102,35 @@ func (limiter *MemoryRateLimiter) Allow(ip string) (bool, int, time.Duration) {
 
 	if !exists || now.After(b.resetTime) {
 		if !exists && len(limiter.buckets) >= maxRateLimitBuckets {
-			// 先清扫已过期条目，仍满时淘汰最早过期的桶，严防 IP 伪造攻击耗尽内存
+			// 先清扫已过期条目；仍满时单次批量淘汰 5% 最早过期的桶，避免 O(N^2) 退化并防止内存膨胀
 			for k, item := range limiter.buckets {
 				if now.After(item.resetTime) {
 					delete(limiter.buckets, k)
 				}
 			}
-			for len(limiter.buckets) >= maxRateLimitBuckets {
-				var oldestIP string
-				var earliest time.Time
-				first := true
+			if len(limiter.buckets) >= maxRateLimitBuckets {
+				type kv struct {
+					ip    string
+					reset time.Time
+				}
+				items := make([]kv, 0, len(limiter.buckets))
 				for k, item := range limiter.buckets {
-					if first || item.resetTime.Before(earliest) {
-						earliest = item.resetTime
-						oldestIP = k
-						first = false
-					}
+					items = append(items, kv{ip: k, reset: item.resetTime})
 				}
-				if oldestIP == "" {
-					break
+				sort.Slice(items, func(i, j int) bool {
+					return items[i].reset.Before(items[j].reset)
+				})
+				evictBatch := maxRateLimitBuckets / 20
+				if evictBatch < 1 {
+					evictBatch = 1
 				}
-				delete(limiter.buckets, oldestIP)
+				need := len(limiter.buckets) - maxRateLimitBuckets + evictBatch
+				if need > len(items) {
+					need = len(items)
+				}
+				for i := 0; i < need; i++ {
+					delete(limiter.buckets, items[i].ip)
+				}
 			}
 		}
 		limiter.buckets[ip] = &ipBucket{
@@ -131,6 +156,9 @@ func (limiter *MemoryRateLimiter) Allow(ip string) (bool, int, time.Duration) {
 // RateLimitMiddleware 基于客户端 IP 的限流中间件 (防暴力破解与 API 洪水攻击)
 func RateLimitMiddleware(limit int, window time.Duration) gin.HandlerFunc {
 	limiter := NewMemoryRateLimiter(limit, window)
+	rateLimitersMu.Lock()
+	registeredRateLimiters = append(registeredRateLimiters, limiter)
+	rateLimitersMu.Unlock()
 
 	return func(c *gin.Context) {
 		ip := c.ClientIP()

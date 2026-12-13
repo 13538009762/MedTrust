@@ -3,6 +3,15 @@ version: '3.7'
 networks:
   medtrust-fabric-net:
     name: medtrust-fabric-net
+    external: true
+
+volumes:
+  medtrust-fabric-orderer-data:
+    name: medtrust-fabric-orderer-data
+  medtrust-fabric-peer0-org1-data:
+    name: medtrust-fabric-peer0-org1-data
+  medtrust-fabric-peer0-org2-data:
+    name: medtrust-fabric-peer0-org2-data
 
 services:
   orderer.example.com:
@@ -31,9 +40,14 @@ services:
     volumes:
       - ./crypto-config/ordererOrganizations/example.com/orderers/orderer.example.com/msp:/var/hyperledger/orderer/msp
       - ./crypto-config/ordererOrganizations/example.com/orderers/orderer.example.com/tls:/var/hyperledger/orderer/tls
+      - medtrust-fabric-orderer-data:/var/hyperledger/production/orderer
     ports:
-      - "7050:7050"
-      - "7053:7053"
+      - "127.0.0.1:7050:7050"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/7050'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - medtrust-fabric-net
 
@@ -64,8 +78,14 @@ services:
       - /var/run/docker.sock:/host/var/run/docker.sock
       - ./crypto-config/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/msp:/etc/hyperledger/fabric/msp
       - ./crypto-config/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/tls:/etc/hyperledger/fabric/tls
+      - medtrust-fabric-peer0-org1-data:/var/hyperledger/production
     ports:
-      - "7051:7051"
+      - "127.0.0.1:7051:7051"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/7051'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - medtrust-fabric-net
 
@@ -96,8 +116,14 @@ services:
       - /var/run/docker.sock:/host/var/run/docker.sock
       - ./crypto-config/peerOrganizations/org2.example.com/peers/peer0.org2.example.com/msp:/etc/hyperledger/fabric/msp
       - ./crypto-config/peerOrganizations/org2.example.com/peers/peer0.org2.example.com/tls:/etc/hyperledger/fabric/tls
+      - medtrust-fabric-peer0-org2-data:/var/hyperledger/production
     ports:
-      - "9051:9051"
+      - "127.0.0.1:9051:9051"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9051'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - medtrust-fabric-net
 

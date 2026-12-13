@@ -1,6 +1,7 @@
 package blockchain
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,13 +13,16 @@ import (
 	"time"
 )
 
+const maxInMemoryHistory = 10000
+
 // MockLedgerService 高仿真本地区块链账本引擎 (满足无 Docker 容器环境下的答辩与单测演示)
 type MockLedgerService struct {
-	ledgerDir     string
-	currentHeight uint64
-	stateStore    map[string]string
-	history       []ChainRecord
-	mu            sync.RWMutex
+	ledgerDir      string
+	currentHeight  uint64
+	stateStore     map[string]string
+	history        []ChainRecord
+	totalCommitted int
+	mu             sync.RWMutex
 }
 
 // 保持向前兼容别名
@@ -87,54 +91,77 @@ func (l *MockLedgerService) GetBlockchainStatus() BlockchainStatusDTO {
 	}
 }
 
+func (l *MockLedgerService) appendHistoryLocked(rec ChainRecord) {
+	l.totalCommitted++
+	l.history = append(l.history, rec)
+	if len(l.history) > maxInMemoryHistory {
+		trimmed := make([]ChainRecord, maxInMemoryHistory)
+		copy(trimmed, l.history[len(l.history)-maxInMemoryHistory:])
+		l.history = trimmed
+	}
+}
+
+func (l *MockLedgerService) applyLoadedRecordLocked(rec ChainRecord) {
+	if rec.BlockHeight > l.currentHeight {
+		l.currentHeight = rec.BlockHeight
+	}
+	payloadBytes, _ := json.Marshal(rec.Payload)
+	l.stateStore[rec.AssetID] = string(payloadBytes)
+	l.appendHistoryLocked(rec)
+}
+
 func (l *MockLedgerService) load() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	// 1. 兼容加载历史全量 JSON 文件
 	historyFile := filepath.Join(l.ledgerDir, "ledger_history.json")
 	if data, err := os.ReadFile(historyFile); err == nil {
 		var list []ChainRecord
 		if err := json.Unmarshal(data, &list); err == nil {
-			l.history = list
-			if len(list) > 0 {
-				l.currentHeight = list[len(list)-1].BlockHeight
-			}
 			for _, rec := range list {
-				payloadBytes, _ := json.Marshal(rec.Payload)
-				l.stateStore[rec.AssetID] = string(payloadBytes)
+				l.applyLoadedRecordLocked(rec)
+			}
+		}
+	}
+
+	// 2. 加载追加写 NDJSON 日志 (ledger_history.jsonl)
+	jsonlFile := filepath.Join(l.ledgerDir, "ledger_history.jsonl")
+	if f, err := os.Open(jsonlFile); err == nil {
+		defer f.Close()
+		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var rec ChainRecord
+			if uErr := json.Unmarshal([]byte(line), &rec); uErr == nil {
+				l.applyLoadedRecordLocked(rec)
 			}
 		}
 	}
 }
 
-func (l *MockLedgerService) persist() {
+// appendRecord 采用 O(1) 仅追加写入 NDJSON，彻底消除全量重写 ledger_history.json 的 O(N^2) I/O 退化
+func (l *MockLedgerService) appendRecord(rec ChainRecord) {
 	if l.ledgerDir == "" {
 		return
 	}
 	_ = os.MkdirAll(l.ledgerDir, 0755)
-	historyFile := filepath.Join(l.ledgerDir, "ledger_history.json")
-	data, err := json.MarshalIndent(l.history, "", "  ")
+	line, err := json.Marshal(rec)
 	if err != nil {
 		return
 	}
-	// 原子落盘：先写同目录临时文件再 Rename，防止进程崩溃截断损坏 ledger_history.json
-	tmpFile, err := os.CreateTemp(l.ledgerDir, "ledger_history_*.tmp")
+	line = append(line, '\n')
+	jsonlFile := filepath.Join(l.ledgerDir, "ledger_history.jsonl")
+	f, err := os.OpenFile(jsonlFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		return
 	}
-	tmpPath := tmpFile.Name()
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return
-	}
-	_ = tmpFile.Sync()
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return
-	}
-	if err := os.Rename(tmpPath, historyFile); err != nil {
-		_ = os.Remove(tmpPath)
-	}
+	_, _ = f.Write(line)
+	_ = f.Close()
 }
 
 func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[string]interface{}) (txID string, height uint64, err error) {
@@ -155,10 +182,10 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 		Payload:     payload,
 	}
 
-	l.history = append(l.history, rec)
+	l.appendHistoryLocked(rec)
 	payloadBytes, _ := json.Marshal(payload)
 	l.stateStore[assetID] = string(payloadBytes)
-	l.persist()
+	l.appendRecord(rec)
 	recorder := TxRecorder
 	l.mu.Unlock()
 
@@ -187,7 +214,11 @@ func (l *MockLedgerService) QueryAsset(assetID string) (map[string]interface{}, 
 func (l *MockLedgerService) GetStats() (totalTx int, currentHeight uint64) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return len(l.history) + 24, l.currentHeight
+	total := l.totalCommitted
+	if len(l.history) > total {
+		total = len(l.history)
+	}
+	return total + 24, l.currentHeight
 }
 
 func (l *MockLedgerService) GetHistory(assetID string) ([]ChainRecord, error) {

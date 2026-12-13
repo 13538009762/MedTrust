@@ -1,8 +1,10 @@
 package blockchain
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -227,4 +229,103 @@ func TestFabricGateway_ConcurrentReadAndClose(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestMockLedgerService_JSONLPersistenceAndCap(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// Seed a legacy ledger_history.json entry before loading
+	legacy := []ChainRecord{
+		{
+			TxID:        "tx-legacy-01",
+			BlockHeight: 150,
+			Timestamp:   time.Now().Format(time.RFC3339),
+			AssetType:   "MEDICAL_RECORD",
+			AssetID:     "REC_LEGACY_01",
+			Payload:     map[string]interface{}{"clinical_hash": "hash-legacy-01"},
+		},
+	}
+	rawLegacy, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal legacy failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tempDir, "ledger_history.json"), rawLegacy, 0644); err != nil {
+		t.Fatalf("write legacy failed: %v", err)
+	}
+
+	mock := &MockLedgerService{
+		ledgerDir:     tempDir,
+		currentHeight: 100,
+		stateStore:    make(map[string]string),
+		history:       make([]ChainRecord, 0),
+	}
+	mock.load()
+	if _, ok := mock.QueryAsset("REC_LEGACY_01"); !ok {
+		t.Fatalf("expected legacy asset REC_LEGACY_01 loaded")
+	}
+
+	// Commit new record: must append to ledger_history.jsonl without rewriting ledger_history.json
+	_, height, err := mock.CommitAsset("MEDICAL_RECORD", "REC_JSONL_02", map[string]interface{}{"clinical_hash": "hash-jsonl-02"})
+	if err != nil || height != 151 {
+		t.Fatalf("unexpected commit result: height=%d err=%v", height, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(tempDir, "ledger_history.jsonl")); statErr != nil {
+		t.Fatalf("expected ledger_history.jsonl to exist: %v", statErr)
+	}
+
+	// Reload in fresh instance and confirm both legacy + jsonl entries are present
+	reloaded := &MockLedgerService{
+		ledgerDir:     tempDir,
+		currentHeight: 100,
+		stateStore:    make(map[string]string),
+		history:       make([]ChainRecord, 0),
+	}
+	reloaded.load()
+	if val, ok := reloaded.QueryAsset("REC_JSONL_02"); !ok || val["clinical_hash"] != "hash-jsonl-02" {
+		t.Fatalf("expected REC_JSONL_02 restored from jsonl, got ok=%v val=%v", ok, val)
+	}
+	if totalTx, curH := reloaded.GetStats(); curH != 151 || totalTx != 2+24 {
+		t.Fatalf("unexpected stats after reload: totalTx=%d curH=%d", totalTx, curH)
+	}
+
+	// Verify in-memory history cap trimming when hitting maxInMemoryHistory
+	mock.mu.Lock()
+	mock.history = make([]ChainRecord, maxInMemoryHistory)
+	mock.totalCommitted = maxInMemoryHistory
+	mock.mu.Unlock()
+	if _, _, err := mock.CommitAsset("MEDICAL_RECORD", "REC_CAP_03", map[string]interface{}{"k": "v"}); err != nil {
+		t.Fatalf("commit at cap failed: %v", err)
+	}
+	mock.mu.RLock()
+	histLen := len(mock.history)
+	committed := mock.totalCommitted
+	mock.mu.RUnlock()
+	if histLen != maxInMemoryHistory {
+		t.Fatalf("expected in-memory history capped at %d, got %d", maxInMemoryHistory, histLen)
+	}
+	if committed != maxInMemoryHistory+1 {
+		t.Fatalf("expected totalCommitted=%d, got %d", maxInMemoryHistory+1, committed)
+	}
+}
+
+func TestFabricGateway_CloseBlocksReconnectAndNilHistorySafe(t *testing.T) {
+	offlineCfg := FabricGatewayConfig{
+		Mode:         "fabric",
+		Enabled:      true,
+		PeerEndpoint: "127.0.0.1:19997",
+		GatewayPeer:  "peer0.org1.example.com",
+		MSPID:        "Org1MSP",
+		ChannelID:    "medicalchannel",
+		ChaincodeID:  "medical_contract",
+		TLSCertPath:  "non_existent_tls.crt",
+		CertPath:     "non_existent_cert.crt",
+		KeyPath:      "non_existent_key.pem",
+	}
+	gateway := NewFabricGatewayService(offlineCfg)
+	if err := gateway.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if err := gateway.tryConnect(); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("expected closed error after Close(), got: %v", err)
+	}
 }

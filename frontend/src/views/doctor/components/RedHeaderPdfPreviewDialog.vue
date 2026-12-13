@@ -4,6 +4,7 @@
     :model-value="visible"
     width="min(1040px, 94vw)"
     top="2vh"
+    :lock-scroll="false"
     :close-on-click-modal="false"
     class="pdf-preview-dialog"
     @update:model-value="$emit('update:visible', $event)"

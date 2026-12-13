@@ -71,37 +71,63 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 		data.CreatedAt = time.Now()
 	}
 
-	// 构造 PDF 内容流 (Content Stream)
-	var stream bytes.Buffer
-
-	// 页面尺寸 A4: 595.28 x 841.89 pt
-	// 顶部边距 y = 800, 左边距 x = 40, 可用宽度 515 pt
-
-	// 1. 顶部 Header 装饰条与背景
-	stream.WriteString("q\n")
-	// 深蓝标题栏矩形 (x=40, y=780, w=515, h=42)
-	stream.WriteString("0.09 0.28 0.58 rg\n")
-	stream.WriteString("40 780 515 42 re f\n")
-	// 浅蓝边框线
-	stream.WriteString("0.2 0.45 0.75 RG 1.5 w\n")
-	stream.WriteString("40 780 515 42 re S\n")
-	stream.WriteString("Q\n")
-
-	// 标题文字 (白色)
-	stream.WriteString("BT\n")
-	stream.WriteString("1 1 1 rg\n")
-	stream.WriteString("/F2 15 Tf\n")
-	stream.WriteString("55 795 Td\n")
-	stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("【%s】临床规范电子病历存证凭据", data.HospitalName)))
-	stream.WriteString(" Tj\nET\n")
-
-	// 页面主体外框
-	stream.WriteString("q\n")
-	stream.WriteString("0.85 0.88 0.92 RG 1 w\n")
-	stream.WriteString("40 50 515 720 re S\n")
-	stream.WriteString("Q\n")
-
+	// 构造多页 PDF 内容流 (Content Streams)
+	var pages []*bytes.Buffer
+	var stream *bytes.Buffer
 	curY := 760
+
+	startPage := func(isFirst bool) {
+		stream = &bytes.Buffer{}
+		pages = append(pages, stream)
+
+		if isFirst {
+			// 首页深蓝标题栏矩形 (x=40, y=780, w=515, h=42)
+			stream.WriteString("q\n")
+			stream.WriteString("0.09 0.28 0.58 rg\n")
+			stream.WriteString("40 780 515 42 re f\n")
+			stream.WriteString("0.2 0.45 0.75 RG 1.5 w\n")
+			stream.WriteString("40 780 515 42 re S\n")
+			stream.WriteString("Q\n")
+
+			// 标题文字 (白色)
+			stream.WriteString("BT\n1 1 1 rg\n/F2 15 Tf\n55 795 Td\n")
+			stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("【%s】临床规范电子病历存证凭据", data.HospitalName)))
+			stream.WriteString(" Tj\nET\n")
+
+			// 首页主体外框
+			stream.WriteString("q\n0.85 0.88 0.92 RG 1 w\n40 50 515 720 re S\nQ\n")
+			curY = 760
+			return
+		}
+
+		// 续页简洁标题栏 (x=40, y=792, w=515, h=26)
+		stream.WriteString("q\n")
+		stream.WriteString("0.09 0.28 0.58 rg\n")
+		stream.WriteString("40 792 515 26 re f\n")
+		stream.WriteString("0.2 0.45 0.75 RG 1 w\n")
+		stream.WriteString("40 792 515 26 re S\n")
+		stream.WriteString("Q\n")
+
+		contTitle := fmt.Sprintf("【%s】临床规范电子病历存证凭据（续页）", data.HospitalName)
+		if data.RecordNo != "" {
+			contTitle = fmt.Sprintf("%s - %s", contTitle, data.RecordNo)
+		}
+		stream.WriteString("BT\n1 1 1 rg\n/F2 11 Tf\n55 801 Td\n")
+		stream.WriteString(encodeUTF16BEHex(contTitle))
+		stream.WriteString(" Tj\nET\n")
+
+		// 续页主体外框
+		stream.WriteString("q\n0.85 0.88 0.92 RG 1 w\n40 50 515 735 re S\nQ\n")
+		curY = 778
+	}
+
+	ensureSpace := func(needed int) {
+		if curY-needed < 68 {
+			startPage(false)
+		}
+	}
+
+	startPage(true)
 
 	// 辅助绘制水平分割线
 	drawHLine := func(y int) {
@@ -110,6 +136,7 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 
 	// 辅助绘制区块小标题
 	drawSectionTitle := func(title string) {
+		ensureSpace(44)
 		curY -= 18
 		stream.WriteString("q 0.94 0.96 0.98 rg 45 " + fmt.Sprintf("%d", curY-4) + " 505 18 re f Q\n")
 		stream.WriteString("BT\n0.09 0.28 0.58 rg\n/F2 10 Tf\n")
@@ -121,6 +148,7 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 
 	// 辅助输出键值对单行
 	drawRow2 := func(k1, v1, k2, v2 string) {
+		ensureSpace(18)
 		curY -= 15
 		stream.WriteString("BT\n0.2 0.2 0.2 rg\n/F2 8.5 Tf\n")
 		stream.WriteString(fmt.Sprintf("52 %d Td\n", curY))
@@ -135,31 +163,52 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 		}
 	}
 
-	// 辅助输出换行长文本
+	// 辅助输出换行长文本（支持换行符与自动分页）
 	drawLongText := func(label, content string) {
 		if content == "" {
 			content = "无特殊记录 / 暂缺"
 		}
+		ensureSpace(32)
 		curY -= 15
 		stream.WriteString("BT\n0.15 0.15 0.15 rg\n/F2 8.5 Tf\n")
 		stream.WriteString(fmt.Sprintf("52 %d Td\n", curY))
 		stream.WriteString(encodeUTF16BEHex(label + ": "))
 		stream.WriteString(" Tj\nET\n")
 
-		// 字符折行 (每行约 36 个汉字 / 72 个英文字符)
-		runes := []rune(content)
-		maxPerLine := 36
-		for i := 0; i < len(runes); i += maxPerLine {
-			end := i + maxPerLine
-			if end > len(runes) {
-				end = len(runes)
+		normalized := strings.ReplaceAll(content, "\r\n", "\n")
+		paragraphs := strings.Split(normalized, "\n")
+		// 按显示宽度折行 (每行约 36 个汉字 / 72 个 ASCII 字符)
+		const maxUnitsPerLine = 72
+		for _, para := range paragraphs {
+			runes := []rune(para)
+			if len(runes) == 0 {
+				ensureSpace(16)
+				curY -= 10
+				continue
 			}
-			chunk := string(runes[i:end])
-			curY -= 13
-			stream.WriteString("BT\n0.25 0.25 0.25 rg\n/F2 8 Tf\n")
-			stream.WriteString(fmt.Sprintf("65 %d Td\n", curY))
-			stream.WriteString(encodeUTF16BEHex(chunk))
-			stream.WriteString(" Tj\nET\n")
+			for start := 0; start < len(runes); {
+				units := 0
+				end := start
+				for end < len(runes) {
+					w := 2
+					if runes[end] <= 0x7F {
+						w = 1
+					}
+					if end > start && units+w > maxUnitsPerLine {
+						break
+					}
+					units += w
+					end++
+				}
+				chunk := string(runes[start:end])
+				ensureSpace(16)
+				curY -= 13
+				stream.WriteString("BT\n0.25 0.25 0.25 rg\n/F2 8 Tf\n")
+				stream.WriteString(fmt.Sprintf("65 %d Td\n", curY))
+				stream.WriteString(encodeUTF16BEHex(chunk))
+				stream.WriteString(" Tj\nET\n")
+				start = end
+			}
 		}
 	}
 
@@ -194,13 +243,15 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 
 	// 4. 区块链分布式账本与 IPFS 存证凭据
 	drawSectionTitle("三、区块链分布式账本与密码学存证背书")
+	ensureSpace(24)
 	stream.WriteString("BT\n0.05 0.45 0.25 rg\n/F2 8.5 Tf\n")
 	stream.WriteString(fmt.Sprintf("52 %d Td\n", curY-14))
 	stream.WriteString(encodeUTF16BEHex("● 联盟链网络: Hyperledger Fabric 2.5 (通道: medicalchannel, 合约: medical_contract, 加密: AES-256-GCM AAD)"))
 	stream.WriteString(" Tj\nET\n")
 	curY -= 15
 
-	drawRow2("存证交易 TxID:", data.FabricTxID, "区块高度:", fmt.Sprintf("#%d", data.BlockHeight))
+	drawRow2("存证区块高度:", fmt.Sprintf("#%d", data.BlockHeight), "", "")
+	drawLongText("存证交易 TxID", data.FabricTxID)
 	drawLongText("IPFS 密文寻址 CID", data.IPFSCID)
 	drawLongText("原始附件哈希 (FileHash)", data.FileHash)
 	drawLongText("临床综合摘要哈希 (ClinicalHash)", data.ClinicalHash)
@@ -209,6 +260,7 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 
 	// 5. 防伪声明与电子防伪签章
 	drawSectionTitle("四、电子防伪与安全验真声明")
+	ensureSpace(38)
 	stream.WriteString("BT\n0.4 0.4 0.4 rg\n/F2 7.5 Tf\n")
 	stream.WriteString(fmt.Sprintf("52 %d Td\n", curY-12))
 	stream.WriteString(encodeUTF16BEHex("1. 本凭证由 MedTrust 平台基于国密及国际密码学算法生成，具有不可篡改与防抵赖特性。"))
@@ -220,6 +272,7 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 	curY -= 26
 
 	// 签章栏
+	ensureSpace(42)
 	stream.WriteString("BT\n0.09 0.28 0.58 rg\n/F2 8.5 Tf\n")
 	stream.WriteString(fmt.Sprintf("340 %d Td\n", curY-14))
 	stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("出具医生电子签章: %s", data.DoctorName)))
@@ -230,11 +283,18 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 	stream.WriteString(encodeUTF16BEHex(fmt.Sprintf("签发时间: %s", time.Now().Format("2006-01-02 15:04:05"))))
 	stream.WriteString(" Tj\nET\n")
 
-	contentBytes := stream.Bytes()
+	totalPages := len(pages)
+	for idx, p := range pages {
+		p.WriteString("BT\n0.45 0.45 0.45 rg\n/F2 8 Tf\n")
+		p.WriteString("265 32 Td\n")
+		p.WriteString(encodeUTF16BEHex(fmt.Sprintf("第 %d / %d 页", idx+1, totalPages)))
+		p.WriteString(" Tj\nET\n")
+	}
 
-	// 组装完整的标准 PDF 1.4 对象体系
+	// 组装完整的多页标准 PDF 1.4 对象体系
+	totalObjs := 6 + 2*totalPages
 	var pdf bytes.Buffer
-	offsets := make([]int, 9) // 对象 1 到 8
+	offsets := make([]int, totalObjs+1) // 对象 1 到 totalObjs
 
 	pdf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
 
@@ -243,51 +303,63 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 	pdf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
 
 	// 2 0 obj: Pages
+	var kidsBuilder strings.Builder
+	for i := 0; i < totalPages; i++ {
+		if i > 0 {
+			kidsBuilder.WriteByte(' ')
+		}
+		kidsBuilder.WriteString(fmt.Sprintf("%d 0 R", 7+2*i))
+	}
 	offsets[2] = pdf.Len()
-	pdf.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+	pdf.WriteString(fmt.Sprintf("2 0 obj\n<< /Type /Pages /Kids [%s] /Count %d >>\nendobj\n", kidsBuilder.String(), totalPages))
 
-	// 3 0 obj: Page
+	// 3 0 obj: Font F1 (Standard Helvetica)
 	offsets[3] = pdf.Len()
-	pdf.WriteString("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] ")
-	pdf.WriteString("/Resources << /Font << /F1 4 0 R /F2 5 0 R >> /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] >> ")
-	pdf.WriteString("/Contents 6 0 R >>\nendobj\n")
+	pdf.WriteString("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
 
-	// 4 0 obj: Font F1 (Standard Helvetica)
+	// 4 0 obj: Font F2 (STSong-Light Type0 CID Font with UniGB-UTF16-H)
 	offsets[4] = pdf.Len()
-	pdf.WriteString("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+	pdf.WriteString("4 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UTF16-H /DescendantFonts [5 0 R] >>\nendobj\n")
 
-	// 5 0 obj: Font F2 (STSong-Light Type0 CID Font with UniGB-UTF16-H)
+	// 5 0 obj: Descendant CIDFont
 	offsets[5] = pdf.Len()
-	pdf.WriteString("5 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UTF16-H /DescendantFonts [7 0 R] >>\nendobj\n")
-
-	// 6 0 obj: Contents Stream
-	offsets[6] = pdf.Len()
-	pdf.WriteString(fmt.Sprintf("6 0 obj\n<< /Length %d >>\nstream\n", len(contentBytes)))
-	pdf.Write(contentBytes)
-	pdf.WriteString("\nendstream\nendobj\n")
-
-	// 7 0 obj: Descendant CIDFont
-	offsets[7] = pdf.Len()
-	pdf.WriteString("7 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /STSong-Light ")
+	pdf.WriteString("5 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /STSong-Light ")
 	pdf.WriteString("/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> ")
-	pdf.WriteString("/FontDescriptor 8 0 R /DW 1000 >>\nendobj\n")
+	pdf.WriteString("/FontDescriptor 6 0 R /DW 1000 >>\nendobj\n")
 
-	// 8 0 obj: FontDescriptor
-	offsets[8] = pdf.Len()
-	pdf.WriteString("8 0 obj\n<< /Type /FontDescriptor /FontName /STSong-Light /Flags 32 /ItalicAngle 0 ")
+	// 6 0 obj: FontDescriptor
+	offsets[6] = pdf.Len()
+	pdf.WriteString("6 0 obj\n<< /Type /FontDescriptor /FontName /STSong-Light /Flags 32 /ItalicAngle 0 ")
 	pdf.WriteString("/Ascent 880 /Descent -120 /CapHeight 880 /StemV 80 >>\nendobj\n")
+
+	// 7..totalObjs: Page + Content stream pairs
+	for i := 0; i < totalPages; i++ {
+		pageObjID := 7 + 2*i
+		contentObjID := pageObjID + 1
+		contentBytes := pages[i].Bytes()
+
+		offsets[pageObjID] = pdf.Len()
+		pdf.WriteString(fmt.Sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] ", pageObjID))
+		pdf.WriteString("/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] >> ")
+		pdf.WriteString(fmt.Sprintf("/Contents %d 0 R >>\nendobj\n", contentObjID))
+
+		offsets[contentObjID] = pdf.Len()
+		pdf.WriteString(fmt.Sprintf("%d 0 obj\n<< /Length %d >>\nstream\n", contentObjID, len(contentBytes)))
+		pdf.Write(contentBytes)
+		pdf.WriteString("\nendstream\nendobj\n")
+	}
 
 	// xref table
 	xrefOffset := pdf.Len()
 	pdf.WriteString("xref\n")
-	pdf.WriteString("0 9\n")
+	pdf.WriteString(fmt.Sprintf("0 %d\n", totalObjs+1))
 	pdf.WriteString("0000000000 65535 f \n")
-	for i := 1; i <= 8; i++ {
+	for i := 1; i <= totalObjs; i++ {
 		pdf.WriteString(fmt.Sprintf("%010d 00000 n \n", offsets[i]))
 	}
 
 	// trailer
-	pdf.WriteString("trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n")
+	pdf.WriteString(fmt.Sprintf("trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n", totalObjs+1))
 	pdf.WriteString(fmt.Sprintf("%d\n%%%%EOF\n", xrefOffset))
 
 	return pdf.Bytes(), nil

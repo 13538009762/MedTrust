@@ -275,6 +275,7 @@
       v-model="editVisible" 
       width="540px"
       class="personal-edit-dialog"
+      :lock-scroll="false"
       :close-on-click-modal="false"
       @close="editFormRef?.clearValidate()"
     >
@@ -312,7 +313,12 @@
         </el-form-item>
 
         <el-form-item v-if="auth.user?.role === 'doctor' || auth.user?.role === 'admin'" label="专业职称 / 资质级别">
-          <el-input v-model="editForm.title" placeholder="如：主任医师、副主任医师、主治医师" />
+          <el-input
+            v-model="editForm.title"
+            :disabled="auth.user?.role === 'doctor'"
+            placeholder="如：主任医师、副主任医师、主治医师"
+          />
+          <div v-if="auth.user?.role === 'doctor'" class="form-tip">执业职称涉及跨科室专家会诊权限，由医院管理员统一核定，不可自行修改</div>
         </el-form-item>
       </el-form>
 
@@ -330,6 +336,7 @@
       v-model="passVisible" 
       width="460px"
       class="personal-pass-dialog"
+      :lock-scroll="false"
       :close-on-click-modal="false"
       @close="resetPassForm"
     >
@@ -379,6 +386,7 @@
       v-model="medicalKeyVisible" 
       width="480px"
       class="personal-pass-dialog"
+      :lock-scroll="false"
       :close-on-click-modal="false"
       @close="resetMedicalKeyForm"
     >
@@ -437,6 +445,7 @@
       v-model="avatarDialogVisible"
       width="640px"
       class="personal-avatar-dialog"
+      :lock-scroll="false"
       :close-on-click-modal="false"
       destroy-on-close
     >

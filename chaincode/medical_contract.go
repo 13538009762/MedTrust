@@ -48,6 +48,38 @@ func stampIdentityFromContext(ctx contractapi.TransactionContextInterface, endor
 	return nil
 }
 
+const (
+	maxAuditScanLimit    = 500
+	auditRecordIndexName = "audit~record~log"
+)
+
+// isAuthorizedEmergencyAuditor 校验调用方是否具备监管审计权限，禁止普通医院节点越权自批自己的破窗事件
+func isAuthorizedEmergencyAuditor(ctx contractapi.TransactionContextInterface) (string, string, error) {
+	var mspID, clientID string
+	if err := stampIdentityFromContext(ctx, &mspID, &clientID); err != nil {
+		return "", "", err
+	}
+	if role, found, attrErr := ctx.GetClientIdentity().GetAttributeValue("role"); attrErr == nil && found && role != "" {
+		cleanRole := strings.ToLower(strings.TrimSpace(role))
+		if cleanRole != "supervisor" && cleanRole != "admin" {
+			return "", "", fmt.Errorf("客户端角色 %q 无权执行破窗监管裁决（仅限 supervisor/admin）", role)
+		}
+	}
+	switch mspID {
+	case "Org1MSP", "RegulatorMSP", "SupervisorMSP", "AdminMSP":
+		return mspID, clientID, nil
+	default:
+		return "", "", fmt.Errorf("组织 MSP %q 无权修改紧急破窗监管裁决状态", mspID)
+	}
+}
+
+// PaginatedAuditResult 分页审计日志查询结果
+type PaginatedAuditResult struct {
+	Records      []*AuditLog `json:"records"`
+	Bookmark     string      `json:"bookmark"`
+	FetchedCount int32       `json:"fetched_count"`
+}
+
 // MedicalContract 医疗数据存证与共享控制智能合约
 type MedicalContract struct {
 	contractapi.Contract
@@ -117,8 +149,11 @@ type AuthorizationRecord struct {
 	ExpireTime string `json:"expire_time,omitempty" metadata:",optional"`
 
 	// WP-11: 链码侧调用者证书身份强绑定，客户端载荷无法伪造归属
-	EndorserMSPID    string `json:"endorser_msp_id,omitempty" metadata:",optional"`
-	ClientIdentityID string `json:"client_identity_id,omitempty" metadata:",optional"`
+	EndorserMSPID     string `json:"endorser_msp_id,omitempty" metadata:",optional"`
+	ClientIdentityID  string `json:"client_identity_id,omitempty" metadata:",optional"`
+	RevokedByMSPID    string `json:"revoked_by_msp_id,omitempty" metadata:",optional"`
+	RevokedByIdentity string `json:"revoked_by_identity,omitempty" metadata:",optional"`
+	RevokeTime        string `json:"revoke_time,omitempty" metadata:",optional"`
 }
 
 // EmergencyAccessRecord 紧急破窗访问上链凭据
@@ -138,8 +173,10 @@ type EmergencyAccessRecord struct {
 	AuditTime    string `json:"audit_time,omitempty" metadata:",optional"`
 
 	// WP-11: 链码侧调用者证书身份强绑定
-	EndorserMSPID    string `json:"endorser_msp_id,omitempty" metadata:",optional"`
-	ClientIdentityID string `json:"client_identity_id,omitempty" metadata:",optional"`
+	EndorserMSPID     string `json:"endorser_msp_id,omitempty" metadata:",optional"`
+	ClientIdentityID  string `json:"client_identity_id,omitempty" metadata:",optional"`
+	AuditedByMSPID    string `json:"audited_by_msp_id,omitempty" metadata:",optional"`
+	AuditedByIdentity string `json:"audited_by_identity,omitempty" metadata:",optional"`
 }
 
 // AuditRecord 全局不可篡改审计凭据
@@ -269,34 +306,44 @@ func (c *MedicalContract) RevokeAuthorizationRecord(ctx contractapi.TransactionC
 	}
 
 	var auth AuthorizationRecord
-	if err := json.Unmarshal(authBytes, &auth); err != nil {
-		// 兼容早期 Authorization JSON 结构迁移
+	unmarshalErr := json.Unmarshal(authBytes, &auth)
+	if unmarshalErr != nil || strings.TrimSpace(auth.AuthNo) == "" {
+		// 兼容早期 Authorization JSON 结构迁移（避免 Go json.Unmarshal 静默清空 auth_no/target_id）
 		var legacy Authorization
 		if legErr := json.Unmarshal(authBytes, &legacy); legErr != nil {
-			return fmt.Errorf("反序列化授权条目 %s 失败: %v", authNo, err)
+			if unmarshalErr != nil {
+				return fmt.Errorf("反序列化授权条目 %s 失败: %v", authNo, unmarshalErr)
+			}
+			return fmt.Errorf("反序列化旧版授权条目 %s 失败: %v", authNo, legErr)
 		}
-		auth = AuthorizationRecord{
-			AuthNo:     legacy.AuthorizationID,
-			PatientID:  legacy.PatientID,
-			TargetType: "DOCTOR",
-			TargetID:   legacy.DoctorID,
-			HospitalID: legacy.HospitalID,
-			Scope:      legacy.AuthorizationScope,
-			ExpireTime: legacy.ExpireTime,
-			Status:     legacy.Status,
+		if strings.TrimSpace(legacy.AuthorizationID) != "" || strings.TrimSpace(legacy.DoctorID) != "" {
+			auth = AuthorizationRecord{
+				AuthNo:           legacy.AuthorizationID,
+				PatientID:        legacy.PatientID,
+				TargetType:       "DOCTOR",
+				TargetID:         legacy.DoctorID,
+				HospitalID:       legacy.HospitalID,
+				Scope:            legacy.AuthorizationScope,
+				ExpireTime:       legacy.ExpireTime,
+				Status:           legacy.Status,
+				EndorserMSPID:    auth.EndorserMSPID,
+				ClientIdentityID: auth.ClientIdentityID,
+			}
 		}
-		if auth.AuthNo == "" {
+		if strings.TrimSpace(auth.AuthNo) == "" {
 			auth.AuthNo = authNo
 		}
 	}
 	auth.Status = "REVOKED"
+	auth.RevokeTime = deterministicTimestamp(ctx, "")
 
-	// WP-11: 撤销操作重新盖章当前调用者身份
-	auth.EndorserMSPID = ""
-	auth.ClientIdentityID = ""
-	if err := stampIdentityFromContext(ctx, &auth.EndorserMSPID, &auth.ClientIdentityID); err != nil {
+	// 保留原始创建者 EndorserMSPID/ClientIdentityID 溯源，在专用撤销字段记录本次操作方身份
+	var revokerMSP, revokerID string
+	if err := stampIdentityFromContext(ctx, &revokerMSP, &revokerID); err != nil {
 		return err
 	}
+	auth.RevokedByMSPID = revokerMSP
+	auth.RevokedByIdentity = revokerID
 
 	updatedBytes, err := json.Marshal(auth)
 	if err != nil {
@@ -324,10 +371,15 @@ func (c *MedicalContract) CreateEmergencyRecord(ctx contractapi.TransactionConte
 		return fmt.Errorf("紧急事件单 %s 已存在于账本中，不可重复创建", record.EventNo)
 	}
 
+	// 安全强约束：创建时强制初始状态为 PENDING_AUDIT，清空任何调用方伪造的审核结论字段
 	record.Timestamp = deterministicTimestamp(ctx, record.Timestamp)
-	if strings.TrimSpace(record.Status) == "" {
-		record.Status = "PENDING_AUDIT"
-	}
+	record.Status = "PENDING_AUDIT"
+	record.SupervisorID = ""
+	record.AuditComment = ""
+	record.Punishment = ""
+	record.AuditTime = ""
+	record.AuditedByMSPID = ""
+	record.AuditedByIdentity = ""
 
 	// WP-11: 链码侧盖章调用者身份
 	record.EndorserMSPID = ""
@@ -343,12 +395,28 @@ func (c *MedicalContract) CreateEmergencyRecord(ctx contractapi.TransactionConte
 	return ctx.GetStub().PutState("EMERGENCY_"+record.EventNo, recordBytes)
 }
 
-// UpdateEmergencyStatus 监管人员更新紧急访问审核裁决状态
+// UpdateEmergencyStatus 监管人员更新紧急访问审核裁决状态（校验监管 MSP、状态枚举及终态不可篡改）
 func (c *MedicalContract) UpdateEmergencyStatus(ctx contractapi.TransactionContextInterface, eventNo, status, supervisorID, comment, punishment, auditTime string) error {
+	auditorMSP, auditorID, err := isAuthorizedEmergencyAuditor(ctx)
+	if err != nil {
+		return err
+	}
+
 	eventNo = strings.TrimSpace(eventNo)
 	if eventNo == "" {
 		return fmt.Errorf("紧急事件编号不能为空")
 	}
+	status = strings.TrimSpace(status)
+	switch status {
+	case "UNDER_INVESTIGATION", "CLOSED_APPROVED", "CLOSED_VIOLATION":
+	default:
+		return fmt.Errorf("非法的紧急访问裁决目标状态 %q", status)
+	}
+	supervisorID = strings.TrimSpace(supervisorID)
+	if supervisorID == "" {
+		return fmt.Errorf("审核裁决必须指定监管人员 ID (supervisor_id)")
+	}
+
 	recordBytes, err := ctx.GetStub().GetState("EMERGENCY_" + eventNo)
 	if err != nil {
 		return fmt.Errorf("读取紧急事件单失败: %v", err)
@@ -361,21 +429,18 @@ func (c *MedicalContract) UpdateEmergencyStatus(ctx contractapi.TransactionConte
 	if err := json.Unmarshal(recordBytes, &record); err != nil {
 		return fmt.Errorf("反序列化紧急事件单 %s 失败: %v", eventNo, err)
 	}
-	if strings.TrimSpace(status) == "" {
-		return fmt.Errorf("审核裁决目标状态不能为空")
+	if record.Status == "CLOSED_APPROVED" || record.Status == "CLOSED_VIOLATION" {
+		return fmt.Errorf("紧急事件单 %s 已处于终态 %s，禁止重复审核或篡改裁决结果", eventNo, record.Status)
 	}
+
 	record.Status = status
 	record.SupervisorID = supervisorID
 	record.AuditComment = comment
 	record.Punishment = punishment
 	record.AuditTime = deterministicTimestamp(ctx, auditTime)
-
-	// WP-11: 监管裁决操作重新盖章当前调用者身份
-	record.EndorserMSPID = ""
-	record.ClientIdentityID = ""
-	if err := stampIdentityFromContext(ctx, &record.EndorserMSPID, &record.ClientIdentityID); err != nil {
-		return err
-	}
+	// 保留原始提交者 EndorserMSPID/ClientIdentityID，审计裁决方单独盖章
+	record.AuditedByMSPID = auditorMSP
+	record.AuditedByIdentity = auditorID
 
 	updatedBytes, err := json.Marshal(record)
 	if err != nil {
@@ -449,59 +514,141 @@ func (c *MedicalContract) CreateAuditLog(ctx contractapi.TransactionContextInter
 	return c.CreateAuditRecord(ctx, string(raw))
 }
 
-// QueryAuditLogs 查询链上审计日志 (统一兼容 AuditRecord 与历史 AuditLog 账本模型，支持按 recordID 过滤或返回全部)
+func unmarshalAuditLogItem(value []byte) (*AuditLog, bool) {
+	var combined struct {
+		AuditID   string `json:"audit_id"`
+		LogID     string `json:"log_id"`
+		UserID    string `json:"user_id"`
+		Action    string `json:"action"`
+		OpType    string `json:"op_type"`
+		RecordID  string `json:"record_id"`
+		TargetID  string `json:"target_id"`
+		RiskLevel string `json:"risk_level"`
+		Timestamp string `json:"timestamp"`
+	}
+	if err := json.Unmarshal(value, &combined); err != nil {
+		return nil, false
+	}
+	entry := AuditLog{
+		AuditID:   combined.AuditID,
+		UserID:    combined.UserID,
+		Action:    combined.Action,
+		RecordID:  combined.RecordID,
+		RiskLevel: combined.RiskLevel,
+		Timestamp: combined.Timestamp,
+	}
+	if entry.AuditID == "" {
+		entry.AuditID = combined.LogID
+	}
+	if entry.Action == "" {
+		entry.Action = combined.OpType
+	}
+	if entry.RecordID == "" {
+		entry.RecordID = combined.TargetID
+	}
+	return &entry, true
+}
+
+// QueryAuditLogs 查询链上审计日志（优先使用 TargetID 复合键索引，全量扫描严格受限于上限且始终返回非 nil 切片）
 func (c *MedicalContract) QueryAuditLogs(ctx contractapi.TransactionContextInterface, recordID string) ([]*AuditLog, error) {
+	logs := make([]*AuditLog, 0)
+	recordID = strings.TrimSpace(recordID)
+
+	if recordID != "" && recordID != "ALL" {
+		idxIter, idxErr := ctx.GetStub().GetStateByPartialCompositeKey(auditRecordIndexName, []string{recordID})
+		if idxErr == nil && idxIter != nil {
+			defer idxIter.Close()
+			for idxIter.HasNext() && len(logs) < maxAuditScanLimit {
+				kv, nextErr := idxIter.Next()
+				if nextErr != nil {
+					break
+				}
+				_, parts, splitErr := ctx.GetStub().SplitCompositeKey(kv.Key)
+				if splitErr != nil || len(parts) < 2 {
+					continue
+				}
+				rawAudit, getErr := ctx.GetStub().GetState("AUDIT_" + parts[1])
+				if getErr != nil || rawAudit == nil {
+					continue
+				}
+				if entry, ok := unmarshalAuditLogItem(rawAudit); ok {
+					logs = append(logs, entry)
+				}
+			}
+			if len(logs) > 0 {
+				return logs, nil
+			}
+		}
+	}
+
 	iterator, err := ctx.GetStub().GetStateByRange("AUDIT_", "AUDIT_\uffff")
 	if err != nil {
 		return nil, fmt.Errorf("查询审计日志失败: %v", err)
 	}
 	defer iterator.Close()
 
-	var logs []*AuditLog
-	for iterator.HasNext() {
+	scanned := 0
+	for iterator.HasNext() && scanned < maxAuditScanLimit {
 		item, iterErr := iterator.Next()
 		if iterErr != nil {
 			return nil, fmt.Errorf("遍历审计账本失败: %v", iterErr)
 		}
-		var combined struct {
-			AuditID   string `json:"audit_id"`
-			LogID     string `json:"log_id"`
-			UserID    string `json:"user_id"`
-			Action    string `json:"action"`
-			OpType    string `json:"op_type"`
-			RecordID  string `json:"record_id"`
-			TargetID  string `json:"target_id"`
-			RiskLevel string `json:"risk_level"`
-			Timestamp string `json:"timestamp"`
-		}
-		if err := json.Unmarshal(item.Value, &combined); err != nil {
+		scanned++
+		entry, ok := unmarshalAuditLogItem(item.Value)
+		if !ok {
 			continue
 		}
-		entry := AuditLog{
-			AuditID:   combined.AuditID,
-			UserID:    combined.UserID,
-			Action:    combined.Action,
-			RecordID:  combined.RecordID,
-			RiskLevel: combined.RiskLevel,
-			Timestamp: combined.Timestamp,
-		}
-		if entry.AuditID == "" {
-			entry.AuditID = combined.LogID
-		}
-		if entry.Action == "" {
-			entry.Action = combined.OpType
-		}
-		if entry.RecordID == "" {
-			entry.RecordID = combined.TargetID
-		}
 		if recordID == "" || recordID == "ALL" || entry.RecordID == recordID {
-			logs = append(logs, &entry)
+			logs = append(logs, entry)
 		}
 	}
 	return logs, nil
 }
 
-// CreateAuditRecord 记录系统敏感操作全量审计存证
+// QueryAuditLogsPaginated 基于 Fabric 原生游标分页查询审计日志，彻底杜绝大账本超时与 OOM
+func (c *MedicalContract) QueryAuditLogsPaginated(ctx contractapi.TransactionContextInterface, recordID string, pageSize int32, bookmark string) (*PaginatedAuditResult, error) {
+	if pageSize <= 0 {
+		pageSize = 50
+	} else if pageSize > 100 {
+		pageSize = 100
+	}
+	recordID = strings.TrimSpace(recordID)
+
+	iterator, meta, err := ctx.GetStub().GetStateByRangeWithPagination("AUDIT_", "AUDIT_\uffff", pageSize, bookmark)
+	if err != nil {
+		return nil, fmt.Errorf("分页查询审计日志失败: %v", err)
+	}
+	defer iterator.Close()
+
+	logs := make([]*AuditLog, 0)
+	for iterator.HasNext() {
+		item, iterErr := iterator.Next()
+		if iterErr != nil {
+			return nil, fmt.Errorf("遍历分页审计账本失败: %v", iterErr)
+		}
+		entry, ok := unmarshalAuditLogItem(item.Value)
+		if !ok {
+			continue
+		}
+		if recordID == "" || recordID == "ALL" || entry.RecordID == recordID {
+			logs = append(logs, entry)
+		}
+	}
+
+	nextBookmark := ""
+	var fetched int32
+	if meta != nil {
+		nextBookmark = meta.Bookmark
+		fetched = meta.FetchedRecordsCount
+	}
+	return &PaginatedAuditResult{
+		Records:      logs,
+		Bookmark:     nextBookmark,
+		FetchedCount: fetched,
+	}, nil
+}
+
+// CreateAuditRecord 记录系统敏感操作全量审计存证（同步写入 TargetID 复合键加速单病历溯源查询）
 func (c *MedicalContract) CreateAuditRecord(ctx contractapi.TransactionContextInterface, auditJSON string) error {
 	var audit AuditRecord
 	if err := json.Unmarshal([]byte(auditJSON), &audit); err != nil {
@@ -533,5 +680,15 @@ func (c *MedicalContract) CreateAuditRecord(ctx contractapi.TransactionContextIn
 	if err != nil {
 		return fmt.Errorf("序列化审计日志记录失败: %v", err)
 	}
-	return ctx.GetStub().PutState("AUDIT_"+audit.LogID, auditBytes)
+	if err := ctx.GetStub().PutState("AUDIT_"+audit.LogID, auditBytes); err != nil {
+		return err
+	}
+	if targetID := strings.TrimSpace(audit.TargetID); targetID != "" {
+		if indexKey, idxErr := ctx.GetStub().CreateCompositeKey(auditRecordIndexName, []string{targetID, audit.LogID}); idxErr == nil {
+			if idxPutErr := ctx.GetStub().PutState(indexKey, []byte{0x00}); idxPutErr != nil {
+				return fmt.Errorf("写入审计复合索引失败: %v", idxPutErr)
+			}
+		}
+	}
+	return nil
 }

@@ -40,6 +40,19 @@ exit /b 1
 :DOCKER_READY
 echo    [OK] Docker 引擎运行正常.
 
+if not exist ".env" (
+    echo ==============================================================================
+    echo [ERROR] 未检测到根目录 .env 配置文件！
+    echo 请先复制 .env.example 为 .env 并填入 JWT_SECRET、32 字节 AES_MASTER_KEY 与 MYSQL_ROOT_PASSWORD。
+    echo ==============================================================================
+    pause
+    exit /b 1
+)
+if not exist "deploy\fabric\crypto-config" (
+    echo    [WARN] 未检测到 deploy\fabric\crypto-config，如首次全新部署请先生成 Fabric MSP 证书。
+)
+docker network inspect medtrust-fabric-net >nul 2>&1 || docker network create medtrust-fabric-net >nul
+
 :: 2. 检查本地开发端口占用情况 (防范与 start_all.bat 冲突)
 netstat -ano | findstr ":8080 " | findstr "LISTENING" >nul 2>&1
 if %errorlevel% neq 0 goto CHECK_FABRIC_CLUSTER

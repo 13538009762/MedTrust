@@ -306,7 +306,7 @@ export function parseMedicalExamResult(rawText: string, searchKeyword: string = 
     else if (lowTitle.includes('血') || lowTitle.includes('化验') || lowTitle.includes('酶') || lowTitle.includes('生化')) categoryTag = '检验化验'
 
     result.sections.push({
-      id: `sec-${idx}-${Math.random().toString(36).substring(2, 7)}`,
+      id: `sec-${idx}-${sec.title}`,
       title: sec.title,
       subtitle: sec.subtitle,
       categoryTag,

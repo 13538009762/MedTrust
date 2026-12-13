@@ -34,19 +34,22 @@ type FabricGatewayConfig struct {
 
 // FabricGatewayService 官方 Fabric 2.5 Gateway 真实连接服务实现
 type FabricGatewayService struct {
-	cfg           FabricGatewayConfig
-	connected     bool
-	statusMessage string
-	gw            *client.Gateway
-	network       *client.Network
-	contract      *client.Contract
-	clientConn    *grpc.ClientConn
-	blockCount    uint64
-	txCount       int
-	mu            sync.RWMutex
-	stopChan      chan struct{}
-	reconnectOnce sync.Once
-	closeOnce     sync.Once
+	cfg                FabricGatewayConfig
+	connected          bool
+	closed             bool
+	connecting         bool
+	lastConnectAttempt time.Time
+	statusMessage      string
+	gw                 *client.Gateway
+	network            *client.Network
+	contract           *client.Contract
+	clientConn         *grpc.ClientConn
+	blockCount         uint64
+	txCount            int
+	mu                 sync.RWMutex
+	stopChan           chan struct{}
+	reconnectOnce      sync.Once
+	closeOnce          sync.Once
 }
 
 // resolveCryptoPath 智能多级候选路径解析，适配宿主机、测试目录、跨工作区与 Docker 多种运行环境
@@ -97,29 +100,39 @@ func isNetworkErr(err error) bool {
 		strings.Contains(msg, "all SubConns are in TransientFailure")
 }
 
-// tryConnect 尝试建立与 Fabric 网关的真实连接 (具备双向端点嗅探与证书自适应加载)
+// tryConnect 尝试建立与 Fabric 网关的真实连接 (锁外执行网络探测与 TLS/gRPC 建连，消除锁内阻塞全站雪崩)
 func (s *FabricGatewayService) tryConnect() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	if s.closed {
+		s.mu.Unlock()
+		return fmt.Errorf("fabric gateway is closed")
+	}
 	if s.connected && s.clientConn != nil {
+		s.mu.Unlock()
 		return nil
 	}
-
-	// 清理旧资源
-	if s.gw != nil {
-		_ = s.gw.Close()
-		s.gw = nil
+	if s.connecting {
+		s.mu.Unlock()
+		return fmt.Errorf("fabric reconnect already in progress")
 	}
-	if s.clientConn != nil {
-		_ = s.clientConn.Close()
-		s.clientConn = nil
+	if !s.lastConnectAttempt.IsZero() && time.Since(s.lastConnectAttempt) < 2*time.Second {
+		msg := s.statusMessage
+		s.mu.Unlock()
+		return fmt.Errorf("fabric reconnect cooldown: %s", msg)
 	}
-	s.network = nil
-	s.contract = nil
+	s.connecting = true
+	s.lastConnectAttempt = time.Now()
+	cfg := s.cfg
+	s.mu.Unlock()
 
-	// 1. TCP 探活与双向端点回退 (支持宿主机 127.0.0.1 与容器内 peer0.org1.example.com 双向自适应探测)
-	endpoint := s.cfg.PeerEndpoint
+	defer func() {
+		s.mu.Lock()
+		s.connecting = false
+		s.mu.Unlock()
+	}()
+
+	// 1. TCP 探活与双向端点回退 (锁外执行网络 I/O)
+	endpoint := cfg.PeerEndpoint
 	conn, err := net.DialTimeout("tcp", endpoint, 1500*time.Millisecond)
 	if err != nil {
 		host, port, splitErr := net.SplitHostPort(endpoint)
@@ -128,7 +141,7 @@ func (s *FabricGatewayService) tryConnect() error {
 			if host != "127.0.0.1" && host != "localhost" {
 				fallbacks = append(fallbacks, fmt.Sprintf("127.0.0.1:%s", port))
 			} else {
-				fallbacks = append(fallbacks, fmt.Sprintf("%s:%s", s.cfg.GatewayPeer, port))
+				fallbacks = append(fallbacks, fmt.Sprintf("%s:%s", cfg.GatewayPeer, port))
 			}
 
 			for _, fb := range fallbacks {
@@ -136,7 +149,6 @@ func (s *FabricGatewayService) tryConnect() error {
 				if fbErr == nil {
 					log.Printf("[FabricGateway] 💡 成功探测到候选端点 %s，自动切换 PeerEndpoint -> %s", fb, fb)
 					endpoint = fb
-					s.cfg.PeerEndpoint = fb
 					conn = fbConn
 					err = nil
 					break
@@ -145,42 +157,47 @@ func (s *FabricGatewayService) tryConnect() error {
 		}
 	}
 
+	failConnect := func(statusMsg string, retErr error) error {
+		s.mu.Lock()
+		if !s.closed {
+			s.connected = false
+			s.statusMessage = statusMsg
+		}
+		s.mu.Unlock()
+		return retErr
+	}
+
 	if err != nil {
-		s.connected = false
-		s.statusMessage = fmt.Sprintf("connection refused at %s (%v)", s.cfg.PeerEndpoint, err)
-		return fmt.Errorf("fabric peer unreachable at %s: %w", s.cfg.PeerEndpoint, err)
+		return failConnect(
+			fmt.Sprintf("connection refused at %s (%v)", cfg.PeerEndpoint, err),
+			fmt.Errorf("fabric peer unreachable at %s: %w", cfg.PeerEndpoint, err),
+		)
 	}
 	if conn != nil {
 		_ = conn.Close()
 	}
 
 	// 2. 智能候选路径加载证书与私钥
-	certPath := resolveCryptoPath(s.cfg.CertPath)
-	id, err := loadIdentity(certPath, s.cfg.MSPID)
+	certPath := resolveCryptoPath(cfg.CertPath)
+	id, err := loadIdentity(certPath, cfg.MSPID)
 	if err != nil {
-		s.connected = false
-		s.statusMessage = fmt.Sprintf("Load identity failed: %v", err)
 		log.Printf("[FabricGateway] ❌ 读取 MSP 证书失败 (%s): %v", certPath, err)
-		return err
+		return failConnect(fmt.Sprintf("Load identity failed: %v", err), err)
 	}
 
-	keyPath := resolveCryptoPath(s.cfg.KeyPath)
+	keyPath := resolveCryptoPath(cfg.KeyPath)
 	sign, err := loadSigner(keyPath)
 	if err != nil {
-		s.connected = false
-		s.statusMessage = fmt.Sprintf("Load private key failed: %v", err)
 		log.Printf("[FabricGateway] ❌ 读取私钥失败 (%s): %v", keyPath, err)
-		return err
+		return failConnect(fmt.Sprintf("Load private key failed: %v", err), err)
 	}
 
 	// 3. 读取 TLS CA 证书建立 gRPC 连接
-	tlsCertPath := resolveCryptoPath(s.cfg.TLSCertPath)
-	grpcConn, err := newGrpcConnection(endpoint, tlsCertPath, s.cfg.GatewayPeer)
+	tlsCertPath := resolveCryptoPath(cfg.TLSCertPath)
+	grpcConn, err := newGrpcConnection(endpoint, tlsCertPath, cfg.GatewayPeer)
 	if err != nil {
-		s.connected = false
-		s.statusMessage = fmt.Sprintf("gRPC connection failed: %v", err)
 		log.Printf("[FabricGateway] ❌ 建立 TLS gRPC 连接失败: %v", err)
-		return err
+		return failConnect(fmt.Sprintf("gRPC connection failed: %v", err), err)
 	}
 
 	// 4. 初始化 Fabric Gateway Client
@@ -195,28 +212,44 @@ func (s *FabricGatewayService) tryConnect() error {
 	)
 	if err != nil {
 		_ = grpcConn.Close()
-		s.connected = false
-		s.statusMessage = fmt.Sprintf("Gateway client connect failed: %v", err)
 		log.Printf("[FabricGateway] ❌ Fabric Gateway 连接失败: %v", err)
-		return err
+		return failConnect(fmt.Sprintf("Gateway client connect failed: %v", err), err)
 	}
 
 	// 5. 获取 Network 与 Contract
-	network := gw.GetNetwork(s.cfg.ChannelID)
-	contract := network.GetContractWithName(s.cfg.ChaincodeID, "MedicalContract")
+	network := gw.GetNetwork(cfg.ChannelID)
+	contract := network.GetContractWithName(cfg.ChaincodeID, "MedicalContract")
 	if contract == nil {
-		contract = network.GetContract(s.cfg.ChaincodeID)
+		contract = network.GetContract(cfg.ChaincodeID)
 	}
 
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = gw.Close()
+		_ = grpcConn.Close()
+		return fmt.Errorf("fabric gateway is closed")
+	}
+	oldGW := s.gw
+	oldConn := s.clientConn
 	s.clientConn = grpcConn
 	s.gw = gw
 	s.network = network
 	s.contract = contract
+	s.cfg.PeerEndpoint = endpoint
 	s.connected = true
 	s.statusMessage = "Connected to Fabric Gateway successfully"
+	s.mu.Unlock()
+
+	if oldGW != nil {
+		_ = oldGW.Close()
+	}
+	if oldConn != nil {
+		_ = oldConn.Close()
+	}
 
 	log.Printf("[FabricGateway] ✅ 成功连接至 Hyperledger Fabric 2.5 网关通道: %s, 智能合约: %s, 节点: %s",
-		s.cfg.ChannelID, s.cfg.ChaincodeID, s.cfg.GatewayPeer)
+		cfg.ChannelID, cfg.ChaincodeID, cfg.GatewayPeer)
 
 	return nil
 }
@@ -413,19 +446,22 @@ func (s *FabricGatewayService) Close() error {
 		}
 	})
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.gw != nil {
-		_ = s.gw.Close()
-		s.gw = nil
-	}
-	if s.clientConn != nil {
-		_ = s.clientConn.Close()
-		s.clientConn = nil
-	}
+	s.closed = true
+	oldGW := s.gw
+	oldConn := s.clientConn
+	s.gw = nil
+	s.clientConn = nil
 	s.network = nil
 	s.contract = nil
 	s.connected = false
 	s.statusMessage = "Fabric Gateway closed"
+	s.mu.Unlock()
+	if oldGW != nil {
+		_ = oldGW.Close()
+	}
+	if oldConn != nil {
+		_ = oldConn.Close()
+	}
 	return nil
 }
 
@@ -778,6 +814,9 @@ func (s *FabricGatewayService) GetHistory(assetID string) ([]ChainRecord, error)
 	}
 	var records []ChainRecord
 	for _, l := range logs {
+		if l == nil {
+			continue
+		}
 		records = append(records, ChainRecord{
 			TxID:        l.AuditID,
 			BlockHeight: blockCount,

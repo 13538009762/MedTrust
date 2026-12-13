@@ -252,6 +252,7 @@ function isAsciiAlphaNum(ch: string): boolean {
 }
 
 function hasPositiveMatchInClause(clause: string, lowerKw: string): boolean {
+  if (!lowerKw) return false
   let offset = 0
   while (offset < clause.length) {
     const idx = clause.indexOf(lowerKw, offset)

@@ -161,4 +161,34 @@ describe('useCrossRecordQuery transition & lifecycle optimization', () => {
     expect(listRecordsApiMock).toHaveBeenCalledTimes(3)
     void q1
   })
+
+  it('supports in-place scope switching when reuseAcrossScopes is enabled without stray refetches on other routes', async () => {
+    const route = createMockRoute('authorized')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+    expect(q.hasLoadedOnce.value).toBe(false)
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    expect(q.hasLoadedOnce.value).toBe(true)
+    expect(q.results.value).toHaveLength(1)
+    const callsAfterMount = listRecordsApiMock.mock.calls.length
+
+    // Switching to /doctor/query/local while mounted in-place triggers a scoped refetch
+    route.path = '/doctor/query/local'
+    route.params.scope = 'local'
+    await flushMicrotasks()
+    expect(listRecordsApiMock.mock.calls.length).toBeGreaterThan(callsAfterMount)
+    expect(q.results.value).toHaveLength(1)
+    const callsAfterLocal = listRecordsApiMock.mock.calls.length
+
+    // Leaving /doctor/query/* must NOT trigger a stray refetch during leave transition
+    route.path = '/doctor/records'
+    route.params.scope = ''
+    await flushMicrotasks()
+    expect(listRecordsApiMock).toHaveBeenCalledTimes(callsAfterLocal)
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
 })

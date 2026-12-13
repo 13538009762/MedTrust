@@ -906,7 +906,7 @@ defineExpose({
   padding: 14px 18px;
   border: 1px solid #edf2f7;
   background: #f8fafc;
-  transition: all 0.2s ease;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
 }
 
 .disposal-section {
@@ -965,7 +965,7 @@ defineExpose({
   background-color: #f1f5f9 !important;
   color: #334155 !important;
   border: 1px solid #e2e8f0 !important;
-  transition: all 0.2s ease;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
   font-size: 11px;
   font-weight: 500;
   padding: 2px 10px;
@@ -975,7 +975,7 @@ defineExpose({
   background-color: #e0f2fe !important;
   color: #0284c7 !important;
   border-color: #7dd3fc !important;
-  transform: translateY(-1px);
+  transform: translate3d(0, -1px, 0);
 }
 
 .rx-cpoe-card-item {

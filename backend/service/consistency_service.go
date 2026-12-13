@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,7 +28,29 @@ const (
 	SyncStatusFailed              = "FAILED"               // 失败终态：执行阻断
 	SyncStatusRetrying            = "RETRYING"             // 瞬态错误，等待后台补偿对账重试
 	SyncStatusNeedsReconciliation = "NEEDS_RECONCILIATION" // 数据不一致/链上缺失，需人工或对账任务深度补偿
+
+	// MaxReconcileRetries 后台自动对账最大重试次数，超过后转人工介入，防止无限重试风暴
+	MaxReconcileRetries = 10
+	// ReconcileBatchLimit 单轮后台对账扫描上限，防止大表全表扫描卡顿
+	ReconcileBatchLimit = 50
 )
+
+func chainStringField(m map[string]interface{}, keys ...string) string {
+	if m == nil {
+		return ""
+	}
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		s := strings.TrimSpace(fmt.Sprintf("%v", v))
+		if s != "" && s != "<nil>" {
+			return s
+		}
+	}
+	return ""
+}
 
 type refCountedKeyLock struct {
 	mu   sync.Mutex
@@ -373,16 +396,15 @@ func (s *ConsistencyService) ReconcileRecord(recordID uint64) (*model.MedicalRec
 	}
 
 	// 情况 2: 链上存在，核查临床哈希一致性
-	currChainHash := fmt.Sprintf("%v", chainData["clinical_hash"])
-	if currChainHash == "" {
-		currChainHash = fmt.Sprintf("%v", chainData["file_hash"])
-	}
+	currChainHash := chainStringField(chainData, "clinical_hash", "file_hash")
 
 	if currChainHash != clinicalHash {
-		// 存在不一致，标记为 NEEDS_RECONCILIATION
+		// 存在不一致，标记为 NEEDS_RECONCILIATION 并累计重试计数防止后台无限循环
+		rec.RetryCount++
 		rec.SyncStatus = SyncStatusNeedsReconciliation
 		rec.SyncError = fmt.Sprintf("链上哈希(%s)与本地临床哈希(%s)不一致，疑似单方篡改", currChainHash, clinicalHash)
 		repository.DB.Model(&rec).Updates(map[string]interface{}{
+			"retry_count": rec.RetryCount,
 			"sync_status": rec.SyncStatus,
 			"sync_error":  rec.SyncError,
 		})
@@ -402,21 +424,26 @@ func (s *ConsistencyService) ReconcileRecord(recordID uint64) (*model.MedicalRec
 	return &rec, nil
 }
 
-// ReconcileAllPendingOrFailed 批量对账补偿任务，处理所有非 COMPLETED 状态的异常病历
+// ReconcileAllPendingOrFailed 批量对账补偿任务，分批处理未超过重试上限且已进入终态就诊的异常病历
 func (s *ConsistencyService) ReconcileAllPendingOrFailed() (scanned int, reconciled int, err error) {
 	if repository.DB == nil {
 		return 0, 0, nil
 	}
 
 	var records []model.MedicalRecord
-	err = repository.DB.Where("sync_status IN (?)", []string{
-		SyncStatusPending,
-		SyncStatusIPFSSuccess,
-		SyncStatusFabricSuccess,
-		SyncStatusRetrying,
-		SyncStatusFailed,
-		SyncStatusNeedsReconciliation,
-	}).Find(&records).Error
+	err = repository.DB.
+		Where("sync_status IN (?)", []string{
+			SyncStatusPending,
+			SyncStatusIPFSSuccess,
+			SyncStatusFabricSuccess,
+			SyncStatusRetrying,
+			SyncStatusNeedsReconciliation,
+		}).
+		Where("retry_count < ?", MaxReconcileRetries).
+		Where("status NOT IN (?)", []string{"INITIAL_DIAGNOSIS", "WAITING_EXAM", "PROCESSING_EXAM", "EXAM_COMPLETED"}).
+		Order("id asc").
+		Limit(ReconcileBatchLimit).
+		Find(&records).Error
 	if err != nil {
 		return 0, 0, err
 	}

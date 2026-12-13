@@ -672,6 +672,7 @@
       title="向患者发起全量病历知情调阅申请"
       width="540px"
       append-to-body
+      :lock-scroll="false"
       @close="resetAllConsentForm"
     >
       <div class="dialog-content-box">
@@ -724,6 +725,7 @@
       title="分批申请病历调阅知情同意"
       width="580px"
       append-to-body
+      :lock-scroll="false"
       @close="resetBatchConsentForm"
     >
       <div class="dialog-content-box">
@@ -782,6 +784,7 @@
       title="患者现场专属密钥核验放行"
       width="480px"
       append-to-body
+      :lock-scroll="false"
       @close="resetKeyUnlockForm"
     >
       <div class="dialog-content-box">
@@ -864,6 +867,7 @@
       title="【急救绿色通道】紧急破窗调阅知情存证声明"
       width="680px"
       append-to-body
+      :lock-scroll="false"
       class="break-glass-dialog"
       @close="resetEmergencyForm"
     >
@@ -932,6 +936,7 @@
       title="就诊病历与跨院医疗档案详细视图"
       size="min(720px, 94vw)"
       append-to-body
+      :lock-scroll="false"
     >
       <div v-if="activeRecord" class="record-detail-container">
         <el-alert
@@ -1041,7 +1046,7 @@
             </div>
             <div class="cm-item">
               <span class="cm-label">账本区块高度 (Block Height):</span>
-              <code class="cm-code">{{ activeRecord.fabric_block_height ? `Block #${activeRecord.fabric_block_height}` : '待同步' }}</code>
+              <code class="cm-code">{{ (activeRecord.block_height || activeRecord.fabric_block_height) ? `Block #${activeRecord.block_height || activeRecord.fabric_block_height}` : '待同步' }}</code>
             </div>
             <div class="cm-item">
               <span class="cm-label">IPFS 密文 CID 存储哈希:</span>
@@ -1120,6 +1125,7 @@ import {
 } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import AiDiagnosticDialog from '../../components/AiDiagnosticDialog.vue'
+import axios from 'axios'
 import { evaluateVitalSummaryTags } from '@/utils/vitalSignsEvaluator'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
@@ -1150,6 +1156,9 @@ function confirmCandidatePatient(patient: any) {
 // 病历状态与分页
 const patientRecords = ref<any[]>([])
 const loadingRecords = ref(false)
+let recordsFetchSeq = 0
+let recordsAbortController: AbortController | null = null
+let isUnmounted = false
 const recordsViewMode = ref<'TABLE' | 'TIMELINE'>('TABLE')
 const recordFilter = ref('ALL')
 const recordSearchText = ref('')
@@ -1417,27 +1426,61 @@ async function selectPatient(patient: any) {
   await fetchPatientRecords(patient.id)
 }
 
-// 获取患者全量历史病历档案（分页循环拉取，彻底消除 page_size=15 静默截断问题）
+// 获取患者全量历史病历档案（分页循环拉取，彻底消除 page_size=15 静默截断问题；具备请求序号与 AbortController 防竞态覆盖）
 async function fetchPatientRecords(patientId: number) {
+  if (recordsAbortController) {
+    recordsAbortController.abort()
+    recordsAbortController = null
+  }
+  const controller = new AbortController()
+  recordsAbortController = controller
+  const seq = ++recordsFetchSeq
+
   loadingRecords.value = true
   try {
     const pageSize = 100
     const allRecords: any[] = []
     for (let page = 1; page <= 10; page++) {
-      const res = (await listRecordsApi({ patient_id: patientId, page, page_size: pageSize })) as TimelineRecordApiResponse
+      if (seq !== recordsFetchSeq || isUnmounted || selectedPatient.value?.id !== patientId) {
+        return
+      }
+      const res = (await listRecordsApi(
+        { patient_id: patientId, page, page_size: pageSize },
+        { signal: controller.signal }
+      )) as TimelineRecordApiResponse
+      if (seq !== recordsFetchSeq || isUnmounted || selectedPatient.value?.id !== patientId) {
+        return
+      }
       const batch = unwrapTimelineRecordsResponse(res)
       allRecords.push(...batch)
       if (batch.length < pageSize) {
         break
       }
     }
-    patientRecords.value = allRecords
+    if (seq === recordsFetchSeq && !isUnmounted && selectedPatient.value?.id === patientId) {
+      patientRecords.value = allRecords
+    }
   } catch (err) {
+    if (
+      axios.isCancel(err) ||
+      (err as { code?: string; name?: string })?.code === 'ERR_CANCELED' ||
+      (err as { name?: string })?.name === 'CanceledError'
+    ) {
+      return
+    }
+    if (seq !== recordsFetchSeq || isUnmounted) {
+      return
+    }
     if (!err || !(err as { __toastShown?: boolean }).__toastShown) {
       ElMessage.error('获取患者病历清单失败')
     }
   } finally {
-    loadingRecords.value = false
+    if (seq === recordsFetchSeq && !isUnmounted) {
+      loadingRecords.value = false
+    }
+    if (recordsAbortController === controller) {
+      recordsAbortController = null
+    }
   }
 }
 
@@ -1613,6 +1656,12 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
+  recordsFetchSeq += 1
+  if (recordsAbortController) {
+    recordsAbortController.abort()
+    recordsAbortController = null
+  }
   window.removeEventListener('resize', handleResize)
 })
 </script>
@@ -1646,7 +1695,7 @@ onUnmounted(() => {
   padding: 10px 12px !important;
   font-size: 13px !important;
   text-align: center !important;
-  transition: all 0.2s ease !important;
+  transition: color 0.18s ease, border-color 0.18s ease, background-color 0.18s ease !important;
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;

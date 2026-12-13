@@ -68,4 +68,39 @@ describe('API client 401 handler', () => {
     expect(sessionStorage.getItem('medtrust_token')).toBeNull()
     expect(mockRouter.replace).toHaveBeenCalledWith('/login')
   })
+
+  it('does not attach old token, wipe active auth, or swallow error toasts on public /auth/login 401', async () => {
+    const auth = useAuthStore()
+    auth.setAuth('active-jwt-token', {
+      id: 1,
+      user_no: 'DOC01',
+      username: 'doc_li',
+      real_name: '李医生',
+      role: 'doctor',
+      hospital_id: 1,
+      department_id: 1,
+      status: 'NORMAL',
+    })
+
+    const capturedHeaders: Array<string | undefined> = []
+    api.defaults.adapter = async (cfg) => {
+      capturedHeaders.push(cfg.headers?.Authorization as string | undefined)
+      throw new axios.AxiosError('Unauthorized', 'ERR_BAD_REQUEST', cfg, undefined, {
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: {},
+        config: cfg,
+        data: { code: 401, message: '用户名或密码错误' },
+      })
+    }
+
+    await expect(api.post('/auth/login', { username: 'doc_b', password: 'wrong' })).rejects.toMatchObject({ code: 401 })
+    await expect(api.post('/auth/login', { username: 'doc_b', password: 'wrong2' })).rejects.toMatchObject({ code: 401 })
+
+    expect(capturedHeaders).toEqual([undefined, undefined])
+    expect(auth.token).toBe('active-jwt-token')
+    expect(sessionStorage.getItem('medtrust_token')).toBe('active-jwt-token')
+    const { ElMessage } = await import('element-plus')
+    expect(ElMessage.error).toHaveBeenCalledTimes(2)
+  })
 })

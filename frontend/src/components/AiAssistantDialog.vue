@@ -19,6 +19,7 @@
       title="MedTrust 受控 AI 智能辅助查询"
       width="min(580px, 92vw)"
       append-to-body
+      :lock-scroll="false"
       class="ai-dialog"
       :show-close="true"
     >
@@ -41,7 +42,7 @@
               <el-avatar v-if="msg.sender === 'user'" :size="32" :src="auth.user?.avatar" style="background: #0369a1">
                 我
               </el-avatar>
-              <img v-else src="/emblem.png" class="ai-msg-avatar" alt="MedTrust AI" />
+              <img v-else src="/emblem.png" width="32" height="32" decoding="async" class="ai-msg-avatar" alt="MedTrust AI" />
             </div>
             <div class="bubble-content">
               <div class="bubble-text" style="white-space: pre-wrap;">{{ msg.text }}</div>
@@ -117,7 +118,7 @@
           </div>
           <div v-if="loading" class="chat-bubble ai-msg">
             <div class="sender-avatar">
-              <img src="/emblem.png" class="ai-msg-avatar" alt="MedTrust AI" />
+              <img src="/emblem.png" width="32" height="32" decoding="async" class="ai-msg-avatar" alt="MedTrust AI" />
             </div>
             <div class="bubble-content">
               <div class="thinking-text">
@@ -233,9 +234,19 @@ function buildWelcomeMessage(): Message {
   }
 }
 
+const MAX_CHAT_MESSAGES = 100
+let isUnmounted = false
 const messages = ref<Message[]>([buildWelcomeMessage()])
 
+function pushMessage(msg: Message) {
+  messages.value.push(msg)
+  if (messages.value.length > MAX_CHAT_MESSAGES) {
+    messages.value.splice(0, messages.value.length - MAX_CHAT_MESSAGES)
+  }
+}
+
 watch(() => auth.user?.id, () => {
+  cancelRequest()
   messages.value = [buildWelcomeMessage()]
 })
 
@@ -266,6 +277,7 @@ function getTraceSummaryBadge(traceList?: ToolTraceItem[]): { type: 'success' | 
 }
 
 onUnmounted(() => {
+  isUnmounted = true
   cancelRequest()
 })
 
@@ -280,7 +292,8 @@ async function handleSend() {
   const query = inputMsg.value.trim()
   if (!query) return
 
-  messages.value.push({ sender: 'user', text: query })
+  const requestUserId = auth.user?.id
+  pushMessage({ sender: 'user', text: query })
   inputMsg.value = ''
   loading.value = true
   scrollToBottom()
@@ -290,10 +303,13 @@ async function handleSend() {
 
   try {
     const res = await aiChatApi(query, { signal: controller.signal })
+    if (isUnmounted || requestUserId !== auth.user?.id || activeAbort !== controller) {
+      return
+    }
 
     if (res?.code === 200) {
       const data = res.data || {}
-      messages.value.push({
+      pushMessage({
         sender: 'ai',
         text: data.reply || res.message || '已处理您的请求',
         tool: data.tool_called,
@@ -301,12 +317,15 @@ async function handleSend() {
         tool_trace: data.tool_trace || [],
       })
     } else {
-      messages.value.push({
+      pushMessage({
         sender: 'ai',
         text: '抱歉，未能获得响应：' + (res?.message || '未知异常'),
       })
     }
   } catch (err: unknown) {
+    if (isUnmounted || requestUserId !== auth.user?.id) {
+      return
+    }
     const apiErr = err as {
       code?: number | string
       message?: string
@@ -314,7 +333,7 @@ async function handleSend() {
       response?: { status?: number; data?: { detail?: string; message?: string } }
     }
     if (axios.isCancel(err) || apiErr?.code === 'ERR_CANCELED') {
-      messages.value.push({ sender: 'ai', text: '已停止本次检索请求。' })
+      pushMessage({ sender: 'ai', text: '已停止本次检索请求。' })
       return
     }
     let errMsg = '智能检索服务暂时繁忙或不可达，请稍后重试。'
@@ -331,7 +350,7 @@ async function handleSend() {
     } else if (detail) {
       errMsg = `服务提示：${detail}`
     }
-    messages.value.push({
+    pushMessage({
       sender: 'ai',
       text: errMsg,
     })
@@ -370,11 +389,14 @@ function scrollToBottom() {
   box-shadow: 0 8px 24px -4px rgba(3, 105, 161, 0.35), 0 2px 6px rgba(15, 23, 42, 0.15);
   border: 1px solid rgba(255, 255, 255, 0.16);
   cursor: pointer;
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  will-change: transform;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .ai-float-badge:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 12px 28px -4px rgba(2, 132, 199, 0.45), 0 4px 10px rgba(15, 23, 42, 0.2);
+  transform: translate3d(0, -2px, 0);
+}
+.ai-float-badge:active {
+  transform: translate3d(0, 0, 0) scale3d(0.97, 0.97, 1);
 }
 .badge-text {
   font-weight: 600;
@@ -396,6 +418,8 @@ function scrollToBottom() {
 .chat-messages {
   height: min(380px, 52vh);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  contain: content;
   padding: 12px 6px;
   display: flex;
   flex-direction: column;
@@ -531,7 +555,7 @@ function scrollToBottom() {
   border-radius: 9999px;
   padding: 2px 10px;
   font-size: 12px;
-  transition: all 0.2s;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 .prompt-chip:hover {
   background: var(--mt-primary-soft, #f0f9ff);

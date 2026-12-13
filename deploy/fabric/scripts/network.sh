@@ -59,7 +59,10 @@ deployChaincode() {
     echo ">>> 检测到链上已有已提交版本 (Sequence: ${COMMITTED_SEQ})，自动升级至 Sequence: ${CC_SEQUENCE}..."
   fi
 
-  peer lifecycle chaincode package ${CC_NAME}.tar.gz --path /opt/gopath/src/github.com/chaincode --lang golang --label ${CC_NAME}_${CC_VERSION}
+  rm -rf /tmp/cc_src && mkdir -p /tmp/cc_src
+  cp -r /opt/gopath/src/github.com/chaincode/* /tmp/cc_src/
+  rm -f /tmp/cc_src/*.exe /tmp/cc_src/*.test
+  peer lifecycle chaincode package ${CC_NAME}.tar.gz --path /tmp/cc_src --lang golang --label ${CC_NAME}_${CC_VERSION}
   
   echo ">>> 在 Org1 (Hospital A) 安装链码..."
   peer lifecycle chaincode install ${CC_NAME}.tar.gz || true

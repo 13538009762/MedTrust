@@ -88,16 +88,28 @@ export interface RecordQueryParams {
 
 export interface InfectionRiskItem {
   name: string
-  level: 'HIGH' | 'MEDIUM' | 'LOW'
-  code: string
-  detected_term: string
-  advice: string
+  category: string
+  persistence: string
+  threat_to_doctor: string
+  transmission: string
+  risk_level: 'CRITICAL' | 'HIGH' | 'MEDIUM_HIGH' | string
+  matched_keyword: string
+  record_no: string
+  hospital_name: string
+  record_date: string
 }
+
+export type InfectionDiseaseInfo = InfectionRiskItem
 
 export interface InfectionRiskSummary {
   has_risk: boolean
-  patient_name: string
-  record_no: string
+  risk_level: 'CRITICAL' | 'HIGH' | 'MEDIUM_HIGH' | 'SAFE' | string
+  summary: string
   diseases: InfectionRiskItem[]
-  notice: string
+  precautions: string[]
+  protection_gear: string[]
+  emergency_steps: string[]
+  detected_from: string[]
+  precaution_level?: string
+  banner_text?: string
 }

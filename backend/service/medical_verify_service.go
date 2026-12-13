@@ -100,7 +100,9 @@ func (s *MedicalService) VerifyRecordDetailed(r *model.MedicalRecord) *VerifyRec
 		return detail
 	}
 	detail.ChainData = chainData
-	if c, ok := chainData["cid"].(string); ok && c != "" {
+	chainCID := ""
+	if c, ok := chainData["cid"].(string); ok && c != "" && c != "<nil>" {
+		chainCID = c
 		detail.PrimaryCID = c
 	}
 
@@ -141,49 +143,83 @@ func (s *MedicalService) VerifyRecordDetailed(r *model.MedicalRecord) *VerifyRec
 		if primaryFile.IPFSCID != "" {
 			_, decryptedFileHash, decErr := s.DecryptFileAndComputeHash(r, primaryFile)
 			if decErr != nil {
-				if primaryFile.EncryptedDEK != "" {
+				r.CurrentHash = ComputeRecordHash(r)
+				r.IsTampered = true
+				r.Verified = false
+				detail.FileStagePassed = false
+				detail.LocalFileHash = "AES_GCM_TAG_OR_IPFS_ERR"
+				detail.FileStageDetail = fmt.Sprintf("【严重告警】从 IPFS 节点拉取加密块或 AES-256-GCM 认证标签校验失败 (%v)，密文可能已被篡改或破坏", decErr)
+				r.TamperReason = fmt.Sprintf("【IPFS 密文安全告警】链下 IPFS 密文块拉取或 AES-256-GCM 认证标签校验失败 (%v)！密文可能已被篡改或替换！", decErr)
+				return detail
+			}
+			// 若链上登记的主 CID 与本地主附件 CID 不一致，必须按链上 CID 找到对应附件并真实拉取解密验真，禁止通过新增伪造附件绕过
+			if chainCID != "" && primaryFile.IPFSCID != chainCID {
+				var chainSibling *model.MedicalFile
+				for idx := range r.Files {
+					if r.Files[idx].IPFSCID == chainCID {
+						chainSibling = &r.Files[idx]
+						break
+					}
+				}
+				if chainSibling == nil {
+					r.CurrentHash = ComputeRecordHash(r)
+					r.IsTampered = true
+					r.Verified = false
+					detail.FileStagePassed = false
+					detail.LocalFileHash = decryptedFileHash
+					detail.FileStageDetail = "【严重告警】链上登记的主 IPFS CID 在病历附件中缺失，可能存在附件被恶意替换"
+					r.TamperReason = "【IPFS 密文安全告警】链上登记的主 IPFS CID 在病历附件中缺失，未能通过完整性核验！"
+					return detail
+				}
+				_, sibDecHash, sibErr := s.DecryptFileAndComputeHash(r, chainSibling)
+				if sibErr != nil || (chainSibling.FileHash != "" && sibDecHash != chainSibling.FileHash) {
 					r.CurrentHash = ComputeRecordHash(r)
 					r.IsTampered = true
 					r.Verified = false
 					detail.FileStagePassed = false
 					detail.LocalFileHash = "AES_GCM_TAG_OR_IPFS_ERR"
-					detail.FileStageDetail = fmt.Sprintf("【严重告警】从 IPFS 节点拉取加密块或 AES-256-GCM 认证标签校验失败 (%v)，密文可能已被篡改或破坏", decErr)
-					r.TamperReason = fmt.Sprintf("【IPFS 密文安全告警】链下 IPFS 密文块拉取或 AES-256-GCM 认证标签校验失败 (%v)！密文可能已被篡改或替换！", decErr)
+					detail.FileStageDetail = "【严重告警】链上锚定的原始 IPFS 密文解密或指纹校验失败，密文可能已被篡改或销毁"
+					r.TamperReason = "【IPFS 密文安全告警】链上锚定的原始 IPFS 密文解密或指纹校验失败！"
 					return detail
 				}
-				// 兼容未配置独立信封密钥的早期存量病历与单测基准：核验链上登记的附件哈希是否吻合
-				matchedHash, fileMatched := MatchRecordChainFileHash(r.Files, primaryFile, "", chainFileHash)
-				detail.LocalFileHash = matchedHash
-				if chainFileHash != "" && !fileMatched {
-					r.CurrentHash = ComputeRecordHash(r)
-					r.IsTampered = true
-					r.Verified = false
-					detail.FileStagePassed = false
-					detail.FileStageDetail = "【严重告警】历史病历附件指纹与链上登记 FileHash 不匹配，附件可能遭离线篡改"
-					r.TamperReason = fmt.Sprintf("【区块链安全告警】病历附件指纹 (%s...) 与链上登记文件指纹 (%s...) 不匹配！附件可能遭离线篡改！", ShortHashPrefix(primaryFile.FileHash), ShortHashPrefix(chainFileHash))
-					return detail
-				}
-				detail.FileStagePassed = true
-				detail.FileStageDetail = "历史规范病历附件文件指纹与链上登记 FileHash 完全吻合 (已通过区块链不可篡改公信力校验)"
-			} else {
-				matchedHash, fileMatched := MatchRecordChainFileHash(r.Files, primaryFile, decryptedFileHash, chainFileHash)
-				detail.LocalFileHash = matchedHash
-				if !fileMatched || (primaryFile.EncryptedDEK != "" && chainFileHash == "") {
-					expectedFH := chainFileHash
-					if expectedFH == "" {
-						expectedFH = primaryFile.FileHash
-					}
-					r.CurrentHash = ComputeRecordHash(r)
-					r.IsTampered = true
-					r.Verified = false
-					detail.FileStagePassed = false
-					detail.FileStageDetail = "【严重告警】IPFS 解密明文计算的 SHA-256 指纹与链上登记 FileHash 不匹配，附件可能遭篡改替换"
-					r.TamperReason = fmt.Sprintf("【IPFS 密文安全告警】IPFS 解密明文 SHA-256 (%s...) 与链上登记文件指纹 (%s...) 不匹配！", ShortHashPrefix(decryptedFileHash), ShortHashPrefix(expectedFH))
-					return detail
-				}
-				detail.FileStagePassed = true
-				detail.FileStageDetail = "已从 IPFS 节点拉取密文块并通过 AES-256-GCM 认证标签与 AAD 校验，解密明文计算的 SHA-256 指纹与链上登记 FileHash 完全吻合"
 			}
+			matchedHash, fileMatched := MatchRecordChainFileHash(r.Files, primaryFile, decryptedFileHash, chainFileHash)
+			// 多附件兜底匹配时，若主附件非链上主 CID 且链上 file_hash 指向其他有 CID 的附件，同样要求对目标附件执行真实 IPFS 解密验真
+			if fileMatched && chainFileHash != "" && decryptedFileHash != chainFileHash && chainCID != "" && primaryFile.IPFSCID != chainCID {
+				sibVerified := false
+				for idx := range r.Files {
+					f := &r.Files[idx]
+					if f.FileHash == chainFileHash {
+						if f.IPFSCID == "" {
+							sibVerified = true
+							break
+						}
+						if _, sibHash, sibErr := s.DecryptFileAndComputeHash(r, f); sibErr == nil && sibHash == chainFileHash {
+							sibVerified = true
+							break
+						}
+					}
+				}
+				if !sibVerified {
+					fileMatched = false
+				}
+			}
+			detail.LocalFileHash = matchedHash
+			if !fileMatched || (primaryFile.EncryptedDEK != "" && chainFileHash == "") {
+				expectedFH := chainFileHash
+				if expectedFH == "" {
+					expectedFH = primaryFile.FileHash
+				}
+				r.CurrentHash = ComputeRecordHash(r)
+				r.IsTampered = true
+				r.Verified = false
+				detail.FileStagePassed = false
+				detail.FileStageDetail = "【严重告警】IPFS 解密明文计算的 SHA-256 指纹与链上登记 FileHash 不匹配，附件可能遭篡改替换"
+				r.TamperReason = fmt.Sprintf("【IPFS 密文安全告警】IPFS 解密明文 SHA-256 (%s...) 与链上登记文件指纹 (%s...) 不匹配！", ShortHashPrefix(decryptedFileHash), ShortHashPrefix(expectedFH))
+				return detail
+			}
+			detail.FileStagePassed = true
+			detail.FileStageDetail = "已从 IPFS 节点拉取密文块并通过 AES-256-GCM 认证标签与 AAD 校验，解密明文计算的 SHA-256 指纹与链上登记 FileHash 完全吻合"
 		} else {
 			detail.LocalFileHash = primaryFile.FileHash
 			if primaryFile.FileHash != detail.ChainFileHash {
@@ -253,166 +289,102 @@ func EnsureBaselineLedgerAnchored() {
 		return
 	}
 
-	// 1. 自动注入与更新 3 份标准种子病历 (REC20250501001, REC20250502002, REC20250503003)
-	seedRecordDefinitions := []struct {
-		RecordNo       string
-		PatientUserNo  string
-		DoctorUserNo   string
-		HospitalID     uint64
-		DepartmentName string
-		DataType       string
-		EncounterType  string
-		OnsetTime      string
-		Duration       string
-		Symptoms       string
-		ChiefComplaint string
-		Etiology       string
-		Diagnosis      string
-		TreatmentPlan  string
-		FileContent    string
-	}{
-		{
-			RecordNo:       "REC20250501001",
-			PatientUserNo:  "pat_zhang",
-			DoctorUserNo:   "doc_li",
-			HospitalID:     1,
-			DepartmentName: "心内科",
-			DataType:       "EMR",
-			EncounterType:  "OUTPATIENT",
-			OnsetTime:      "2025-04-10",
-			Duration:       "2周",
-			Symptoms:       "反复心前区闷痛伴胸闷",
-			ChiefComplaint: "活动后胸痛胸闷6月，加重1周",
-			Etiology:       "劳累及情绪激动诱发",
-			Diagnosis:      "冠状动脉粥样硬化性心脏病 劳力性心绞痛",
-			TreatmentPlan:  "单硝酸异山梨酯缓释片 30mg qd, 阿托伐他汀 20mg qn",
-			FileContent:    "广州第一附属医院 门诊电子病历 [REC20250501001]\n患者: 张三\n经治医生: 李建国 (主任医师)\n诊断: 冠状动脉粥样硬化性心脏病 劳力性心绞痛\n医嘱: 规范抗心肌缺血与降脂稳定斑块治疗。",
-		},
-		{
-			RecordNo:       "REC20250502002",
-			PatientUserNo:  "pat_zhang",
-			DoctorUserNo:   "doc_wang",
-			HospitalID:     2,
-			DepartmentName: "心内科",
-			DataType:       "EMR",
-			EncounterType:  "OUTPATIENT",
-			OnsetTime:      "2025-04-15",
-			Duration:       "1个月",
-			Symptoms:       "间歇性头晕、颈项发胀伴睡眠不佳",
-			ChiefComplaint: "血压升高伴头胀2周，最高达 180/110 mmHg",
-			Etiology:       "高盐饮食及工作熬夜",
-			Diagnosis:      "原发性高血压 3级 (很高危组)",
-			TreatmentPlan:  "苯磺酸氨氯地平片 5mg qd, 替米沙坦片 40mg qd",
-			FileContent:    "深圳中心医院 门诊电子病历 [REC20250502002]\n患者: 张三\n经治医生: 王明德 (主治医师)\n诊断: 原发性高血压 3级 (很高危组)\n医嘱: 规律服用降压药，严格监测晨起与晚间血压。",
-		},
-		{
-			RecordNo:       "REC20250503003",
-			PatientUserNo:  "pat_zhang",
-			DoctorUserNo:   "doc_chen",
-			HospitalID:     2,
-			DepartmentName: "急诊科",
-			DataType:       "EMR",
-			EncounterType:  "EMERGENCY",
-			OnsetTime:      "2025-05-03 08:30",
-			Duration:       "2小时",
-			Symptoms:       "突发剧烈胸骨后压榨样疼痛，向左肩放射，面色苍白大汗",
-			ChiefComplaint: "突发持续剧烈胸痛2小时伴大汗",
-			Etiology:       "急性心肌缺血坏死",
-			Diagnosis:      "急性广泛前壁心肌梗死 (AMI) Killip II级",
-			TreatmentPlan:  "急诊冠脉造影(CAG)及经皮冠状动脉介入治疗(PCI)，植入DES支架1枚",
-			FileContent:    "深圳中心医院 急诊抢救记录 [REC20250503003]\n患者: 张三\n经治医生: 陈建明 (主治医师)\n诊断: 急性广泛前壁心肌梗死 (AMI) Killip II级\n抢救处置: 紧急开通绿色通道行急诊PCI开通闭塞前降支。",
-		},
-	}
-
-	masterKey := config.AppConfig.GetAESMasterKey()
-	ipfsSvc := DefaultMedicalService.GetIPFSService()
-
-	for _, seed := range seedRecordDefinitions {
-		pat, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(seed.PatientUserNo)
-		if err != nil {
-			continue
-		}
-		doc, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(seed.DoctorUserNo)
-		if err != nil {
-			continue
+	// 1. 仅在非生产模式下自动注入与更新 3 份标准种子病历 (REC20250501001, REC20250502002, REC20250503003)
+	if !config.AppConfig.IsProduction() {
+		seedRecordDefinitions := []struct {
+			RecordNo       string
+			PatientUserNo  string
+			DoctorUserNo   string
+			HospitalID     uint64
+			DepartmentName string
+			DataType       string
+			EncounterType  string
+			OnsetTime      string
+			Duration       string
+			Symptoms       string
+			ChiefComplaint string
+			Etiology       string
+			Diagnosis      string
+			TreatmentPlan  string
+			FileContent    string
+		}{
+			{
+				RecordNo:       "REC20250501001",
+				PatientUserNo:  "pat_zhang",
+				DoctorUserNo:   "doc_li",
+				HospitalID:     1,
+				DepartmentName: "心内科",
+				DataType:       "EMR",
+				EncounterType:  "OUTPATIENT",
+				OnsetTime:      "2025-04-10",
+				Duration:       "2周",
+				Symptoms:       "反复心前区闷痛伴胸闷",
+				ChiefComplaint: "活动后胸痛胸闷6月，加重1周",
+				Etiology:       "劳累及情绪激动诱发",
+				Diagnosis:      "冠状动脉粥样硬化性心脏病 劳力性心绞痛",
+				TreatmentPlan:  "单硝酸异山梨酯缓释片 30mg qd, 阿托伐他汀 20mg qn",
+				FileContent:    "广州第一附属医院 门诊电子病历 [REC20250501001]\n患者: 张三\n经治医生: 李建国 (主任医师)\n诊断: 冠状动脉粥样硬化性心脏病 劳力性心绞痛\n医嘱: 规范抗心肌缺血与降脂稳定斑块治疗。",
+			},
+			{
+				RecordNo:       "REC20250502002",
+				PatientUserNo:  "pat_zhang",
+				DoctorUserNo:   "doc_wang",
+				HospitalID:     2,
+				DepartmentName: "心内科",
+				DataType:       "EMR",
+				EncounterType:  "OUTPATIENT",
+				OnsetTime:      "2025-04-15",
+				Duration:       "1个月",
+				Symptoms:       "间歇性头晕、颈项发胀伴睡眠不佳",
+				ChiefComplaint: "血压升高伴头胀2周，最高达 180/110 mmHg",
+				Etiology:       "高盐饮食及工作熬夜",
+				Diagnosis:      "原发性高血压 3级 (很高危组)",
+				TreatmentPlan:  "苯磺酸氨氯地平片 5mg qd, 替米沙坦片 40mg qd",
+				FileContent:    "深圳中心医院 门诊电子病历 [REC20250502002]\n患者: 张三\n经治医生: 王明德 (主治医师)\n诊断: 原发性高血压 3级 (很高危组)\n医嘱: 规律服用降压药，严格监测晨起与晚间血压。",
+			},
+			{
+				RecordNo:       "REC20250503003",
+				PatientUserNo:  "pat_zhang",
+				DoctorUserNo:   "doc_chen",
+				HospitalID:     2,
+				DepartmentName: "急诊科",
+				DataType:       "EMR",
+				EncounterType:  "EMERGENCY",
+				OnsetTime:      "2025-05-03 08:30",
+				Duration:       "2小时",
+				Symptoms:       "突发剧烈胸骨后压榨样疼痛，向左肩放射，面色苍白大汗",
+				ChiefComplaint: "突发持续剧烈胸痛2小时伴大汗",
+				Etiology:       "急性心肌缺血坏死",
+				Diagnosis:      "急性广泛前壁心肌梗死 (AMI) Killip II级",
+				TreatmentPlan:  "急诊冠脉造影(CAG)及经皮冠状动脉介入治疗(PCI)，植入DES支架1枚",
+				FileContent:    "深圳中心医院 急诊抢救记录 [REC20250503003]\n患者: 张三\n经治医生: 陈建明 (主治医师)\n诊断: 急性广泛前壁心肌梗死 (AMI) Killip II级\n抢救处置: 紧急开通绿色通道行急诊PCI开通闭塞前降支。",
+			},
 		}
 
-		var existing *model.MedicalRecord
-		recFound := false
-		if candidate, recErr := repository.DefaultMedicalRepository.RecordByNoSimple(seed.RecordNo); recErr == nil {
-			existing = candidate
-			recFound = true
-		}
+		masterKey := config.AppConfig.GetAESMasterKey()
+		ipfsSvc := DefaultMedicalService.GetIPFSService()
 
-		fileData := []byte(seed.FileContent)
-		expectedFileHash := crypto.ComputeSHA256(fileData)
-		seedModel := model.MedicalRecord{
-			RecordNo:       seed.RecordNo,
-			DataType:       seed.DataType,
-			EncounterType:  seed.EncounterType,
-			DepartmentName: seed.DepartmentName,
-			OnsetTime:      seed.OnsetTime,
-			Duration:       seed.Duration,
-			Symptoms:       seed.Symptoms,
-			ChiefComplaint: seed.ChiefComplaint,
-			Etiology:       seed.Etiology,
-			TreatmentPlan:  seed.TreatmentPlan,
-			Diagnosis:      seed.Diagnosis,
-		}
-		expectedClinicalHash := ComputeRecordHashWithFileHash(&seedModel, expectedFileHash)
-
-		// 幂等检查：若数据库记录、IPFS 密文块以及链上存证均已完整且一致，避免每次重启重新生成随机 CID 覆盖链上存证
-		if recFound && existing.FabricTxID != "" {
-			if ef, efErr := repository.DefaultMedicalRepository.FindFilesByRecordID(existing.ID); efErr == nil && len(ef) > 0 && ef[0].IPFSCID != "" {
-				if _, decFH, decErr := DefaultMedicalService.DecryptFileAndComputeHash(existing, &ef[0]); decErr == nil && decFH == expectedFileHash {
-					if chainData, ok := blockchain.DefaultService.QueryAsset(seed.RecordNo); ok && chainData != nil {
-						if fmt.Sprintf("%v", chainData["clinical_hash"]) == expectedClinicalHash && ComputeRecordHash(existing) == expectedClinicalHash {
-							log.Printf("[EnsureBaselineLedgerAnchored] ✅ 种子病历 %s 已处于完整一致状态 (CID=%s, TxID=%s)，跳过重复加密上链", seed.RecordNo, ef[0].IPFSCID, existing.FabricTxID)
-							continue
-						}
-					}
-				}
+		for _, seed := range seedRecordDefinitions {
+			pat, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(seed.PatientUserNo)
+			if err != nil {
+				continue
 			}
-		}
+			doc, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(seed.DoctorUserNo)
+			if err != nil {
+				continue
+			}
 
-		cipherData, encDEK, ivNonce, fileHash, err := crypto.EncryptMedicalFile(fileData, pat.ID, seed.RecordNo, masterKey)
-		if err != nil {
-			log.Printf("[EnsureBaselineLedgerAnchored] 加密种子病历失败 %s: %v", seed.RecordNo, err)
-			continue
-		}
+			var existing *model.MedicalRecord
+			recFound := false
+			if candidate, recErr := repository.DefaultMedicalRepository.RecordByNoSimple(seed.RecordNo); recErr == nil {
+				existing = candidate
+				recFound = true
+			}
 
-		cid, err := ipfsSvc.Add(cipherData)
-		if err != nil {
-			log.Printf("[EnsureBaselineLedgerAnchored] 存储种子病历至IPFS失败 %s: %v", seed.RecordNo, err)
-			continue
-		}
-
-		clinicalHash := ComputeRecordHashWithFileHash(&seedModel, fileHash)
-
-		txID, height, commitErr := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", seed.RecordNo, map[string]interface{}{
-			"record_no":      seed.RecordNo,
-			"patient_id":     pat.ID,
-			"doctor_id":      doc.ID,
-			"hospital_id":    seed.HospitalID,
-			"cid":            cid,
-			"file_hash":      fileHash,
-			"clinical_hash":  clinicalHash,
-			"data_type":      seed.DataType,
-			"encounter_type": seed.EncounterType,
-			"create_time":    time.Now().Format(time.RFC3339),
-		})
-		// 若真实 Fabric 链上资产已存在导致 CommitAsset 报错，保留既有 TxID 与区块高度，防止抹空
-		if (commitErr != nil || txID == "") && recFound && existing.FabricTxID != "" {
-			txID = existing.FabricTxID
-			height = existing.BlockHeight
-		}
-
-		if !recFound {
-			record := model.MedicalRecord{
+			fileData := []byte(seed.FileContent)
+			expectedFileHash := crypto.ComputeSHA256(fileData)
+			seedModel := model.MedicalRecord{
 				RecordNo:       seed.RecordNo,
-				PatientID:      pat.ID,
-				DoctorID:       doc.ID,
-				HospitalID:     seed.HospitalID,
 				DataType:       seed.DataType,
 				EncounterType:  seed.EncounterType,
 				DepartmentName: seed.DepartmentName,
@@ -421,47 +393,113 @@ func EnsureBaselineLedgerAnchored() {
 				Symptoms:       seed.Symptoms,
 				ChiefComplaint: seed.ChiefComplaint,
 				Etiology:       seed.Etiology,
-				Diagnosis:      seed.Diagnosis,
 				TreatmentPlan:  seed.TreatmentPlan,
-				FabricTxID:     txID,
-				BlockHeight:    height,
-				Status:         "COMPLETED",
-				SyncStatus:     SyncStatusCompleted,
-				CreatedAt:      time.Now(),
+				Diagnosis:      seed.Diagnosis,
 			}
-			_ = repository.DefaultMedicalRepository.CreateRecord(&record)
-			fileRec := model.MedicalFile{
-				RecordID:     record.ID,
-				FileName:     fmt.Sprintf("规范诊疗记录_%s.pdf", seed.RecordNo),
-				FileType:     "pdf",
-				FileSize:     uint64(len(fileData)),
-				IPFSCID:      cid,
-				EncryptedDEK: encDEK,
-				IVNonce:      ivNonce,
-				FileHash:     fileHash,
-				CreatedAt:    time.Now(),
+			expectedClinicalHash := ComputeRecordHashWithFileHash(&seedModel, expectedFileHash)
+
+			// 幂等检查：若数据库记录、IPFS 密文块以及链上存证均已完整且一致，避免每次重启重新生成随机 CID 覆盖链上存证
+			if recFound && existing.FabricTxID != "" {
+				if ef, efErr := repository.DefaultMedicalRepository.FindFilesByRecordID(existing.ID); efErr == nil && len(ef) > 0 && ef[0].IPFSCID != "" {
+					if _, decFH, decErr := DefaultMedicalService.DecryptFileAndComputeHash(existing, &ef[0]); decErr == nil && decFH == expectedFileHash {
+						if chainData, ok := blockchain.DefaultService.QueryAsset(seed.RecordNo); ok && chainData != nil {
+							if fmt.Sprintf("%v", chainData["clinical_hash"]) == expectedClinicalHash && ComputeRecordHash(existing) == expectedClinicalHash {
+								log.Printf("[EnsureBaselineLedgerAnchored] ✅ 种子病历 %s 已处于完整一致状态 (CID=%s, TxID=%s)，跳过重复加密上链", seed.RecordNo, ef[0].IPFSCID, existing.FabricTxID)
+								continue
+							}
+						}
+					}
+				}
 			}
-			_ = repository.DefaultMedicalRepository.CreateFile(&fileRec)
-		} else {
-			_ = repository.DefaultMedicalRepository.UpdateMedicalRecordFields(existing.ID, map[string]interface{}{
-				"fabric_tx_id":    txID,
-				"block_height":    height,
-				"diagnosis":       seed.Diagnosis,
-				"symptoms":        seed.Symptoms,
-				"chief_complaint": seed.ChiefComplaint,
-				"etiology":        seed.Etiology,
-				"treatment_plan":  seed.TreatmentPlan,
-				"onset_time":      seed.OnsetTime,
-				"duration":        seed.Duration,
-				"encounter_type":  seed.EncounterType,
-				"department_name": seed.DepartmentName,
+
+			cipherData, encDEK, ivNonce, fileHash, err := crypto.EncryptMedicalFile(fileData, pat.ID, seed.RecordNo, masterKey)
+			if err != nil {
+				log.Printf("[EnsureBaselineLedgerAnchored] 加密种子病历失败 %s: %v", seed.RecordNo, err)
+				continue
+			}
+
+			cid, err := ipfsSvc.Add(cipherData)
+			if err != nil {
+				log.Printf("[EnsureBaselineLedgerAnchored] 存储种子病历至IPFS失败 %s: %v", seed.RecordNo, err)
+				continue
+			}
+
+			clinicalHash := ComputeRecordHashWithFileHash(&seedModel, fileHash)
+
+			txID, height, commitErr := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", seed.RecordNo, map[string]interface{}{
+				"record_no":      seed.RecordNo,
+				"patient_id":     pat.ID,
+				"doctor_id":      doc.ID,
+				"hospital_id":    seed.HospitalID,
+				"cid":            cid,
+				"file_hash":      fileHash,
+				"clinical_hash":  clinicalHash,
+				"data_type":      seed.DataType,
+				"encounter_type": seed.EncounterType,
+				"create_time":    time.Now().Format(time.RFC3339),
 			})
-			_ = repository.DefaultMedicalRepository.UpsertRecordFile(existing.ID, fmt.Sprintf("规范诊疗记录_%s.pdf", seed.RecordNo), "pdf", uint64(len(fileData)), cid, encDEK, ivNonce, fileHash)
+			// 若真实 Fabric 链上资产已存在导致 CommitAsset 报错，保留既有 TxID 与区块高度，防止抹空
+			if (commitErr != nil || txID == "") && recFound && existing.FabricTxID != "" {
+				txID = existing.FabricTxID
+				height = existing.BlockHeight
+			}
+
+			if !recFound {
+				record := model.MedicalRecord{
+					RecordNo:       seed.RecordNo,
+					PatientID:      pat.ID,
+					DoctorID:       doc.ID,
+					HospitalID:     seed.HospitalID,
+					DataType:       seed.DataType,
+					EncounterType:  seed.EncounterType,
+					DepartmentName: seed.DepartmentName,
+					OnsetTime:      seed.OnsetTime,
+					Duration:       seed.Duration,
+					Symptoms:       seed.Symptoms,
+					ChiefComplaint: seed.ChiefComplaint,
+					Etiology:       seed.Etiology,
+					Diagnosis:      seed.Diagnosis,
+					TreatmentPlan:  seed.TreatmentPlan,
+					FabricTxID:     txID,
+					BlockHeight:    height,
+					Status:         "COMPLETED",
+					SyncStatus:     SyncStatusCompleted,
+					CreatedAt:      time.Now(),
+				}
+				_ = repository.DefaultMedicalRepository.CreateRecord(&record)
+				fileRec := model.MedicalFile{
+					RecordID:     record.ID,
+					FileName:     fmt.Sprintf("规范诊疗记录_%s.pdf", seed.RecordNo),
+					FileType:     "pdf",
+					FileSize:     uint64(len(fileData)),
+					IPFSCID:      cid,
+					EncryptedDEK: encDEK,
+					IVNonce:      ivNonce,
+					FileHash:     fileHash,
+					CreatedAt:    time.Now(),
+				}
+				_ = repository.DefaultMedicalRepository.CreateFile(&fileRec)
+			} else {
+				_ = repository.DefaultMedicalRepository.UpdateMedicalRecordFields(existing.ID, map[string]interface{}{
+					"fabric_tx_id":    txID,
+					"block_height":    height,
+					"diagnosis":       seed.Diagnosis,
+					"symptoms":        seed.Symptoms,
+					"chief_complaint": seed.ChiefComplaint,
+					"etiology":        seed.Etiology,
+					"treatment_plan":  seed.TreatmentPlan,
+					"onset_time":      seed.OnsetTime,
+					"duration":        seed.Duration,
+					"encounter_type":  seed.EncounterType,
+					"department_name": seed.DepartmentName,
+				})
+				_ = repository.DefaultMedicalRepository.UpsertRecordFile(existing.ID, fmt.Sprintf("规范诊疗记录_%s.pdf", seed.RecordNo), "pdf", uint64(len(fileData)), cid, encDEK, ivNonce, fileHash)
+			}
+			log.Printf("[EnsureBaselineLedgerAnchored] ✅ 种子病历 %s 已真实加密注入 IPFS 并锚定账本: TxID=%s, Height=%d", seed.RecordNo, txID, height)
 		}
-		log.Printf("[EnsureBaselineLedgerAnchored] ✅ 种子病历 %s 已真实加密注入 IPFS 并锚定账本: TxID=%s, Height=%d", seed.RecordNo, txID, height)
 	}
 
-	// 2. 检查其余动态上传的病历并确保上链锚定
+	// 2. 检查其余动态上传的已完结病历并确保上链锚定（跳过尚未完成医技检查/终诊的在途就诊单）
 	list, err := repository.DefaultMedicalRepository.ListAllRecordsPreloaded()
 	if err != nil {
 		return
@@ -471,11 +509,14 @@ func EnsureBaselineLedgerAnchored() {
 		if strings.HasPrefix(rec.RecordNo, "REC202505") {
 			continue // 已在上方处理
 		}
+		if rec.Status == "INITIAL_DIAGNOSIS" || rec.Status == "WAITING_EXAM" || rec.Status == "PROCESSING_EXAM" || rec.Status == "EXAM_COMPLETED" {
+			continue
+		}
 		fileHash := ""
 		cid := ""
-		if len(rec.Files) > 0 {
-			fileHash = rec.Files[0].FileHash
-			cid = rec.Files[0].IPFSCID
+		if primary := SelectPrimaryMedicalFile(&rec); primary != nil {
+			fileHash = primary.FileHash
+			cid = primary.IPFSCID
 		}
 		clinicalHash := ComputeRecordHash(&rec)
 

@@ -13,10 +13,10 @@ export interface EmergencyAccessEvent {
   emergency_reason: string
   description: string
   doctor_confirmed: boolean
-  audit_status: 'PENDING_AUDIT' | 'APPROVED' | 'REJECTED' | 'CLOSED_NORMAL' | 'CLOSED_VIOLATION'
+  audit_status: 'PENDING_AUDIT' | 'UNDER_INVESTIGATION' | 'CLOSED_APPROVED' | 'CLOSED_VIOLATION' | 'APPROVED' | 'REJECTED' | string
   supervisor_id?: number
   audit_comment?: string
-  patient_feedback?: 'PENDING' | 'ACKNOWLEDGED' | 'OBJECTED'
+  patient_feedback?: 'PENDING' | 'CONFIRMED' | 'ACKNOWLEDGED' | 'OBJECTED'
   patient_comment?: string
   fabric_tx_id?: string
   doctor_name?: string
@@ -48,8 +48,9 @@ export interface EmergencySingleUnlockReq {
 }
 
 export interface PatientEmergencyFeedbackReq {
-  patient_feedback: 'ACKNOWLEDGED' | 'OBJECTED'
-  patient_comment?: string
+  event_no?: string
+  feedback: 'CONFIRMED' | 'ACKNOWLEDGED' | 'OBJECTED'
+  comment?: string
 }
 
 export interface AuditEmergencyReq {

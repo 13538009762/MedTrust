@@ -17,6 +17,21 @@ type NotificationController struct{}
 
 var DefaultNotificationController = &NotificationController{}
 
+// writeSSEEvent 为每次 SSE 写出设置 10 秒写超时并在出错后立即返回，避免半开死连接永久阻塞占满用户配额。
+func writeSSEEvent(c *gin.Context, rc *http.ResponseController, payload string) error {
+	if rc != nil {
+		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	}
+	_, err := fmt.Fprint(c.Writer, payload)
+	if err == nil {
+		c.Writer.Flush()
+	}
+	if rc != nil {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+	return err
+}
+
 // Stream 建立客户端 SSE 长连接
 // GET /api/v1/notifications/stream?token=...
 func (ctrl *NotificationController) Stream(c *gin.Context) {
@@ -35,7 +50,7 @@ func (ctrl *NotificationController) Stream(c *gin.Context) {
 	}
 	defer sse.Default.Unsubscribe(userID, ch)
 
-	// 清除底层 HTTP 连接 WriteDeadline，避免全局 60s WriteTimeout 断开长连接 SSE
+	// 获取 ResponseController 并先清除全局 WriteTimeout，具体每次写入时使用独立短超时保护
 	rc := http.NewResponseController(c.Writer)
 	_ = rc.SetWriteDeadline(time.Time{})
 
@@ -46,10 +61,11 @@ func (ctrl *NotificationController) Stream(c *gin.Context) {
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 
 	// 发送初始握手确认
-	_, _ = fmt.Fprintf(c.Writer, "event: connected\ndata: {\"online\":true,\"user_id\":%d}\n\n", userID)
-	c.Writer.Flush()
+	if err := writeSSEEvent(c, rc, fmt.Sprintf("event: connected\ndata: {\"online\":true,\"user_id\":%d}\n\n", userID)); err != nil {
+		return
+	}
 
-	// 启动心跳定时器（每25秒一次，保持 TCP 连接存活）
+	// 启动心跳定时器（每25秒一次，保持 TCP 连接存活并及时探测断连）
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
 
@@ -65,12 +81,14 @@ func (ctrl *NotificationController) Stream(c *gin.Context) {
 			}
 			data, err := json.Marshal(event)
 			if err == nil {
-				_, _ = fmt.Fprintf(c.Writer, "event: notify\ndata: %s\n\n", string(data))
-				c.Writer.Flush()
+				if wErr := writeSSEEvent(c, rc, fmt.Sprintf("event: notify\ndata: %s\n\n", string(data))); wErr != nil {
+					return
+				}
 			}
 		case <-ticker.C:
-			_, _ = fmt.Fprintf(c.Writer, "event: heartbeat\ndata: {\"time\":%d}\n\n", time.Now().Unix())
-			c.Writer.Flush()
+			if wErr := writeSSEEvent(c, rc, fmt.Sprintf("event: heartbeat\ndata: {\"time\":%d}\n\n", time.Now().Unix())); wErr != nil {
+				return
+			}
 		}
 	}
 }

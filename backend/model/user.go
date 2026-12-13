@@ -11,12 +11,12 @@ type User struct {
 	Username         string     `gorm:"size:50;uniqueIndex" json:"username"`
 	PasswordHash     string     `gorm:"size:255" json:"-"`
 	RealName         string     `gorm:"size:50" json:"real_name"`
-	Role             string     `gorm:"size:20" json:"role"` // doctor, patient, admin, supervisor
-	HospitalID       uint64     `gorm:"default:0;index:idx_hosp_dept" json:"hospital_id"`
+	Role             string     `gorm:"size:20;index:idx_user_role_hosp,priority:1" json:"role"` // doctor, patient, admin, supervisor
+	HospitalID       uint64     `gorm:"default:0;index:idx_hosp_dept;index:idx_user_role_hosp,priority:2" json:"hospital_id"`
 	DepartmentID     uint64     `gorm:"default:0;index:idx_hosp_dept" json:"department_id"`
 	Title            string     `gorm:"size:50;default:''" json:"title"`
 	Phone            string     `gorm:"size:20;default:''" json:"phone"`
-	IDCard           string     `gorm:"size:20;default:''" json:"id_card"`
+	IDCard           string     `gorm:"size:20;default:'';index:idx_user_id_card" json:"id_card"`
 	Avatar           string     `gorm:"type:longtext" json:"avatar"`
 	MedicalKey       string     `gorm:"size:64;default:''" json:"-"`
 	MedicalKeyHash   string     `gorm:"size:128;default:''" json:"-"`

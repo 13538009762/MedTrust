@@ -1,5 +1,11 @@
 medtrust_backend
 medtrust_backend.exe
+*.exe
+*.test
+fabric_crypto/
+.env
+*.tmp
+coverage.out
 .git
 .vscode
 *.log

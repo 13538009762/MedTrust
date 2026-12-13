@@ -58,6 +58,7 @@ function filterRowsByScope(
 
 export interface UseCrossRecordQueryOptions {
   waitForEnterTransition?: () => Promise<void>
+  reuseAcrossScopes?: boolean
 }
 
 export function useCrossRecordQuery(
@@ -83,21 +84,32 @@ export function useCrossRecordQuery(
   const searchKeyword = ref('')
   const results = ref<MedicalRecordRow[]>([])
   const loading = ref(false)
+  const hasLoadedOnce = ref(false)
 
   let isUnmounted = false
   let searchSeq = 0
 
-  // 解析结果缓存，避免重复计算
+  // 解析结果缓存（LRU 容量上限 200），防止长会话检索导致内存持续膨胀
+  const MAX_PARSED_EXAM_CACHE = 200
   const parsedExamCache = new Map<string, ParsedMedicalReport>()
 
   function getParsedExam(exam: MedicalRecordRow): ParsedMedicalReport {
     if (!exam) return { hasItems: false, sections: [], summaryTags: [], isAnyAbnormal: false, hasKeywordMatch: false }
     const cacheKey = `${exam.id}_${exam.exam_result || ''}_${exam.diagnosis || ''}_${searchKeyword.value}`
     if (parsedExamCache.has(cacheKey)) {
-      return parsedExamCache.get(cacheKey)!
+      const hit = parsedExamCache.get(cacheKey)!
+      parsedExamCache.delete(cacheKey)
+      parsedExamCache.set(cacheKey, hit)
+      return hit
     }
     const text = exam.exam_result || exam.diagnosis || exam.symptoms || ''
     const parsed = parseMedicalExamResult(text, searchKeyword.value)
+    if (parsedExamCache.size >= MAX_PARSED_EXAM_CACHE) {
+      const firstKey = parsedExamCache.keys().next().value
+      if (firstKey !== undefined) {
+        parsedExamCache.delete(firstKey)
+      }
+    }
     parsedExamCache.set(cacheKey, parsed)
     return parsed
   }
@@ -227,6 +239,7 @@ export function useCrossRecordQuery(
       loadingAfterGatePending = false
       if (!isUnmounted && seq === searchSeq) {
         loading.value = false
+        hasLoadedOnce.value = true
       }
     }
   }
@@ -237,15 +250,23 @@ export function useCrossRecordQuery(
     searchCrossRecords()
   }
 
-  // 路由驱动的自动重检索：离开期间旧组件仍停留 250ms 播完退场动画，仅当仍停留在同一挂载路径时响应变化
+  function isActiveRoute(): boolean {
+    if (isUnmounted) return false
+    if (options?.reuseAcrossScopes) {
+      return route.path.startsWith('/doctor/query/')
+    }
+    return route.path === mountedPath
+  }
+
+  // 路由驱动的自动重检索：离开期间旧组件仍停留 250ms 播完退场动画，仅当仍处于受管路由时响应变化
   watch(() => route.params.scope, () => {
-    if (isUnmounted || route.path !== mountedPath) return
+    if (!isActiveRoute()) return
     searchCrossRecords()
     fetchStatsSummary()
   })
 
   watch(() => route.query, () => {
-    if (isUnmounted || route.path !== mountedPath) return
+    if (!isActiveRoute()) return
     initFromRouteQuery()
     searchCrossRecords()
     fetchStatsSummary()
@@ -261,20 +282,17 @@ export function useCrossRecordQuery(
       selectedDataType.value === 'ALL' &&
       !searchKeyword.value.trim()
 
-    // 在挂载首帧即并发发起网络请求，与 250ms CSS 入场动画重叠执行；结果在入场完成后一次性落表
+    // 在挂载首帧并发拉取列表与汇总统计，避免统计数字在入场动画后二次抖动回流
     void searchCrossRecords(enterGate)
     if (!isFullUnfilteredAll) {
-      void Promise.resolve(enterGate).then(() => {
-        if (!isUnmounted) {
-          void fetchStatsSummary(false)
-        }
-      })
+      void fetchStatsSummary(false)
     }
   })
 
   onBeforeUnmount(() => {
     isUnmounted = true
     searchSeq++
+    parsedExamCache.clear()
   })
 
   return {
@@ -284,6 +302,7 @@ export function useCrossRecordQuery(
     searchKeyword,
     results,
     loading,
+    hasLoadedOnce,
     getParsedExam,
     getExamTableSummary,
     initFromRouteQuery,

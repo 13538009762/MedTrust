@@ -3,7 +3,10 @@
   <el-dialog
     :model-value="visible"
     title="动态访问风险评估决策报告卡与调阅网关"
-    width="780px"
+    width="min(780px, 94vw)"
+    top="5vh"
+    append-to-body
+    :lock-scroll="false"
     :close-on-click-modal="false"
     class="risk-report-dialog"
     @update:model-value="$emit('update:visible', $event)"

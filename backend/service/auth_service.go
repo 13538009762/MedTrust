@@ -426,7 +426,7 @@ func (s *AuthService) UpdateProfileWithContext(userID uint64, realName, phone, i
 		updates["id_card"] = idCard
 		u.IDCard = idCard
 	}
-	if (u.Role == "doctor" || u.Role == "admin") && title != "" {
+	if u.Role == "admin" && title != "" {
 		updates["title"] = title
 		u.Title = title
 	}

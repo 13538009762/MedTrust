@@ -25,6 +25,14 @@ type MedicalController struct{}
 var DefaultMedicalController = &MedicalController{}
 
 func (ctrl *MedicalController) Upload(c *gin.Context) {
+	const maxUploadBytes = 50 << 20
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadBytes)
+	defer func() {
+		if c.Request.MultipartForm != nil {
+			_ = c.Request.MultipartForm.RemoveAll()
+		}
+	}()
+
 	doctorID := c.GetUint64("user_id")
 	patientIDStr := c.PostForm("patient_id")
 	patientID, _ := strconv.ParseUint(patientIDStr, 10, 64)
@@ -60,13 +68,16 @@ func (ctrl *MedicalController) Upload(c *gin.Context) {
 	fileName := ""
 	fileType := "pdf"
 
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 50<<20)
 	file, header, err := c.Request.FormFile("file")
 	if err == nil && file != nil {
 		defer file.Close()
-		fb, readErr := io.ReadAll(file)
+		fb, readErr := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
 		if readErr != nil {
 			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "读取上传附件失败: " + readErr.Error()})
+			return
+		}
+		if len(fb) > maxUploadBytes {
+			c.JSON(http.StatusRequestEntityTooLarge, model.Response{Code: 413, Message: "上传附件大小超过 50MB 安全上限"})
 			return
 		}
 		if len(fb) > 0 {
@@ -566,6 +577,14 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 		return
 	}
 
+	const maxUploadBytes = 50 << 20
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadBytes)
+	defer func() {
+		if c.Request.MultipartForm != nil {
+			_ = c.Request.MultipartForm.RemoveAll()
+		}
+	}()
+
 	technicianName := c.DefaultPostForm("technician_name", userName)
 	examResult := c.PostForm("exam_result")
 	examConclusion := c.PostForm("exam_conclusion")
@@ -575,13 +594,16 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 	fileName := ""
 	fileType := "jpg"
 
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 50<<20)
 	file, header, err := c.Request.FormFile("file")
 	if err == nil && file != nil {
 		defer file.Close()
-		fb, readErr := io.ReadAll(file)
+		fb, readErr := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
 		if readErr != nil {
 			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "读取检查报告附件失败: " + readErr.Error()})
+			return
+		}
+		if len(fb) > maxUploadBytes {
+			c.JSON(http.StatusRequestEntityTooLarge, model.Response{Code: 413, Message: "检查报告附件大小超过 50MB 安全上限"})
 			return
 		}
 		if len(fb) > 0 {
@@ -803,7 +825,14 @@ func (ctrl *MedicalController) ViewMedicalFile(c *gin.Context) {
 	}
 
 	if len(plainData) > 0 {
-		c.Header("Content-Type", contentType)
+		c.Header("X-Content-Type-Options", "nosniff")
+		lowerCT := strings.ToLower(strings.TrimSpace(contentType))
+		if strings.Contains(lowerCT, "svg") || strings.Contains(lowerCT, "html") || strings.Contains(lowerCT, "javascript") {
+			c.Header("Content-Security-Policy", "sandbox")
+			c.Header("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.QueryEscape(file.FileName)))
+			c.Data(http.StatusOK, "application/octet-stream", plainData)
+			return
+		}
 		c.Header("Content-Disposition", fmt.Sprintf("inline; filename*=UTF-8''%s", url.QueryEscape(file.FileName)))
 		c.Data(http.StatusOK, contentType, plainData)
 		return
@@ -862,8 +891,8 @@ func (ctrl *MedicalController) serveMockMedicalImage(c *gin.Context, file *model
 	if diag == "" {
 		diag = "临床常规辅助检查未见显著器质性病变"
 	}
-	if len(diag) > 60 {
-		diag = diag[:60] + "..."
+	if diagRunes := []rune(diag); len(diagRunes) > 30 {
+		diag = string(diagRunes[:30]) + "..."
 	}
 
 	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="580" viewBox="0 0 900 580">
@@ -916,6 +945,7 @@ func (ctrl *MedicalController) serveMockMedicalImage(c *gin.Context, file *model
 	)
 
 	encodedSvgName := url.QueryEscape(file.FileName + ".svg")
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Type", "image/svg+xml")
 	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"; filename*=UTF-8''%s", encodedSvgName, encodedSvgName))
 	c.Data(http.StatusOK, "image/svg+xml", []byte(svg))

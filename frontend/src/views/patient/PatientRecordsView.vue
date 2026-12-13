@@ -286,7 +286,7 @@
     </div>
 
     <!-- 完整病历详情对话框 -->
-    <el-dialog v-model="detailVisible" title="个人就诊病历详情" width="min(760px, 94vw)">
+    <el-dialog v-model="detailVisible" title="个人就诊病历详情" width="min(760px, 94vw)" :lock-scroll="false">
       <div v-if="selectedRec" class="patient-detail-box">
         <!-- 篡改告警横幅 -->
         <div v-if="selectedRec.is_tampered" class="tamper-warning-box">
@@ -402,6 +402,7 @@
       v-model="policyDialogVisible"
       title="病历访问权限与共享范围配置"
       width="min(650px, 94vw)"
+      :lock-scroll="false"
       :close-on-click-modal="false"
     >
       <div v-if="policyTargetRec" class="policy-modal-body">
@@ -596,6 +597,7 @@
       v-model="batchDialogVisible"
       title="批量设置健康档案访问权限与共享范围"
       width="650px"
+      :lock-scroll="false"
       :close-on-click-modal="false"
     >
       <div class="batch-modal-body">
@@ -844,12 +846,13 @@ async function downloadPatientRecordPdf(rec: any) {
     const res: any = await downloadRecordApi(rec.id)
     const blob = new Blob([res], { type: 'application/pdf;charset=utf-8' })
     const link = document.createElement('a')
-    link.href = window.URL.createObjectURL(blob)
+    const objectUrl = window.URL.createObjectURL(blob)
+    link.href = objectUrl
     link.download = `我的电子病历_${rec.record_no || rec.id}.pdf`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
-    window.URL.revokeObjectURL(link.href)
+    window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1000)
     ElMessage.success('电子病历 PDF 下载成功')
   } catch (err: any) {
     if (!err?.__toastShown) {

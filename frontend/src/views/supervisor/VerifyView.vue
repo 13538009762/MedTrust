@@ -128,6 +128,7 @@
       v-model="showRawAssetModal"
       title="Hyperledger Fabric 账本状态数据库原始存证 (Raw Asset Payload)"
       width="min(780px, 94vw)"
+      :lock-scroll="false"
     >
       <div class="raw-asset-container">
         <div class="ra-banner">
@@ -144,7 +145,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
@@ -166,12 +167,19 @@ const hasTampered = ref(false)
 const verifyResult = ref<any>(null)
 const showRawAssetModal = ref(false)
 
+let verifyOpSeq = 0
+let isUnmounted = false
+
 const selectedRecord = computed(() => {
   return records.value.find(r => r.id === selectedRecordId.value) || null
 })
 
-// 切换待核验病历时立即清空上一条病历的核验结果与篡改标记，防止结果串档误恢复
+// 切换待核验病历时立即使在途异步操作失效并清空上一条病历的核验结果与篡改标记，防止结果串档误恢复
 watch(selectedRecordId, () => {
+  verifyOpSeq++
+  verifying.value = false
+  tampering.value = false
+  restoring.value = false
   verifyResult.value = null
   hasTampered.value = Boolean(selectedRecord.value?.is_tampered)
 })
@@ -251,9 +259,11 @@ async function copyRawJSON() {
 }
 
 onMounted(async () => {
+  isUnmounted = false
   try {
     const res: any = await listRecordsApi()
-    if (res.code === 200 && res.data.length) {
+    if (isUnmounted) return
+    if (res.code === 200 && Array.isArray(res.data) && res.data.length) {
       records.value = res.data
       selectedRecordId.value = res.data[0].id
     }
@@ -262,11 +272,19 @@ onMounted(async () => {
   }
 })
 
+onUnmounted(() => {
+  isUnmounted = true
+  verifyOpSeq++
+})
+
 async function triggerVerify() {
-  if (!selectedRecordId.value) return
+  const targetId = selectedRecordId.value
+  if (!targetId) return
+  const seq = ++verifyOpSeq
   verifying.value = true
   try {
-    const res: any = await verifyRecordApi(selectedRecordId.value)
+    const res: any = await verifyRecordApi(targetId)
+    if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
     if (res.code === 200) {
       verifyResult.value = res.data
       hasTampered.value = !res.data.verified
@@ -277,20 +295,25 @@ async function triggerVerify() {
       }
     }
   } catch (err: any) {
+    if (isUnmounted || seq !== verifyOpSeq) return
     ElMessage.error(err?.message || '核验请求失败')
   } finally {
-    verifying.value = false
+    if (!isUnmounted && seq === verifyOpSeq) {
+      verifying.value = false
+    }
   }
 }
 
 async function simulateTamper() {
-  if (!selectedRecordId.value) {
+  const targetId = selectedRecordId.value
+  if (!targetId) {
     ElMessage.warning('请先选择需要篡改演示的病历')
     return
   }
+  const seq = ++verifyOpSeq
   try {
     await ElMessageBox.confirm(
-      `该操作会向所选病历（${selectedRecord.value?.record_no || selectedRecordId.value}）的底层数据库记录注入模拟篡改数据用于安全对抗演练，演练后需点击「恢复原始基准数据」还原。确定继续吗？`,
+      `该操作会向所选病历（${selectedRecord.value?.record_no || targetId}）的底层数据库记录注入模拟篡改数据用于安全对抗演练，演练后需点击「恢复原始基准数据」还原。确定继续吗？`,
       '高危安全演练二次确认',
       {
         confirmButtonText: '确认执行模拟篡改',
@@ -301,35 +324,46 @@ async function simulateTamper() {
   } catch {
     return
   }
+  if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
   tampering.value = true
   try {
-    const res: any = await simulateTamperRecordApi(selectedRecordId.value)
+    const res: any = await simulateTamperRecordApi(targetId)
+    if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
     if (res.code === 200) {
       verifyResult.value = res.data
       hasTampered.value = true
       ElMessage.error('【演示攻击成功】已向数据库注入非法篡改数据，动态验真系统已识别异常并触发高危警报！')
     }
   } catch (err: any) {
+    if (isUnmounted || seq !== verifyOpSeq) return
     ElMessage.error(err?.message || '模拟篡改请求失败')
   } finally {
-    tampering.value = false
+    if (!isUnmounted && seq === verifyOpSeq) {
+      tampering.value = false
+    }
   }
 }
 
 async function restoreTamper() {
-  if (!selectedRecordId.value) return
+  const targetId = selectedRecordId.value
+  if (!targetId) return
+  const seq = ++verifyOpSeq
   restoring.value = true
   try {
-    const res: any = await restoreRecordApi(selectedRecordId.value)
+    const res: any = await restoreRecordApi(targetId)
+    if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
     if (res.code === 200) {
       verifyResult.value = res.data
       hasTampered.value = false
       ElMessage.success('基准数据已恢复！重算 SHA-256 与 Fabric 链上指纹恢复一致，校验通过。')
     }
   } catch (err: any) {
+    if (isUnmounted || seq !== verifyOpSeq) return
     ElMessage.error(err?.message || '恢复请求失败')
   } finally {
-    restoring.value = false
+    if (!isUnmounted && seq === verifyOpSeq) {
+      restoring.value = false
+    }
   }
 }
 </script>

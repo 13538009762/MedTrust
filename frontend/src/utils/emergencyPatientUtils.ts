@@ -2,13 +2,13 @@
  * 急诊患者搜索、致敏史判定与院感防护等级格式化工具
  */
 
-export function hasRealAllergy(candOrAllergies?: any): boolean {
-  if (!candOrAllergies) return false
+export function hasRealAllergy(candOrAllergies?: any, depth = 0): boolean {
+  if (!candOrAllergies || depth > 5) return false
   if (typeof candOrAllergies === 'object') {
     if (typeof candOrAllergies.has_allergies === 'boolean') {
       return candOrAllergies.has_allergies
     }
-    return hasRealAllergy(candOrAllergies.allergies)
+    return hasRealAllergy(candOrAllergies.allergies, depth + 1)
   }
   const t = String(candOrAllergies).trim()
   if (!t || t === '-' || t.toLowerCase() === 'none') return false

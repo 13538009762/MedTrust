@@ -144,3 +144,71 @@ func TestConsistency_StateMachineAndReconciliation(t *testing.T) {
 		t.Fatalf("篡改后状态应为 NEEDS_RECONCILIATION，实际为: %s", recTampered.SyncStatus)
 	}
 }
+
+func TestConsistency_ReconcileAllRespectsRetryCapAndEncounterStatus(t *testing.T) {
+	_, _ = config.LoadConfig("../config/config.yaml")
+	_, err := repository.InitDB()
+	if err != nil {
+		t.Fatalf("Init DB failed: %v", err)
+	}
+	blockchain.InitBlockchainService(t.TempDir(), blockchain.FabricGatewayConfig{Mode: "local"})
+
+	unique := time.Now().UnixNano()
+	doc := model.User{
+		UserNo:     fmt.Sprintf("DOC_RECON_%d", unique),
+		Username:   fmt.Sprintf("doc_recon_%d", unique),
+		RealName:   "对账测试医生",
+		Role:       "doctor",
+		HospitalID: 1,
+		Status:     "NORMAL",
+	}
+	pat := model.User{
+		UserNo:   fmt.Sprintf("PAT_RECON_%d", unique),
+		Username: fmt.Sprintf("pat_recon_%d", unique),
+		RealName: "对账测试患者",
+		Role:     "patient",
+		Status:   "NORMAL",
+	}
+	repository.DB.Create(&doc)
+	repository.DB.Create(&pat)
+	defer repository.DB.Delete(&doc)
+	defer repository.DB.Delete(&pat)
+
+	recRetryCap := model.MedicalRecord{
+		RecordNo:   fmt.Sprintf("MR-CAP-%d", unique),
+		PatientID:  pat.ID,
+		DoctorID:   doc.ID,
+		HospitalID: doc.HospitalID,
+		Status:     "COMPLETED",
+		SyncStatus: service.SyncStatusNeedsReconciliation,
+		RetryCount: service.MaxReconcileRetries,
+		CreatedAt:  time.Now(),
+	}
+	recInProgress := model.MedicalRecord{
+		RecordNo:   fmt.Sprintf("MR-WAIT-%d", unique),
+		PatientID:  pat.ID,
+		DoctorID:   doc.ID,
+		HospitalID: doc.HospitalID,
+		Status:     "WAITING_EXAM",
+		SyncStatus: service.SyncStatusNeedsReconciliation,
+		RetryCount: 0,
+		CreatedAt:  time.Now(),
+	}
+	repository.DB.Create(&recRetryCap)
+	repository.DB.Create(&recInProgress)
+	defer repository.DB.Delete(&recRetryCap)
+	defer repository.DB.Delete(&recInProgress)
+
+	_, _, _ = service.DefaultConsistencyService.ReconcileAllPendingOrFailed()
+
+	var afterCap, afterWait model.MedicalRecord
+	repository.DB.First(&afterCap, recRetryCap.ID)
+	repository.DB.First(&afterWait, recInProgress.ID)
+
+	if afterCap.FabricTxID != "" || afterCap.SyncStatus != service.SyncStatusNeedsReconciliation {
+		t.Fatalf("达到最大重试上限的病历不应再自动上链: tx=%s status=%s", afterCap.FabricTxID, afterCap.SyncStatus)
+	}
+	if afterWait.FabricTxID != "" || afterWait.SyncStatus != service.SyncStatusNeedsReconciliation {
+		t.Fatalf("未完结检查单(WAITING_EXAM)不应被对账任务提前上链锁死: tx=%s status=%s", afterWait.FabricTxID, afterWait.SyncStatus)
+	}
+}

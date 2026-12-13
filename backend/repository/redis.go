@@ -2,19 +2,29 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 	"medtrust-backend/config"
 )
 
+const (
+	redisCircuitThreshold = 2
+	redisCircuitCooldown  = 30 * time.Second
+)
+
 var (
-	RDB            *redis.Client
-	redisOnce      sync.Once
-	redisAvailable bool
+	RDB                 *redis.Client
+	redisOnce           sync.Once
+	redisAvailable      atomic.Bool
+	redisCircuitMu      sync.Mutex
+	redisConsecFailures int
+	redisOpenUntil      time.Time
 )
 
 // InitRedis 初始化 Redis 客户端连接并校验连通性，若未配置或连接失败则自动平滑降级至 MemoryCache 内存缓存
@@ -35,10 +45,13 @@ func InitRedis() {
 		defer cancel()
 
 		if err := RDB.Ping(ctx).Err(); err != nil {
-			redisAvailable = false
+			redisAvailable.Store(false)
+			redisCircuitMu.Lock()
+			redisOpenUntil = time.Now().Add(redisCircuitCooldown)
+			redisCircuitMu.Unlock()
 			log.Printf("[Redis] ⚠️ Redis 服务未就绪 (%s: %v)，系统平滑启用 MemoryCache 内存缓存与 Token 黑名单容灾机制", addr, err)
 		} else {
-			redisAvailable = true
+			redisAvailable.Store(true)
 			log.Printf("[Redis] ✅ Redis 服务连接成功 (%s)，已启用分布式 Token 黑名单与高性能状态缓存", addr)
 		}
 	})
@@ -46,28 +59,82 @@ func InitRedis() {
 
 // IsRedisAvailable 返回当前 Redis 是否连通可用
 func IsRedisAvailable() bool {
-	return redisAvailable
+	return redisAvailable.Load()
 }
 
-// BlacklistToken 将注销的 JWT Token 加入黑名单 (支持 Redis 分布式存储 + MemoryCache 本地内存容灾双写)
+// canUseRedis 判断是否允许执行 Redis 请求（熔断期间直接快速失败降级，冷却期满允许单次半开探测）
+func canUseRedis() bool {
+	if RDB == nil {
+		return false
+	}
+	if redisAvailable.Load() {
+		return true
+	}
+	redisCircuitMu.Lock()
+	defer redisCircuitMu.Unlock()
+	now := time.Now()
+	if now.Before(redisOpenUntil) {
+		return false
+	}
+	// 半开探测推进下一个冷却窗口，防止并发请求穿透雪崩
+	redisOpenUntil = now.Add(redisCircuitCooldown)
+	return true
+}
+
+func recordRedisResult(err error) {
+	if err == nil || errors.Is(err, redis.Nil) {
+		redisCircuitMu.Lock()
+		wasDown := !redisAvailable.Load()
+		redisConsecFailures = 0
+		redisOpenUntil = time.Time{}
+		redisAvailable.Store(true)
+		redisCircuitMu.Unlock()
+		if wasDown {
+			log.Printf("[Redis] 🔄 Redis 探测恢复正常，熔断器关闭")
+		}
+		return
+	}
+
+	redisCircuitMu.Lock()
+	redisConsecFailures++
+	if redisConsecFailures >= redisCircuitThreshold {
+		wasUp := redisAvailable.Swap(false)
+		redisOpenUntil = time.Now().Add(redisCircuitCooldown)
+		redisCircuitMu.Unlock()
+		if wasUp {
+			log.Printf("[Redis] ⚡ 连续失败触发熔断 (%s)，%v 内直接降级本地 MemoryCache: %v", RDB.Options().Addr, redisCircuitCooldown, err)
+		}
+		return
+	}
+	redisCircuitMu.Unlock()
+}
+
+// BlacklistToken 将注销的 JWT Token 加入黑名单 (Redis 在线时存 Redis 并本地短期热缓存，异常时全量降级本地缓存)
 func BlacklistToken(tokenStr string, ttl time.Duration) error {
 	key := "blacklist:" + tokenStr
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
 
-	// 1. 本地内存双写容灾
-	DefaultCache.Set(key, true, ttl)
-
-	// 2. 若 Redis 可用，写入 Redis 分布式黑名单
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
-		defer cancel()
-		if err := RDB.Set(ctx, key, "revoked", ttl).Err(); err != nil {
-			log.Printf("[Redis] 写入 Token 黑名单失败: %v, 使用内存缓存兜底", err)
-			return err
+		err := RDB.Set(ctx, key, "revoked", ttl).Err()
+		cancel()
+		recordRedisResult(err)
+		if err == nil {
+			localTTL := ttl
+			if localTTL > 10*time.Minute {
+				localTTL = 10 * time.Minute
+			}
+			DefaultCache.Set(key, true, localTTL)
+			return nil
 		}
+		log.Printf("[Redis] 写入 Token 黑名单失败: %v, 使用内存缓存兜底", err)
+		DefaultCache.Set(key, true, ttl)
+		return err
 	}
+
+	DefaultCache.Set(key, true, ttl)
 	return nil
 }
 
@@ -81,10 +148,11 @@ func IsTokenBlacklisted(tokenStr string) bool {
 	}
 
 	// 2. 查询 Redis
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
 		val, err := RDB.Get(ctx, key).Result()
+		cancel()
+		recordRedisResult(err)
 		if err == nil && val != "" {
 			DefaultCache.Set(key, true, 10*time.Minute)
 			return true
@@ -96,6 +164,7 @@ func IsTokenBlacklisted(tokenStr string) bool {
 
 // CloseRedis 优雅关闭 Redis 连接
 func CloseRedis() {
+	redisAvailable.Store(false)
 	if RDB != nil {
 		_ = RDB.Close()
 	}
@@ -117,10 +186,11 @@ func CacheUserStatus(userID uint64, status string, ttl time.Duration) {
 	DefaultCache.Set(key, status, ttl)
 
 	// 2. 若 Redis 可用，写入 Redis
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		_ = RDB.Set(ctx, key, status, ttl).Err()
+		err := RDB.Set(ctx, key, status, ttl).Err()
+		cancel()
+		recordRedisResult(err)
 	}
 }
 
@@ -139,10 +209,11 @@ func GetUserStatus(userID uint64) (string, bool) {
 	}
 
 	// 2. 查询 Redis 分布式缓存
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
 		val, err := RDB.Get(ctx, key).Result()
+		cancel()
+		recordRedisResult(err)
 		if err == nil && val != "" {
 			DefaultCache.Set(key, val, 60*time.Second)
 			return val, true
@@ -163,16 +234,18 @@ func InvalidateUserStatus(userID uint64) {
 	DefaultCache.Delete(key)
 
 	// 2. 清理 Redis 缓存
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		_ = RDB.Del(ctx, key).Err()
+		err := RDB.Del(ctx, key).Err()
+		cancel()
+		recordRedisResult(err)
 	}
 }
 
 const SSETicketPrefix = "sse:ticket:"
 
 // StoreSSETicket 将单次有效 SSE 接入票据存入缓存 (TTL 默认为 60s)
+// Redis 可用时仅写入 Redis 单源权威存储，消除 Redis GETDEL 返回 Nil 后本地兜底引起的双花重放风险。
 func StoreSSETicket(ticket, data string, ttl time.Duration) error {
 	if ticket == "" || data == "" {
 		return fmt.Errorf("ticket and data cannot be empty")
@@ -182,43 +255,46 @@ func StoreSSETicket(ticket, data string, ttl time.Duration) error {
 	}
 	key := SSETicketPrefix + ticket
 
-	// 1. 本地内存双写容灾
-	DefaultCache.Set(key, data, ttl)
-
-	// 2. Redis 写入
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		if err := RDB.Set(ctx, key, data, ttl).Err(); err != nil {
-			log.Printf("[Redis] 写入 SSE Ticket 失败: %v, 使用内存缓存兜底", err)
+		err := RDB.Set(ctx, key, data, ttl).Err()
+		cancel()
+		recordRedisResult(err)
+		if err == nil {
+			return nil
 		}
+		log.Printf("[Redis] 写入 SSE Ticket 失败: %v, 回退本地内存缓存", err)
 	}
+
+	DefaultCache.Set(key, data, ttl)
 	return nil
 }
 
-// ConsumeSSETicket 原子获取并立即删除单次有效票据 (防止重放与重复使用)
+// ConsumeSSETicket 原子获取并立即删除单次有效票据 (严格防双花与重放)
 //
-// Redis 侧使用 GETDEL (Redis 6.2+) 保证 get+delete 的原子性：并发重放时只有一个请求能拿到票据。
-// 内存侧先 Delete 再返回，避免 Get 与 Delete 之间的窗口期被其他 goroutine 命中。
+// Redis 在线时以原子 GETDEL 为唯一权威来源：返回 redis.Nil 说明已消费或过期，严禁再读本地缓存；
+// 仅当 Redis 不可用或发生通信异常时，才使用本地 MemoryCache.GetAndDelete。
 func ConsumeSSETicket(ticket string) (string, bool) {
 	if ticket == "" {
 		return "", false
 	}
 	key := SSETicketPrefix + ticket
 
-	// 1. 先走 Redis 原子 GETDEL (分布式场景权威来源)
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
 		val, err := RDB.GetDel(ctx, key).Result()
+		cancel()
+		recordRedisResult(err)
 		if err == nil && val != "" {
-			// Redis 已删除，同步清理本地内存副本避免残留
 			DefaultCache.Delete(key)
 			return val, true
 		}
+		if errors.Is(err, redis.Nil) {
+			return "", false
+		}
+		// Redis 出现网络或服务错误，回落本地缓存兜底
 	}
 
-	// 2. Redis 未命中或不可用：回落到本地内存 (先删除再判定，杜绝双花)
 	if val, ok := DefaultCache.GetAndDelete(key); ok {
 		if s, ok := val.(string); ok && s != "" {
 			return s, true
@@ -245,14 +321,15 @@ func CacheUserMustChangePwd(userID uint64, mustChange bool, ttl time.Duration) {
 	}
 	key := fmt.Sprintf("%s%d", UserMustChangePwdPrefix, userID)
 	DefaultCache.Set(key, mustChange, ttl)
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
 		val := "0"
 		if mustChange {
 			val = "1"
 		}
-		_ = RDB.Set(ctx, key, val, ttl).Err()
+		err := RDB.Set(ctx, key, val, ttl).Err()
+		cancel()
+		recordRedisResult(err)
 	}
 }
 
@@ -267,10 +344,11 @@ func GetUserMustChangePwd(userID uint64) (bool, bool) {
 			return b, true
 		}
 	}
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
 		val, err := RDB.Get(ctx, key).Result()
+		cancel()
+		recordRedisResult(err)
 		if err == nil {
 			b := val == "1" || val == "true"
 			DefaultCache.Set(key, b, 60*time.Second)
@@ -287,10 +365,11 @@ func InvalidateUserMustChangePwd(userID uint64) {
 	}
 	key := fmt.Sprintf("%s%d", UserMustChangePwdPrefix, userID)
 	DefaultCache.Delete(key)
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		_ = RDB.Del(ctx, key).Err()
+		err := RDB.Del(ctx, key).Err()
+		cancel()
+		recordRedisResult(err)
 	}
 }
 
@@ -303,12 +382,17 @@ func CachePasswordChangedAtNs(userID uint64, tsNs int64, ttl time.Duration) {
 		ttl = 24 * time.Hour
 	}
 	key := fmt.Sprintf("%s%d", UserPwdChangedPrefix, userID)
-	DefaultCache.Set(key, tsNs, ttl)
-	if redisAvailable && RDB != nil {
+	localTTL := ttl
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		_ = RDB.Set(ctx, key, fmt.Sprintf("%d", tsNs), ttl).Err()
+		err := RDB.Set(ctx, key, fmt.Sprintf("%d", tsNs), ttl).Err()
+		cancel()
+		recordRedisResult(err)
+		if err == nil && localTTL > 5*time.Minute {
+			localTTL = 5 * time.Minute
+		}
 	}
+	DefaultCache.Set(key, tsNs, localTTL)
 }
 
 // GetPasswordChangedAtNs 读取用户最近改密时间戳（缓存命中返回 (tsNs, true)）
@@ -322,10 +406,11 @@ func GetPasswordChangedAtNs(userID uint64) (int64, bool) {
 			return ts, true
 		}
 	}
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
 		val, err := RDB.Get(ctx, key).Int64()
+		cancel()
+		recordRedisResult(err)
 		if err == nil {
 			DefaultCache.Set(key, val, 5*time.Minute)
 			return val, true
@@ -340,14 +425,15 @@ func IncrementKeyUnlockFailure(scopeKey string, ttl time.Duration) int {
 		ttl = 15 * time.Minute
 	}
 	key := KeyUnlockCounterPref + scopeKey
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
 		cnt, err := RDB.Incr(ctx, key).Result()
+		if err == nil && cnt == 1 {
+			_ = RDB.Expire(ctx, key, ttl).Err()
+		}
+		cancel()
+		recordRedisResult(err)
 		if err == nil {
-			if cnt == 1 {
-				_ = RDB.Expire(ctx, key, ttl).Err()
-			}
 			DefaultCache.Set(key, int(cnt), ttl)
 			return int(cnt)
 		}
@@ -371,10 +457,11 @@ func SetKeyUnlockLock(scopeKey string, ttl time.Duration) {
 	key := KeyUnlockLockPrefix + scopeKey
 	until := time.Now().Add(ttl)
 	DefaultCache.Set(key, until, ttl)
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		_ = RDB.Set(ctx, key, until.Unix(), ttl).Err()
+		err := RDB.Set(ctx, key, until.Unix(), ttl).Err()
+		cancel()
+		recordRedisResult(err)
 	}
 }
 
@@ -387,10 +474,11 @@ func GetKeyUnlockLockRemaining(scopeKey string) (bool, int) {
 			return true, int(until.Sub(now).Minutes()) + 1
 		}
 	}
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
 		ts, err := RDB.Get(ctx, key).Int64()
+		cancel()
+		recordRedisResult(err)
 		if err == nil {
 			until := time.Unix(ts, 0)
 			if until.After(now) {
@@ -408,9 +496,10 @@ func ClearKeyUnlockFailure(scopeKey string) {
 	lockKey := KeyUnlockLockPrefix + scopeKey
 	DefaultCache.Delete(cntKey)
 	DefaultCache.Delete(lockKey)
-	if redisAvailable && RDB != nil {
+	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		_ = RDB.Del(ctx, cntKey, lockKey).Err()
+		err := RDB.Del(ctx, cntKey, lockKey).Err()
+		cancel()
+		recordRedisResult(err)
 	}
 }

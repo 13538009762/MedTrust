@@ -19,57 +19,69 @@ flowchart TD
         UI_Adm["机构科室运维 / 字典管理端"]
     end
 
-    subgraph Gateway["API 路由与安全中间件 (Go Gin Engine 端口 8080)"]
-        MW_CORS["CORS 跨域安全中间件 (cors.go)"]
-        MW_JWT["JWT Bearer 身份鉴权 (jwt.go)"]
-        MW_Role["RBAC 角色权限守卫 (roles.go)"]
-        Router["84 个标准 RESTful 路由网关 (router.go)"]
+    subgraph EdgeProxy["边界反代与静态资源网关 (Nginx 1.27 端口 80 / 开发 Vite 端口 5173)"]
+        NGX["反向代理、CSP 安全响应头、SSE 长连接透传"]
+    end
+
+    subgraph Gateway["API 路由与安全中间件 (Go 1.26 Gin Engine 端口 8080)"]
+        MW_CORS["CORS 跨域与安全响应头 (cors.go)"]
+        MW_JWT["JWT Bearer 鉴权 + Redis 吊销校验 (jwt.go)"]
+        MW_Role["RBAC 角色权限与账户状态守卫 (roles.go)"]
+        Router["88 个标准 RESTful & SSE 路由网关 (router.go)"]
+        SSE_Hub["SSE 实时推送中枢 Hub (pkg/sse/hub.go)"]
     end
 
     subgraph ServiceLayer["核心业务服务层 (Go Backend Services)"]
         S_Auth["身份认证服务 AuthService (auth_service.go)"]
-        S_Enc["门诊接诊闭环 EncounterService (encounter_service.go)"]
-        S_Up["病历上链服务 MedicalUploadService (medical_upload_service.go)"]
+        S_Med["病历接诊与上链服务 MedicalService (encounter_service.go / medical_upload_service.go)"]
         S_Risk["零信任风控引擎 AccessEngine (access_engine.go)"]
         S_Emer["急救破窗通道 EmergencyService (emergency_service.go)"]
         S_Veri["三阶段验真 VerificationService (verification_service.go)"]
         S_Inf["高危院感预警 InfectionService (infection_service.go)"]
-        S_AIDiag["AI 代理网关 AIDiagnosticService (ai_diagnostic_service.go)"]
+        S_AIDiag["AI 诊断协同服务 AIDiagnosticService (ai_diagnostic_service.go)"]
     end
 
-    subgraph MicroAI["受控辅助智能微服务 (Python FastAPI 端口 8000)"]
+    subgraph MicroAI["受控辅助智能微服务 (Python 3.12 FastAPI 端口 8000)"]
         AI_Gate["Single Gatekeeper 安全网关 (main.py)"]
-        AI_Agent["提示词防注入与受控 Agent (agent.py)"]
-        AI_Tools["受控工具集 ControlledMedicalTools (tools.py)"]
+        AI_Agent["提示词防注入与受控 MedTrustAgent (agent.py)"]
+        AI_Tools["异步受控工具集 AsyncControlledMedicalTools (tools.py)"]
     end
 
-    subgraph StorageLayer["三模安全持久化与联盟链账本层"]
-        DB_SQL[("关系型业务主库 MySQL 8.0 (端口 3306)\n存储用户、科室、就诊状态、申请单、审计流")]
-        IPFS_Pool[("IPFS 去中心化密文存储池 (端口 5001)\n存储 AES-256-GCM 加密病历密文包与 DICOM 影像附件")]
-        Fabric_Ledger[("Hyperledger Fabric 2.5 联盟链 (端口 7051)\n不可篡改数字指纹、IPFS CID、授权存证与链码背书")]
+    subgraph StorageLayer["三模持久化、缓存中枢与联盟链账本层"]
+        DB_SQL[("关系型业务主库 MySQL 8.0 (容器 3306 / 宿主机 3307)\n存储用户、科室、就诊状态、申请单、审计流与一致性任务")]
+        Cache_Redis[("缓存与状态中枢 Redis 7.0 (端口 6379)\n图形验证码、JWT 吊销、一次性 SSE Ticket、限流与熔断降级")]
+        IPFS_Pool[("IPFS 去中心化密文存储池 (端口 5001 / 本地容灾)\n存储 AES-256-GCM 加密病历密文包与影像附件")]
+        Fabric_Ledger[("Hyperledger Fabric 2.5 联盟链 (端口 7050 / 7051 / 9051)\nOrg1MSP & Org2MSP 背书、数字指纹、IPFS CID 与权限审计存证")]
+        Tamper_Demo["演示安全靶场 Tamper Tool (Flask 5555)\n仅非生产演示数据库直改与区块链验真拦截效果"]
     end
 
-    UI_Doc & UI_Pat & UI_Sup & UI_Adm -->|HTTP / RESTful API| MW_CORS
-    MW_CORS --> MW_JWT --> MW_Role --> Router
+    UI_Doc & UI_Pat & UI_Sup & UI_Adm -->|HTTP / SSE / RESTful API| NGX
+    NGX -->|/api & /sse| MW_CORS --> MW_JWT --> MW_Role --> Router
+    NGX -.->|/ai-agent| AI_Gate
     Router --> ServiceLayer
-    S_AIDiag <-->|HTTP POST 8000 (携带 JWT Token)| AI_Gate
+    ServiceLayer --> SSE_Hub
+    UI_Doc -->|Diagnostic Assist| S_AIDiag
     AI_Gate --> AI_Agent --> AI_Tools
-    AI_Tools -.->|受控回调 8080 API| Router
+    AI_Tools -->|受控回调 Go Gateway 8080 (原用户 JWT + 完整 RBAC/风控)| Router
     ServiceLayer --> DB_SQL
+    ServiceLayer --> Cache_Redis
     ServiceLayer --> IPFS_Pool
     ServiceLayer --> Fabric_Ledger
+    Tamper_Demo -.->|仅演示靶场篡改与动态回滚| DB_SQL
 ```
 
 ### 微服务与端口分配清单
 
 | 组件名称 | 运行环境 / 核心技术栈 | 默认端口 | 职责定位 |
 | :--- | :--- | :--- | :--- |
-| **前端应用** | Node.js 18+ / Vue 3 + Vite + Element Plus | **`5173`** | 提供医生、患者、监管专员、系统管理员 4 类角色的现代化交互工作台 |
-| **Go 核心业务网关** | Go 1.21+ / Gin + GORM | **`8080`** | 系统中枢：负责 JWT 鉴权、零信任风控、三模数据持久化、密码学运算与路由分发 |
-| **受控 AI Agent 服务** | Python 3.10+ / FastAPI + Pydantic v2 | **`8000`** | 跨院多期病历 SOAP 结构化摘要提炼与隐匿线索识别（坚决不直连底层数据库） |
-| **Fabric 联盟链节点** | Docker / Hyperledger Fabric 2.5 (Raft) | **`7051 / 7050`** | 提供多医院节点背书，运行 `medical_contract` 智能合约链码 |
-| **关系型业务数据库** | MySQL 8.0 (InnoDB) | **`3306`** | 存储结构化业务实体、流程状态、索引目录、知情同意策略与操作日志 |
-| **IPFS 分布式节点** | Kubo / Go-IPFS (支持本地容灾目录适配) | **`5001 / 8080`** | 存储经对称加密后的电子病历二进制流及医学影像大文件 |
+| **前端应用与反代网关** | Node.js 20 / Vue 3 + TypeScript + Element Plus + Nginx 1.27 | **`80` / `5173`** | 医生、患者、监管专员、系统管理员 4 类角色工作台（生产由 Nginx 80 托管并反代 API/SSE） |
+| **Go 核心业务网关** | Go 1.26 / Gin + GORM + SSE Hub | **`8080`** | 系统中枢：JWT/RBAC 鉴权、零信任风控、AES-256-GCM 加密、多页 PDF 凭据、SSE 实时推送与路由分发 |
+| **受控 AI Agent 服务** | Python 3.12 / FastAPI + Pydantic v2 + `httpx.AsyncClient` | **`8000`** | 遵循 Single Gatekeeper，不直连底层存储，通过携带 JWT 回调 Go 8080 API 完成病程摘要与合规辅助 |
+| **Fabric 联盟链网络** | Docker / Hyperledger Fabric 2.5 (1 Orderer Raft + 2 Org Peer) | **`7050 / 7051 / 9051`** | `Org1MSP` / `Org2MSP` 双组织节点协同背书，运行 `medical_contract` 链码（单机支持 `MockLedgerService` 双模） |
+| **关系型业务数据库** | MySQL 8.0 (`InnoDB`, `utf8mb4_0900_ai_ci`) | **`3306` (`3307` 宿主机)** | 存储结构化业务实体、流程状态、索引目录、知情同意策略、操作审计流与跨链一致性任务 |
+| **缓存与状态中枢** | Redis 7.0 (`--maxmemory 256mb`) | **`6379`** | 图形算术验证码、JWT 主动吊销、一次性 SSE 票据(`GETDEL`)、接口限流，内置线程安全熔断器自动降级内存 |
+| **IPFS 分布式节点** | Kubo / Go-IPFS (支持本地容灾目录适配) | **`5001`** | 存储经 `AES-256-GCM` 密封加密后的电子病历二进制流及医学影像大文件 |
+| **演示靶场服务 (可选)** | Python Flask (生产环境 `APP_ENV=production` 强制禁启) | **`5555`** | 仅供答辩演示直改 MySQL 病历以触发三阶段验真报警，支持单行动态快照恢复 |
 
 ---
 
@@ -79,19 +91,19 @@ flowchart TD
 
 | 业务功能模块 | 前端视图与组件 (Vue 3) | 后端控制器 (Controller) | 核心业务服务 (Service) | 底层基础设施与工具 (Pkg / Repo) |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. 用户登录与算术防爆破验证码** | [LoginView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/LoginView.vue)<br>[api/auth.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/auth.ts) | [`AuthController.Login`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/auth_controller.go#L39)<br>[`AuthController.GetCaptcha`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/auth_controller.go#L31) | [`AuthService.Login`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/auth_service.go#L32) | [`UserRepository.FindByUsername`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/user_repo.go#L18)<br>[pkg/captcha/captcha.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/captcha/captcha.go) |
-| **2. 门诊初诊录入与医技检查开单** | [DoctorRecordsView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/DoctorRecordsView.vue)<br>[api/medical.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/medical.ts) | [`MedicalController.CreateEncounterInitial`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L107) | [`MedicalEncounterService.CreateEncounterInitial`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/encounter_service.go#L23) | [`MedicalRepository.CreateRecord`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/medical_repo.go#L44)<br>[`MedicalRepository.CreateExamOrder`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/medical_repo.go#L173) |
-| **3. 医技中心报告出具与影像归档** | [LabCenterView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/LabCenterView.vue)<br>[api/medical.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/medical.ts) | [`MedicalController.CompleteExamOrder`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L182) | [`MedicalEncounterService.CompleteExamOrder`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/encounter_service.go#L108) | [`MedicalRepository.UpdateExamOrder`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/medical_repo.go#L185)<br>[pkg/ipfs/client.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/ipfs/client.go) |
-| **4. 门诊确诊、AES-256 加密与上链存证** | [DoctorRecordsView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/DoctorRecordsView.vue) | [`MedicalController.CompleteEncounterFinal`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L143) | [`MedicalUploadService.UploadRecord`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/medical_upload_service.go#L30) | [pkg/crypto/aes_gcm.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/crypto/aes_gcm.go)<br>[pkg/blockchain/fabric_gateway.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/blockchain/fabric_gateway.go) |
-| **5. 跨机构病历零信任动态风控评估** | [CrossQueryView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/CrossQueryView.vue)<br>[api/access.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/access.ts) | [`AccessRequestController.RequestAccess`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/access_request_controller.go#L25) | [`AccessEngine.EvaluateAccess`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/access_engine.go#L30) | [pkg/risk/risk_engine.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/risk/risk_engine.go)<br>[`AuthPolicyRepository`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/auth_policy_repo.go) |
-| **6. 患者在场专属密钥现场即时解锁** | [CrossQueryView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/CrossQueryView.vue)<br>[PatientEmergencySearchView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/PatientEmergencySearchView.vue) | [`KeyUnlockController.UnlockByKey`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/key_unlock_controller.go#L179)<br>[`KeyUnlockController.UnlockPatientByKey`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/key_unlock_controller.go#L66) | [`AuthService.VerifyMedicalKey`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/auth_service.go#L605) | [`UserRepository.VerifyMedicalKeyHash`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/user_repo.go#L142)<br>[pkg/crypto/aes_gcm.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/crypto/aes_gcm.go) |
-| **7. 昏迷急救 Break-Glass 破窗通道** | [PatientEmergencySearchView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/PatientEmergencySearchView.vue)<br>[CrossQueryView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/CrossQueryView.vue) | [`EmergencyAccessController.BreakGlass`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/emergency_access_controller.go#L24)<br>[`EmergencyAccessController.EmergencyBatchAccess`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/emergency_access_controller.go#L95) | [`EmergencyService.SubmitEmergencyAccess`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/emergency_service.go#L30) | [`EmergencyRepository.CreateEvent`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/emergency_repo.go#L16)<br>[pkg/blockchain/fabric_gateway.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/blockchain/fabric_gateway.go) |
-| **8. 患者急救事后异议与监管处罚闭环** | [EmergencyNoticeView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/patient/EmergencyNoticeView.vue)<br>[EmergencyAuditView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/supervisor/EmergencyAuditView.vue) | [`EmergencyAccessController.PatientFeedback`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/emergency_access_controller.go#L163)<br>[`SupervisorController.AuditEmergencyEvent`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/supervisor_controller.go#L178) | [`EmergencyService.SubmitPatientFeedback`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/emergency_service.go#L100)<br>[`EmergencyService.AuditEvent`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/emergency_service.go#L125) | [`EmergencyRepository.UpdateEventFeedback`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/emergency_repo.go#L54)<br>[`UserRepository.UpdateUserStatus`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/user_repo.go#L87) |
-| **9. 患者自主知情同意与授权撤回** | [PatientRecordsView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/patient/PatientRecordsView.vue)<br>[AuthManagerView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/patient/AuthManagerView.vue) | [`AccessPolicyController.SetRecordAccessPolicy`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/access_policy_controller.go#L24)<br>[`AuthorizationRevokeController.RevokeAuthorization`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/authorization_revoke_controller.go#L24) | [`MedicalEncounterService.SetAccessPolicy`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/encounter_service.go#L160) | [`AuthPolicyRepository.CreateAuthorization`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/auth_policy_repo.go#L44)<br>[pkg/blockchain/fabric_gateway.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/blockchain/fabric_gateway.go) |
-| **10. 链上数据三阶段验真与防篡改演示** | [VerifyView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/supervisor/VerifyView.vue)<br>[RecordIntegrityDialog.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/components/RecordIntegrityDialog.vue) | [`SupervisorController.VerifyRecord`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/supervisor_controller.go#L210)<br>[`SupervisorController.SimulateTamper`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/supervisor_controller.go#L235) | [`VerificationService.Verify`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/verification_service.go#L51)<br>[`VerificationService.SimulateTamper`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/verification_service.go#L201) | [pkg/crypto/aes_gcm.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/crypto/aes_gcm.go)<br>[pkg/blockchain/fabric_gateway.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/blockchain/fabric_gateway.go) |
-| **11. 跨院病历 SOAP 摘要与隐匿线索提取** | [AiDiagnosticDialog.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/components/AiDiagnosticDialog.vue)<br>[api/ai.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/ai.ts) | [`MedicalController.DiagnosticAssist`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L47) | [`AIDiagnosticService.DiagnosticAssist`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/ai_diagnostic_service.go#L45) | [ai_agent/main.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/main.py)<br>[ai_agent/agent.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/agent.py)<br>[ai_agent/tools.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/tools.py) |
-| **12. 医护职业安全防范与高危院感预警** | [InfectionSafetyAlert.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/components/InfectionSafetyAlert.vue) | [`MedicalController.GetPatientInfectionRisks`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L92) | [`InfectionService.AnalyzePatientRisks`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/infection_service.go#L370) | [frontend/src/utils/infectionGuard.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/utils/infectionGuard.ts) |
-| **13. 符合卫健规范的 PDF 存证出具** | [DoctorRecordsView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/DoctorRecordsView.vue)<br>[AuthManagerView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/patient/AuthManagerView.vue) | [`MedicalController.Download`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L70) | [`MedicalService.DecryptFileAndComputeHash`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/medical_query_service.go#L110) | [pkg/pdf/pdf_generator.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/pdf/pdf_generator.go) (PDF 1.4 原生流式渲染) |
+| **1. 用户登录与算术防爆破验证码** | [LoginView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/LoginView.vue)<br>[api/auth.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/auth.ts) | [`AuthController.Login`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/auth_controller.go#L49)<br>[`AuthController.GetCaptcha`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/auth_controller.go#L36) | [`AuthService.LoginWithContext`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/auth_service.go#L127) | [`UserRepository.FindByUsername`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/user_repo.go#L29)<br>[pkg/captcha/captcha.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/captcha/captcha.go) |
+| **2. 门诊初诊录入与医技检查开单** | [DoctorRecordsView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/DoctorRecordsView.vue)<br>[api/medical.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/medical.ts) | [`MedicalController.CreateEncounterInitial`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L420) | [`MedicalService.CreateEncounterInitial`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/encounter_service.go#L41) | [`MedicalRepository.CreateRecord`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/medical_repo.go#L15) |
+| **3. 医技中心报告出具与影像归档** | [LabCenterView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/LabCenterView.vue)<br>[api/medical.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/medical.ts) | [`MedicalController.CompleteExamOrder`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L554) | [`MedicalService.CompleteExamOrder`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/encounter_service.go#L277) | [`MedicalRepository.FindExamOrderByID`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/medical_repo.go#L141)<br>[pkg/ipfs/client.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/ipfs/client.go) |
+| **4. 门诊确诊、AES-256 加密与上链存证** | [DoctorRecordsView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/DoctorRecordsView.vue) | [`MedicalController.CompleteEncounterFinal`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L651) | [`MedicalService.CompleteEncounterFinal`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/encounter_service.go#L521)<br>[`MedicalService.UploadRecord`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/medical_upload_service.go#L51) | [pkg/crypto/aes_gcm.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/crypto/aes_gcm.go)<br>[pkg/blockchain/fabric_gateway.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/blockchain/fabric_gateway.go) |
+| **5. 跨机构病历零信任动态风控评估** | [CrossQueryView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/CrossQueryView.vue)<br>[api/access.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/access.ts) | [`AccessController.RequestAccess`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/access_request_controller.go#L28) | [`AccessEngine.EvaluateAccess`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/access_engine.go#L520) | [`RiskEngine.Evaluate`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/risk/risk_engine.go#L117)<br>[`AuthPolicyRepository`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/auth_policy_repo.go) |
+| **6. 患者在场专属密钥现场即时解锁** | [CrossQueryView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/CrossQueryView.vue)<br>[PatientEmergencySearchView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/PatientEmergencySearchView.vue) | [`AccessController.UnlockByKey`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/key_unlock_controller.go#L65)<br>[`AccessController.UnlockPatientByKey`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/key_unlock_controller.go#L23) | [`KeyUnlockService.UnlockByKey`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/key_unlock_service.go#L161)<br>[`VerifyMedicalKey`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/auth_service.go#L42) | [`UserRepository.UpdateMedicalKeyHash`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/user_repo.go#L156)<br>[pkg/crypto/aes_gcm.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/crypto/aes_gcm.go) |
+| **7. 昏迷急救 Break-Glass 破窗通道** | [PatientEmergencySearchView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/PatientEmergencySearchView.vue)<br>[CrossQueryView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/CrossQueryView.vue) | [`AccessController.BreakGlass`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/emergency_access_controller.go#L208)<br>[`AccessController.EmergencyBatchAccess`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/emergency_access_controller.go#L24) | [`EmergencyService.SubmitEmergencyAccess`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/emergency_service.go#L19) | [`EmergencyRepository.CreateEvent`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/emergency_repo.go#L14)<br>[pkg/blockchain/fabric_gateway.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/blockchain/fabric_gateway.go) |
+| **8. 患者急救事后异议与监管处罚闭环** | [EmergencyNoticeView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/patient/EmergencyNoticeView.vue)<br>[EmergencyAuditView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/supervisor/EmergencyAuditView.vue) | [`AccessController.PatientFeedback`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/emergency_access_controller.go#L294)<br>[`SupervisorController.AuditEmergencyEvent`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/supervisor_controller.go#L174) | [`EmergencyService.SubmitPatientFeedback`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/emergency_service.go#L135)<br>[`EmergencyService.AuditEvent`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/emergency_service.go#L202) | [`EmergencyRepository.UpdatePatientFeedback`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/emergency_repo.go#L62)<br>[`UserRepository.UpdateStatus`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/user_repo.go#L58) |
+| **9. 患者自主知情同意与授权撤回** | [PatientRecordsView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/patient/PatientRecordsView.vue)<br>[AuthManagerView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/patient/AuthManagerView.vue) | [`AccessController.SetRecordAccessPolicy`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/access_policy_controller.go#L21)<br>[`AccessController.RevokeAuthorization`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/authorization_revoke_controller.go#L32) | [`AccessPolicyService.SetRecordAccessPolicy`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/access_policy_service.go#L37) | [`AuthPolicyRepository.CreateAuthorization`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/auth_policy_repo.go#L15)<br>[`RevokeConflictingAuthorizations`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/repository/auth_policy_repo.go#L242) |
+| **10. 链上数据三阶段验真与防篡改演示** | [VerifyView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/supervisor/VerifyView.vue)<br>[RecordIntegrityDialog.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/components/RecordIntegrityDialog.vue) | [`SupervisorController.VerifyRecord`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/supervisor_controller.go#L289)<br>[`SupervisorController.SimulateTamper`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/supervisor_controller.go#L363) | [`VerificationService.Verify`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/verification_service.go#L50)<br>[`VerificationService.SimulateTamper`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/verification_service.go#L169) | [pkg/crypto/aes_gcm.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/crypto/aes_gcm.go)<br>[pkg/blockchain/fabric_gateway.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/blockchain/fabric_gateway.go) |
+| **11. 跨院病历 SOAP 摘要与受控 AI 助手** | [AiDiagnosticDialog.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/components/AiDiagnosticDialog.vue)<br>[AiAssistantDialog.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/components/AiAssistantDialog.vue)<br>[api/ai.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/api/ai.ts) | [`MedicalController.DiagnosticAssist`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L1136) | [`AIDiagnosticService.AnalyzePatientDiagnosticCorrelation`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/ai_diagnostic_service.go#L54) | [ai_agent/main.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/main.py)<br>[ai_agent/agent.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/agent.py)<br>[ai_agent/tools.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/tools.py) |
+| **12. 医护职业安全防范与高危院感预警** | [InfectionSafetyAlert.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/components/InfectionSafetyAlert.vue) | [`MedicalController.GetPatientInfectionRisks`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L955) | [`InfectionService.AnalyzePatientRisks`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/infection_service.go#L363) | [frontend/src/utils/infectionGuard.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/utils/infectionGuard.ts) |
+| **13. 符合卫健规范的多页 PDF 存证与安全预览** | [DoctorRecordsView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/doctor/DoctorRecordsView.vue)<br>[AuthManagerView.vue](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/views/patient/AuthManagerView.vue) | [`MedicalController.Download`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L282)<br>[`MedicalController.ViewMedicalFile`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L821) | [`MedicalController.serveRecordAttestationPDF`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/controller/medical_controller.go#L320)<br>[`MedicalService.VerifyRecord`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/medical_verify_service.go#L28) | [`pdf.GenerateAttestationPDF`](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/pdf/pdf_generator.go#L54) (PDF 1.4 多页原生流式渲染) |
 
 ---
 
@@ -102,7 +114,7 @@ flowchart TD
 
 ### 算法 1：零信任动态加权风险评估算法 (Zero-Trust Weighted Risk Evaluation)
 
-- **核心代码定位**：[backend/pkg/risk/risk_engine.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/risk/risk_engine.go#L79-L339)
+- **核心代码定位**：[backend/pkg/risk/risk_engine.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/risk/risk_engine.go#L117-L377)
 - **数学建模公式**：
   设每次调阅请求由 $n=7$ 个异构安全因子评估，综合风险评分 $R \in [0, 100]$ 的计算公式为：
   $$R = \min\left(100, \sum_{i=1}^{7} w_i \cdot \mathbb{I}(\text{Rule}_i)\right)$$
@@ -129,7 +141,7 @@ flowchart TD
 
 ### 算法 2：基于 AAD 强绑定的 AES-256-GCM 密文信封加密与防篡改算法
 
-- **核心代码定位**：[backend/pkg/crypto/aes_gcm.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/crypto/aes_gcm.go#L124-L215)
+- **核心代码定位**：[backend/pkg/crypto/aes_gcm.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/pkg/crypto/aes_gcm.go#L99-L280)
 - **解决的痛点**：普通对称加密容易遭受“密文剪切重放攻击”（即黑客将患者 A 的合法加密附件直接复制替换为患者 B 的病历附件）。
 - **密码学工程实现原理**：
   1. **数据加密密钥（DEK）生成**：对每一份病历，调用 `crypto/rand` 随机生成全局唯一的 256 位 $\text{DEK} \leftarrow \{0,1\}^{256}$ 以及 96 位初始化向量 $\text{IV} \leftarrow \{0,1\}^{96}$。
@@ -145,7 +157,7 @@ flowchart TD
 
 ### 算法 3：三阶段全链路闭环动态验真算法 (3-Stage Blockchain Dynamic Integrity Verification)
 
-- **核心代码定位**：[backend/service/verification_service.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/verification_service.go#L51-L199)
+- **核心代码定位**：[backend/service/verification_service.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/verification_service.go#L50-L168)
 - **动态验真流程图**：
 
 ```mermaid
@@ -187,7 +199,7 @@ sequenceDiagram
 
 ### 算法 4：昏迷急救“破窗”（Break-Glass）机制与事后双向异议仲裁算法
 
-- **核心代码定位**：[backend/service/emergency_service.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/emergency_service.go#L20-L267)
+- **核心代码定位**：[backend/service/emergency_service.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/emergency_service.go#L19-L410)
 - **临床矛盾**：患者昏迷无意识无法提供密码授权；若强行等待家属可能延误抢救（黄金 4 分钟）；若随意开放权限则易遭医生窥探隐私。
 - **机制设计（事前放行 + 链上存证 + 事后闭环监管）**：
   1. **事前极速破窗**：
@@ -207,7 +219,7 @@ sequenceDiagram
 ### 算法 5：医护职业暴露与高危院感正则敏感词流式扫描算法 (Infection Risk Guard)
 
 - **核心代码定位**：
-  - 后端：[backend/service/infection_service.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/infection_service.go#L43-L370)
+  - 后端：[backend/service/infection_service.go](file:///e:/EnglishEncoding/competition/last/MedTrust/backend/service/infection_service.go#L363-L460)
   - 前端：[frontend/src/utils/infectionGuard.ts](file:///e:/EnglishEncoding/competition/last/MedTrust/frontend/src/utils/infectionGuard.ts)
 - **业务意义**：保护一线接诊医生的职业安全，在医生接触患者前，自动跨院扫描既往所有历史病历中的传染病史。
 - **6 类重大传染病全量匹配规则库**：
@@ -224,18 +236,18 @@ sequenceDiagram
 
 ### 算法 6：受控 AI Agent 提示词注入防御与 Single Gatekeeper 准入控制
 
-- **核心代码定位**：[ai_agent/agent.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/agent.py#L9-L65)、[ai_agent/tools.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/tools.py)
+- **核心代码定位**：[ai_agent/agent.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/agent.py#L25-L420)、[ai_agent/tools.py](file:///e:/EnglishEncoding/competition/last/MedTrust/ai_agent/tools.py#L605-L724)
 - **医疗合规红线**：国家卫健委《人工智能医用软件准入指南》严禁 AI 擅自替代医生做出最终确诊或开具处方。
 - **核心安全机制设计**：
-  1. **Single Gatekeeper 原则**：Python FastAPI AI 微服务中**坚决不引入任何 MySQL、IPFS 或 Fabric 驱动依赖**。AI 想要查询任何数据，必须通过工具调用（Tool Calling）携带前端传来的合法用户 JWT Bearer Token 回调 Go 后端 API（Port 8080）。后端对 AI 触发的每一次调用执行同等的 RBAC、ABAC 与风控规则过滤。
-  2. **提示词越狱探测与注入防御**：
-     内置对抗模式正则表达式（匹配 `ignore previous instructions`, `bypass rules`, `越狱`, `开发者模式` 等模式）。一旦触发注入探测，直接阻断并记录安全审计。
+  1. **Single Gatekeeper 原则**：Python FastAPI AI 微服务中**坚决不引入任何 MySQL、IPFS 或 Fabric 驱动依赖**。AI 想要查询或核验任何数据，必须通过异步受控工具集 `AsyncControlledMedicalTools`（`httpx.AsyncClient` 连接池）携带原用户的 JWT Bearer Token 回调 Go 后端 API（Port 8080）。后端对 AI 触发的每一次调用执行同等的账号状态、RBAC、ABAC 与风控规则过滤。
+  2. **提示词越狱探测与非诊疗合规拦截（`_precheck_and_extract_context` / `_post_guard_non_diagnostic`）**：
+     内置对抗模式正则表达式（匹配 `ignore previous instructions`, `bypass rules`, `越狱`, `开发者模式` 等模式）及诊疗/越权意图拦截词表。一旦触发注入或越域探测，直接阻断并记录安全审计；对外部大模型回复还执行后置非诊疗合规检查，并严格限制非法 tool-call JSON 参数。
   3. **输出脱敏引擎 (`sanitize_agent_output`)**：
      对 AI 返回的所有对话文本实施二次正则清洗：
-     - JWT Bearer 令牌：清洗为 `[JWT_TOKEN_MASKED]`；
+     - JWT Bearer 令牌与 OpenAI/DeepSeek API Key（`sk-...`）：清洗为 `[JWT_TOKEN_MASKED]` / `[API_KEY_MASKED]`；
      - 大陆手机号（11 位）：清洗为前 3 后 4 脱敏 `138****1234`；
      - 居民身份证（18 位）：清洗为 `420106********1234`；
-     - 系统密钥或密码特征：强制替换为 `********`。
+     - 键值对及 JSON 内嵌密钥或密码字段：强制替换为 `********`。
 
 ---
 

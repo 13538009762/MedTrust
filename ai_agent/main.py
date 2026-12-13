@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import asynccontextmanager
+import inspect
 import os
 import re
 import threading
@@ -14,14 +16,30 @@ from pydantic import BaseModel, ConfigDict, Field
 from agent import MedTrustAgent
 from tools import (
     PermissionError as JWTAuthError,
+    close_async_http_client,
     extract_jwt_claims,
+    get_async_http_client,
     verify_session_with_gateway,
+    verify_session_with_gateway_async,
 )
+
+_ORIG_VERIFY_SESSION_FN = verify_session_with_gateway
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    get_async_http_client()
+    try:
+        yield
+    finally:
+        await close_async_http_client()
+
 
 app = FastAPI(
     title="MedTrust Controlled AI Agent Service",
     description="Python FastAPI AI Agent with Tool Calling strictly authenticated via Go Backend Gateway",
     version="2.0.0",
+    lifespan=lifespan,
 )
 
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -99,7 +117,7 @@ class ChatRequest(BaseModel):
 
 
 @app.get("/health")
-def health() -> Dict[str, str]:
+async def health() -> Dict[str, str]:
     return {"status": "ok", "service": "MedTrust AI Agent"}
 
 
@@ -131,13 +149,27 @@ async def chat(req: ChatRequest, request: Request, authorization: str | None = H
 
     request_id = getattr(request.state, "request_id", "")
 
-    # 3. 向 Go 统一安全网关实时核验会话有效性（拦截已登出黑名单、改密撤销与封禁账号）
-    ok, status_code, err_msg = await asyncio.to_thread(verify_session_with_gateway, token, request_id)
+    # 3. 向 Go 统一安全网关实时核验会话有效性（直接走事件循环异步 httpx 连接池，不占用工作线程池）
+    if verify_session_with_gateway is _ORIG_VERIFY_SESSION_FN:
+        ok, status_code, err_msg = await verify_session_with_gateway_async(token, request_id)
+    else:
+        maybe_verified = verify_session_with_gateway(token, request_id)
+        if inspect.isawaitable(maybe_verified):
+            ok, status_code, err_msg = await maybe_verified
+        else:
+            ok, status_code, err_msg = maybe_verified
     if not ok:
         raise HTTPException(status_code=status_code, detail=err_msg)
 
-    # 在工作线程中运行同步后端网关请求，防止阻塞 FastAPI 事件循环（入口已核验会话，透传 session_verified=True 避免重复请求）
-    res = await asyncio.to_thread(agent.run, req.message, token, True, request_id)
+    # 4. 非阻塞异步执行 Agent 与后端网关/LLM 请求，避免慢请求占满 AnyIO 线程池饿死 /health
+    if getattr(agent.run, "__func__", None) is MedTrustAgent.run:
+        res = await agent.arun(req.message, token, True, request_id)
+    else:
+        maybe_res = agent.run(req.message, token, True, request_id)
+        if inspect.isawaitable(maybe_res):
+            res = await maybe_res
+        else:
+            res = maybe_res
     if res.get("tool_status") == "AUTH_REJECTED":
         raise HTTPException(status_code=401, detail=res.get("reply", "Unauthorized"))
 

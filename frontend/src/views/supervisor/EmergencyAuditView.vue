@@ -91,7 +91,7 @@
     </el-card>
 
     <!-- 监管裁决对话框 -->
-    <el-dialog v-model="dialogVisible" title="紧急调阅合规审查与裁决" width="min(580px, 92vw)">
+    <el-dialog v-model="dialogVisible" title="紧急调阅合规审查与裁决" width="min(580px, 92vw)" :lock-scroll="false">
       <div v-if="currentEvent" class="audit-info-box">
         <p><strong>事件单号：</strong><span class="mono font-bold">{{ currentEvent.event_no }}</span></p>
         <p><strong>调阅医生：</strong>{{ currentEvent.doctor_name }} ({{ currentEvent.source_hospital_name }})</p>
@@ -159,7 +159,7 @@
     </el-dialog>
 
     <!-- 一键解除医生权限限制（复权审批）弹窗 -->
-    <el-dialog v-model="liftDialogVisible" title="解除医生权限限制（复权审批）" width="min(540px, 92vw)">
+    <el-dialog v-model="liftDialogVisible" title="解除医生权限限制（复权审批）" width="min(540px, 92vw)" :lock-scroll="false">
       <el-alert
         title="复权机制说明"
         type="info"
@@ -261,7 +261,7 @@ async function loadEvents() {
   try {
     const res: any = await listEmergencyEventsApi()
     if (res.code === 200) {
-      events.value = res.data
+      events.value = Array.isArray(res.data) ? res.data : []
     }
   } finally {
     loading.value = false

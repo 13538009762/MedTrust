@@ -21,22 +21,22 @@ export interface BlockchainTransaction {
   id: number
   tx_id: string
   business_type: string
-  business_no: string
-  block_number: number
+  business_id: string
+  block_no: number
+  channel_name?: string
+  chaincode_name?: string
   status: string
   created_at: string
 }
 
 export interface BlockchainStatus {
-  is_live: boolean
-  chain_type: string
-  channel_name: string
-  chaincode_name: string
-  block_height: number
-  tx_count: number
-  active_nodes: number
-  last_block_hash?: string
-  last_updated?: string
+  mode: 'fabric' | 'mock' | string
+  connected: boolean
+  network?: string
+  chaincode?: string
+  peer?: string
+  latest_block: number
+  message?: string
 }
 
 export interface HospStat {
@@ -93,13 +93,24 @@ export interface NotificationItem {
   payload?: any
 }
 
+export interface VerificationStageItem {
+  stage_name: string
+  passed: boolean
+  local_val: string
+  chain_val: string
+  detail: string
+}
+
 export interface VerificationResult {
   record_id: number
   record_no: string
-  is_tampered: boolean
-  local_hash: string
-  blockchain_hash: string
-  integrity_status: string
-  verify_timestamp: string
-  details?: string
+  calculated_hash: string
+  chain_hash: string
+  verified: boolean
+  cid: string
+  fabric_tx_id: string
+  block_height: number
+  raw_asset?: Record<string, unknown>
+  stages: VerificationStageItem[]
+  message: string
 }

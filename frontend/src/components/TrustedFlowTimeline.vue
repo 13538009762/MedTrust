@@ -338,11 +338,11 @@ const steps = computed(() => {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  transition: all 0.2s ease;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .step-item-card:hover {
-  transform: translateY(-2px);
+  transform: translate3d(0, -2px, 0);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.06);
   border-color: #cbd5e1;
 }

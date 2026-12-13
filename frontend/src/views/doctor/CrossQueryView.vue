@@ -26,9 +26,8 @@
       @search="searchCrossRecords"
     />
 
-    <!-- 该患者做过的所有检查单与医学影像概览专区 (等待路由入场过渡完成后挂载，防止阻塞入场动画帧) -->
+    <!-- 该患者做过的所有检查单与医学影像概览专区 -->
     <CrossExamOverviewCard
-      v-if="contentReady"
       :results="results"
       :search-keyword="searchKeyword"
       :patient-name="routePatientName"
@@ -38,9 +37,8 @@
       @access="handleAccess"
     />
 
-    <!-- 跨院记录结果列表 (含多维筛选与自定义列；入场期间显示轻量骨架占位以保持 60/120fps 丝滑过渡) -->
+    <!-- 跨院记录结果列表 (直接挂载表格，消除骨架屏二次替换闪烁) -->
     <CrossRecordResultTable
-      v-if="contentReady"
       v-model:quick-classify-mode="quickClassifyMode"
       v-model:filter-auth-status="filterAuthStatus"
       v-model:filter-clinical-status="filterClinicalStatus"
@@ -52,6 +50,7 @@
       :filtered-results="filteredResults"
       :paginated-results="paginatedResults"
       :loading="loading"
+      :initial-loading="!hasLoadedOnce"
       :table-max-height="tableMaxHeight"
       :is-wide-screen="isWideScreen"
       :user-id="auth.user?.id"
@@ -75,22 +74,6 @@
       @size-change="handleSizeChange"
       @current-change="handleCurrentChange"
     />
-    <el-card v-else shadow="hover" class="box-card table-card">
-      <template #header>
-        <div class="table-card-header">
-          <div class="tch-left">
-            <span class="font-bold">跨机构就诊与医技病历列表</span>
-            <el-tag type="info" size="small" effect="plain" class="ml-2">
-              正在载入...
-            </el-tag>
-          </div>
-          <span class="cross-table-loading-tip">正在载入多维检索工作台...</span>
-        </div>
-      </template>
-      <div class="cross-table-placeholder-body">
-        <el-skeleton :rows="6" animated />
-      </div>
-    </el-card>
     </div>
     <!-- 视图二：跨院医疗数据已核准解密放行全景工作台 (DETAIL) -->
     <div v-else-if="currentView === 'DETAIL'" :class="['inpage-workstation-wrapper', { 'tampered-watermark-overlay': releasedRecord?.is_tampered }]">
@@ -213,6 +196,7 @@
       :title="imageModalTitle || '医学检验/影像检查原图'"
       width="860px"
       top="4vh"
+      :lock-scroll="false"
     >
       <div class="text-center p-3">
         <img
@@ -287,7 +271,9 @@ const isFromEncounter = computed(() => route.query.from === 'encounter_create')
 
 const hasEncounterDraft = computed(() => {
   try {
-    const draft = sessionStorage.getItem('medtrust_encounter_draft')
+    const uid = auth.user?.id
+    const scopedKey = uid ? `medtrust_encounter_draft_${uid}` : 'medtrust_encounter_draft'
+    const draft = sessionStorage.getItem(scopedKey) || sessionStorage.getItem('medtrust_encounter_draft')
     return !!draft
   } catch {
     return false
@@ -307,9 +293,8 @@ function returnToEncounter() {
   })
 }
 
-// ── 路由入场过渡与重型子区协同解锁，保证 fade-slide 入场全帧丝滑 ────────────────
+// ── 路由入场过渡协调，保证 fade-slide 入场期间再批量写入数据行 ────────────────
 const pageRootRef = ref<HTMLElement | null>(null)
-const contentReady = ref(false)
 let resolveEnterSettled: (() => void) | null = null
 const enterSettledPromise = new Promise<void>((resolve) => {
   resolveEnterSettled = resolve
@@ -341,9 +326,6 @@ function cleanupEnterListeners() {
 
 function markEnterSettled() {
   cleanupEnterListeners()
-  if (!contentReady.value) {
-    contentReady.value = true
-  }
 }
 
 function onRootTransitionEnd(ev: TransitionEvent) {
@@ -379,10 +361,17 @@ onBeforeUnmount(() => {
 const { currentScope, scopeMeta } = useCrossQueryScope(route, router)
 
 const {
-  statsCount, selectedHospital, selectedDataType, searchKeyword, results, loading,
+  statsCount, selectedHospital, selectedDataType, searchKeyword, results, loading, hasLoadedOnce,
   getParsedExam, getExamTableSummary, searchCrossRecords, refreshData,
 } = useCrossRecordQuery(route, currentScope, {
   waitForEnterTransition: () => enterSettledPromise,
+  reuseAcrossScopes: true,
+})
+
+watch(() => route.params.scope, () => {
+  if (currentView.value !== 'QUERY') {
+    currentView.value = 'QUERY'
+  }
 })
 
 const {

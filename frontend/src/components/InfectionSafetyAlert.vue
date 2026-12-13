@@ -96,6 +96,7 @@
       title="国家卫健委《医务人员职业暴露防护导则》· 专项安全处置指南"
       width="min(780px, 94vw)"
       append-to-body
+      :lock-scroll="false"
       class="infection-guide-dialog"
     >
       <div class="guide-modal-body">
@@ -190,7 +191,7 @@
             :key="idx"
             class="flow-step-card"
           >
-            <div class="step-badge">STEP {{ idx + 1 }}</div>
+            <div class="exposure-step-badge">STEP {{ idx + 1 }}</div>
             <div class="step-desc">{{ step }}</div>
           </div>
         </div>
@@ -206,10 +207,10 @@
 
       <template #footer>
         <div class="guide-modal-footer">
-          <span class="footer-tip text-gray-500 text-xs">
+          <span class="footer-tip">
             本预警基于 MedTrust 全网跨机构电子健康档案与国家卫健委规范实时计算，数据已上链存证。
           </span>
-          <el-button type="primary" @click="guideModalVisible = false">
+          <el-button type="primary" class="guide-confirm-btn" @click="guideModalVisible = false">
             我已熟知防护指引并穿戴完备防护装备
           </el-button>
         </div>
@@ -313,7 +314,7 @@ defineExpose({
 .infection-safety-alert {
   position: relative;
   z-index: 10;
-  transition: all 0.3s ease;
+  transition: opacity 0.2s ease;
 }
 
 /* 右上角悬浮条幅模式 */
@@ -326,7 +327,6 @@ defineExpose({
   box-shadow: 0 4px 14px rgba(239, 68, 68, 0.22);
   border-radius: 8px;
   padding: 8px 14px;
-  animation: pulse-glow-border 2.5s infinite ease-in-out;
   max-width: 100%;
   box-sizing: border-box;
 }
@@ -336,8 +336,8 @@ defineExpose({
   height: 10px;
   border-radius: 50%;
   background-color: #dc2626;
-  box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.7);
-  animation: pulse-dot 1.6s infinite;
+  will-change: transform, opacity;
+  animation: pulse-dot 1.8s infinite ease-in-out;
   flex-shrink: 0;
 }
 
@@ -378,11 +378,11 @@ defineExpose({
 .guide-btn {
   font-weight: 600;
   box-shadow: 0 2px 6px rgba(220, 38, 38, 0.3);
-  transition: transform 0.2s;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .guide-btn:hover {
-  transform: translateY(-1px);
+  transform: translate3d(0, -1px, 0);
 }
 
 /* 右上角药丸微标模式 */
@@ -406,7 +406,7 @@ defineExpose({
   background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
   color: #c2410c;
   box-shadow: 0 2px 10px rgba(249, 115, 22, 0.2);
-  transition: all 0.25s ease;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
   position: relative;
   white-space: nowrap !important;
   flex-shrink: 0 !important;
@@ -415,8 +415,7 @@ defineExpose({
 }
 
 .badge-pill:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.02);
+  transform: translate3d(0, -1px, 0);
 }
 
 .badge-pill.critical {
@@ -458,6 +457,7 @@ defineExpose({
   background-color: currentColor;
   margin-right: 2px;
   display: inline-block;
+  will-change: transform, opacity;
   animation: pulse-ring-anim 1.8s infinite ease-in-out;
   flex-shrink: 0;
 }
@@ -465,11 +465,11 @@ defineExpose({
 @keyframes pulse-ring-anim {
   0%, 100% {
     opacity: 1;
-    transform: scale(1);
+    transform: scale3d(1, 1, 1);
   }
   50% {
     opacity: 0.4;
-    transform: scale(0.75);
+    transform: scale3d(0.75, 0.75, 1);
   }
 }
 
@@ -535,6 +535,7 @@ defineExpose({
 .guide-modal-body {
   max-height: 65vh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding-right: 6px;
 }
 
@@ -727,33 +728,44 @@ defineExpose({
 
 .emergency-flow-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .flow-step-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
   background: #fef2f2;
   border: 1px solid #fecaca;
   border-radius: 6px;
-  padding: 10px;
+  padding: 10px 12px;
 }
 
-.step-badge {
-  display: inline-block;
+.exposure-step-badge {
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  height: auto;
+  white-space: nowrap;
   font-size: 11px;
   font-weight: 800;
+  line-height: 1.4;
+  letter-spacing: 0.3px;
   color: #dc2626;
   background: #fee2e2;
-  padding: 1px 6px;
+  padding: 2px 8px;
   border-radius: 4px;
-  margin-bottom: 4px;
 }
 
 .step-desc {
   font-size: 12px;
   color: #991b1b;
-  line-height: 1.4;
+  line-height: 1.5;
   font-weight: 500;
+  word-break: break-word;
 }
 
 .trace-section {
@@ -778,29 +790,47 @@ defineExpose({
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 16px;
   width: 100%;
+  text-align: left;
+}
+
+.guide-modal-footer .footer-tip {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  line-height: 1.5;
+  color: #64748b;
+  font-size: 12px;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.guide-confirm-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .emergency-flow-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .guide-modal-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
 }
 
 @keyframes pulse-dot {
-  0% {
-    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.7);
-  }
-  70% {
-    box-shadow: 0 0 0 8px rgba(220, 38, 38, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0);
-  }
-}
-
-@keyframes pulse-glow-border {
   0%, 100% {
-    box-shadow: 0 4px 14px rgba(239, 68, 68, 0.22);
-    border-color: #ef4444;
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
   }
   50% {
-    box-shadow: 0 4px 22px rgba(239, 68, 68, 0.45);
-    border-color: #dc2626;
+    opacity: 0.45;
+    transform: scale3d(1.3, 1.3, 1);
   }
 }
 </style>

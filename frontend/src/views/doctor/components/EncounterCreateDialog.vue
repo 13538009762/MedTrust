@@ -396,6 +396,7 @@
       title="既往历史病历详情对照（只读参考）"
       width="min(840px, 92vw)"
       align-center
+      :lock-scroll="false"
       append-to-body
     >
       <div v-if="previewRecord" class="tl-preview-scroll-body">

@@ -304,7 +304,7 @@ func (r *AuthPolicyRepository) FindActiveAuthorizationsByPatient(patientID uint6
 		return nil, errors.New("database not initialized")
 	}
 	var activeAuths []model.Authorization
-	err := DB.Where("patient_id = ? AND status = 'ACTIVE'", patientID).Find(&activeAuths).Error
+	err := DB.Where("patient_id = ? AND status = 'ACTIVE' AND auth_target_type != 'PRIVATE'", patientID).Find(&activeAuths).Error
 	return activeAuths, err
 }
 

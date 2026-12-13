@@ -1,3 +1,4 @@
+import type { AxiosRequestConfig } from 'axios'
 import client from './client'
 import type {
   ApiEnvelope,
@@ -7,8 +8,8 @@ import type {
   InfectionRiskSummary,
 } from '@/types'
 
-export function listRecordsApi(params?: RecordQueryParams): Promise<ApiEnvelope<MedicalRecord[]>> {
-  return client.get('/medical-records', { params })
+export function listRecordsApi(params?: RecordQueryParams, config?: AxiosRequestConfig): Promise<ApiEnvelope<MedicalRecord[]>> {
+  return client.get('/medical-records', { ...config, params })
 }
 
 export function getRecordDetailApi(id: number): Promise<ApiEnvelope<MedicalRecord>> {

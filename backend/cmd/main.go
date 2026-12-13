@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"medtrust-backend/config"
+	"medtrust-backend/middleware"
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/pkg/crypto"
+	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
 	"medtrust-backend/router"
 	"medtrust-backend/service"
@@ -85,9 +87,9 @@ func main() {
 	defer bgCancel()
 	service.StartBackgroundMaintenance(bgCtx)
 
-	// 4. 固化标准种子病历至 Fabric 账本并清理启动前遗留孤立历史文件（HTTP 服务尚未监听，零宽限期安全清理）
+	// 4. 固化标准种子病历至 Fabric 账本并清理超过安全宽限期的孤立历史文件（保留 15 分钟宽限期防止滚动更新误删在途密文）
 	service.EnsureBaselineLedgerAnchored()
-	_, _, _ = service.CleanOrphanedIPFSFilesWithGrace(0)
+	_, _, _ = service.CleanOrphanedIPFSFiles()
 	fmt.Println("[MedTrust] Fabric Ledger & IPFS Engine Initialized with Baseline Assets")
 
 	r := router.SetupRouter()
@@ -127,16 +129,23 @@ func main() {
 	fmt.Println("\n[MedTrust] Shutting down server gracefully...")
 
 	bgCancel()
+	sse.Default.CloseAll()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
-		log.Fatalf("Server forced to shutdown: %v", err)
+		log.Printf("[MedTrust] ⚠️ Server forced to shutdown (continuing resource cleanup): %v", err)
 	}
+	middleware.StopAllRateLimiters()
 	service.ShutdownAuditWorkers(ctx)
 	if closer, ok := blockchain.DefaultService.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}
 	repository.CloseRedis()
 	repository.DefaultCache.Close()
+	if repository.DB != nil {
+		if sqlDB, err := repository.DB.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	}
 	fmt.Println("[MedTrust] Server exited cleanly.")
 }

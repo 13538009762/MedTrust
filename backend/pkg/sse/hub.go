@@ -22,17 +22,21 @@ type Hub struct {
 	mu         sync.RWMutex
 	clients    map[uint64]map[chan NotifyEvent]bool
 	totalConns int
+	closed     bool
 }
 
 var Default = &Hub{
 	clients: make(map[uint64]map[chan NotifyEvent]bool),
 }
 
-// Subscribe 注册一个用户的 SSE 接收通道（受单用户及全局最大连接数保护，超限返回 nil）
+// Subscribe 注册一个用户的 SSE 接收通道（受单用户及全局最大连接数保护，超限或已关闭返回 nil）
 func (h *Hub) Subscribe(userID uint64) chan NotifyEvent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if h.closed {
+		return nil
+	}
 	if h.totalConns >= maxTotalConns {
 		return nil
 	}
@@ -107,4 +111,19 @@ func (h *Hub) OnlineCount() int {
 	defer h.mu.RUnlock()
 
 	return h.totalConns
+}
+
+// CloseAll 优雅关闭全部活跃 SSE 连接（在停机时先唤醒并断开长连接处理器，防止 http.Server.Shutdown 阻塞超时）
+func (h *Hub) CloseAll() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.closed = true
+	for _, userClients := range h.clients {
+		for ch := range userClients {
+			close(ch)
+		}
+	}
+	h.clients = make(map[uint64]map[chan NotifyEvent]bool)
+	h.totalConns = 0
 }

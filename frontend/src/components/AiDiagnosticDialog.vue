@@ -5,6 +5,7 @@
     width="min(980px, 94vw)"
     class="ai-diagnostic-dialog"
     :close-on-click-modal="false"
+    :lock-scroll="false"
     destroy-on-close
     append-to-body
   >
@@ -564,7 +565,7 @@ function copyPrompt() {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.3s ease;
+  transition: background-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
 }
 
 .step-node.active .step-dot {

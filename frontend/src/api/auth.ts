@@ -16,7 +16,7 @@ export function registerApi(data: Record<string, unknown>): Promise<ApiEnvelope<
 }
 
 export function logoutApi(): Promise<ApiEnvelope<unknown>> {
-  return client.post('/auth/logout')
+  return client.post('/auth/logout', undefined, { silent: true })
 }
 
 export function createSSETicketApi(): Promise<ApiEnvelope<{ ticket: string; expires_in: number }>> {

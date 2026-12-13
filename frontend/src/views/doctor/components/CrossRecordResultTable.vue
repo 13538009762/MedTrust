@@ -182,6 +182,11 @@
       :max-height="tableMaxHeight"
       class="cross-query-table"
     >
+      <template #empty>
+        <span class="text-xs text-slate-500">
+          {{ initialLoading || loading ? '正在载入跨院病历...' : '暂无符合条件的病历记录' }}
+        </span>
+      </template>
       <el-table-column v-if="isColumnVisible('record_no')" prop="record_no" label="病历单号" width="160" />
       <el-table-column v-if="isColumnVisible('patient')" label="就诊患者" min-width="180">
         <template #default="{ row }">
@@ -419,6 +424,7 @@ const props = defineProps<{
   filteredResults: MedicalRecordRow[]
   paginatedResults: MedicalRecordRow[]
   loading: boolean
+  initialLoading?: boolean
   tableMaxHeight: string
   isWideScreen: boolean
   userId: number | undefined

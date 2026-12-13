@@ -53,7 +53,6 @@ export function useSSE() {
       if (idx !== -1) eventListeners.splice(idx, 1)
     })
     localListeners.length = 0
-    teardownSSE()
   })
 
   function scheduleReconnect() {
@@ -82,7 +81,7 @@ export function useSSE() {
   }
 
   function notifySubscribers(event: SSENotifyEvent) {
-    eventListeners.forEach(cb => {
+    ;[...eventListeners].forEach(cb => {
       try {
         cb(event)
       } catch (e) {
@@ -136,9 +135,11 @@ export function useSSE() {
       const sseUrl = `${baseApi}/notifications/stream?ticket=${encodeURIComponent(ticket)}`
 
       try {
-        eventSource = new EventSource(sseUrl)
+        const es = new EventSource(sseUrl)
+        eventSource = es
 
-        eventSource.addEventListener('connected', () => {
+        es.addEventListener('connected', () => {
+          if (seq !== connectSeq) return
           isConnected.value = true
           reconnectAttempt = 0
           if (reconnectTimer) {
@@ -148,7 +149,8 @@ export function useSSE() {
           console.log('[MedTrust SSE] 实时双向业务通知长连接建立成功')
         })
 
-        eventSource.addEventListener('notify', (e: MessageEvent) => {
+        es.addEventListener('notify', (e: MessageEvent) => {
+          if (seq !== connectSeq) return
           try {
             const event: SSENotifyEvent = JSON.parse(e.data)
             handleIncomingEvent(event)
@@ -158,22 +160,31 @@ export function useSSE() {
           }
         })
 
-        eventSource.addEventListener('heartbeat', () => {
+        es.addEventListener('heartbeat', () => {
+          if (seq !== connectSeq) return
           isConnected.value = true
         })
 
-        eventSource.onerror = () => {
+        es.onerror = () => {
+          if (seq !== connectSeq) return
           isConnected.value = false
-          if (eventSource) {
+          if (eventSource === es) {
             try {
-              eventSource.close()
+              es.close()
             } catch {}
             eventSource = null
+          } else {
+            try {
+              es.close()
+            } catch {}
           }
           scheduleReconnect()
         }
       } catch (e) {
         console.warn('[MedTrust SSE] 创建 EventSource 异常:', e)
+        if (seq === connectSeq) {
+          scheduleReconnect()
+        }
       }
     } finally {
       isConnecting = false

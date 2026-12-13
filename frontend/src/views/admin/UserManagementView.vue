@@ -284,6 +284,7 @@
       title="平台用户全景电子档案卡"
       size="540px"
       direction="rtl"
+      :lock-scroll="false"
     >
       <div v-if="selectedUser" class="drawer-user-body">
         <!-- 头部身份卡 -->
@@ -456,6 +457,7 @@
       v-model="dialogVisible"
       :title="`管理员录入开设系统账号（${getDialogRoleText(form.role)}）`"
       width="640px"
+      :lock-scroll="false"
     >
       <el-alert
         :title="getDialogAlertTitle(form.role)"

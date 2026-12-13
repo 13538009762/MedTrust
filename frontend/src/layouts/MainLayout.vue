@@ -268,7 +268,7 @@
         <div class="medtrust-main-inner">
           <router-view v-slot="{ Component }">
             <transition name="fade-slide" mode="out-in">
-              <component :is="Component" :key="$route.path" />
+              <component :is="Component" :key="routeViewKey" />
             </transition>
           </router-view>
         </div>
@@ -448,12 +448,16 @@ const activeMenu = computed(() => {
   return route.path
 })
 
+const routeViewKey = computed(() =>
+  route.name === 'doctor-query-scope' ? 'doctor-query-scope' : route.path
+)
+
 async function checkPendingConsent() {
   if (auth.user?.role === 'patient') {
     try {
       const res: any = await listPendingAccessRequestsApi()
       if (res.code === 200) {
-        pendingCount.value = res.data.length
+        pendingCount.value = Array.isArray(res.data) ? res.data.length : 0
       }
     } catch {}
   }
@@ -466,12 +470,45 @@ function handleWindowResize() {
 }
 
 let removeSSEListener: (() => void) | null = null
+let prefetchIdleHandle: number | null = null
+let prefetchFallbackTimer: ReturnType<typeof setTimeout> | null = null
+
+type IdleCallbackWindow = Window & {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+  cancelIdleCallback?: (id: number) => void
+}
+
+function scheduleDoctorChunkPrefetch() {
+  if (auth.user?.role !== 'doctor' || isLabTechnician.value) return
+  const prefetch = () => {
+    void import('../views/doctor/CrossQueryView.vue').catch(() => {})
+  }
+  const win = window as IdleCallbackWindow
+  if (typeof win.requestIdleCallback === 'function') {
+    prefetchIdleHandle = win.requestIdleCallback(prefetch, { timeout: 1500 })
+  } else {
+    prefetchFallbackTimer = setTimeout(prefetch, 800)
+  }
+}
+
+function cancelDoctorChunkPrefetch() {
+  const win = window as IdleCallbackWindow
+  if (prefetchIdleHandle !== null && typeof win.cancelIdleCallback === 'function') {
+    win.cancelIdleCallback(prefetchIdleHandle)
+    prefetchIdleHandle = null
+  }
+  if (prefetchFallbackTimer !== null) {
+    clearTimeout(prefetchFallbackTimer)
+    prefetchFallbackTimer = null
+  }
+}
 
 onMounted(() => {
   handleWindowResize()
   window.addEventListener('resize', handleWindowResize)
   checkPendingConsent()
   fetchChainStatus()
+  scheduleDoctorChunkPrefetch()
 
   // 启动 SSE 实时业务通知通道
   const token = auth.token
@@ -488,6 +525,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  cancelDoctorChunkPrefetch()
   window.removeEventListener('resize', handleWindowResize)
   if (removeSSEListener) {
     removeSSEListener()
@@ -580,6 +618,7 @@ async function onLogout() {
   height: 100vh;
   width: 100vw;
   display: flex;
+  overflow: hidden;
   background: var(--mt-bg-canvas, #f4f6f9);
 }
 .medtrust-sidebar {
@@ -605,12 +644,11 @@ async function onLogout() {
   height: 34px;
   object-fit: contain;
   filter: drop-shadow(0 2px 6px rgba(2, 132, 199, 0.22));
-  transition: transform 0.25s ease, filter 0.25s ease;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   flex-shrink: 0;
 }
 .brand-logo:hover {
-  transform: scale(1.06);
-  filter: drop-shadow(0 3px 10px rgba(2, 132, 199, 0.35));
+  transform: scale3d(1.06, 1.06, 1);
 }
 .brand-info {
   display: flex;
@@ -848,7 +886,7 @@ async function onLogout() {
   font-size: 12px;
   font-weight: 600;
   cursor: default;
-  transition: all 0.2s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
   user-select: none;
   white-space: nowrap;
 }
@@ -1044,7 +1082,7 @@ async function onLogout() {
   background: transparent;
   font: inherit;
   text-align: left;
-  transition: all 0.18s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
 }
 .user-profile.clickable:hover {
   background: #f8fafc;
@@ -1086,6 +1124,8 @@ async function onLogout() {
   padding: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
+  /* 不可启用 contain: layout，否则会创建包含块并劫持后代 position: fixed 弹窗/抽屉的视口定位 */
   background: var(--mt-bg-canvas, #f4f6f9);
 }
 .medtrust-main-inner {
@@ -1095,19 +1135,23 @@ async function onLogout() {
 }
 
 /* GPU 硬件加速丝滑路由切换动效 */
-.fade-slide-enter-active,
+.fade-slide-enter-active {
+  transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+              transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform, opacity;
+}
 .fade-slide-leave-active {
-  transition: opacity 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
-              transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: opacity 0.11s ease-in,
+              transform 0.11s ease-in;
   will-change: transform, opacity;
 }
 .fade-slide-enter-from {
   opacity: 0;
-  transform: translate3d(0, 10px, 0);
+  transform: translate3d(0, 6px, 0);
 }
 .fade-slide-leave-to {
   opacity: 0;
-  transform: translate3d(0, -10px, 0);
+  transform: translate3d(0, -4px, 0);
 }
 
 @media (max-width: 1480px) {

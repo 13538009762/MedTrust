@@ -10,10 +10,10 @@ type AuditLog struct {
 	LogID         string    `gorm:"size:64;uniqueIndex" json:"log_id"`
 	UserID        uint64    `gorm:"index:idx_user_op;index:idx_audit_user_op_res_time,priority:1" json:"user_id"`
 	OperationType string    `gorm:"size:50;index:idx_user_op;index:idx_audit_user_op_res_time,priority:2" json:"operation_type"` // UPLOAD, ACCESS, AUTHORIZE, REVOKE, BREAK_GLASS, VERIFY, AUDIT_DECISION, AUDIT_CLOSE
-	TargetType    string    `gorm:"size:50" json:"target_type"`                                                                // RECORD, AUTH, EVENT, USER
-	TargetID      string    `gorm:"size:64;index" json:"target_id"`
+	TargetType    string    `gorm:"size:50;index:idx_audit_target,priority:1" json:"target_type"` // RECORD, AUTH, EVENT, USER
+	TargetID      string    `gorm:"size:64;index;index:idx_audit_target,priority:2" json:"target_id"`
 	HospitalID    uint64    `gorm:"index:idx_hospital_time" json:"hospital_id"`
-	Result        string    `gorm:"size:20;index:idx_audit_user_op_res_time,priority:3" json:"result"` // SUCCESS, FAILED, INTERCEPTED
+	Result        string    `gorm:"size:32;index:idx_audit_result;index:idx_audit_user_op_res_time,priority:3" json:"result"` // SUCCESS, FAILED, INTERCEPTED
 	RiskScore     int       `gorm:"default:0" json:"risk_score"`
 	RiskLevel     string    `gorm:"size:20;default:'LOW';index:idx_audit_risk_time,priority:1" json:"risk_level"`
 	Source        string    `gorm:"size:30;default:'WEB'" json:"source"`
@@ -22,7 +22,7 @@ type AuditLog struct {
 	UserAgent     string    `gorm:"size:255;default:''" json:"user_agent"`
 	Detail        string    `gorm:"size:512;default:''" json:"detail"`
 	FabricTxID    string    `gorm:"size:128;default:''" json:"fabric_tx_id"`
-	CreatedAt     time.Time `gorm:"index:idx_hospital_time;index:idx_audit_user_op_res_time,priority:4;index:idx_audit_risk_time,priority:2" json:"created_at"`
+	CreatedAt     time.Time `gorm:"index:idx_audit_created_at;index:idx_hospital_time;index:idx_audit_user_op_res_time,priority:4;index:idx_audit_risk_time,priority:2" json:"created_at"`
 
 	// 辅助展示
 	UserName     string `gorm:"-" json:"user_name,omitempty"`

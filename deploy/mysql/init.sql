@@ -1,5 +1,5 @@
 -- MedTrust Automated Full Schema & Seed Data Initialization for Docker
-CREATE DATABASE IF NOT EXISTS medtrust DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS medtrust DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 USE medtrust;
 
 SET NAMES utf8mb4;
@@ -20,7 +20,7 @@ CREATE TABLE `access_requests` (
   `purpose` varchar(255) DEFAULT NULL,
   `risk_score` bigint DEFAULT '0',
   `risk_level` varchar(20) DEFAULT 'LOW',
-  `decision` varchar(20) DEFAULT NULL,
+  `decision` varchar(40) DEFAULT NULL,
   `created_at` datetime(3) DEFAULT NULL,
   `status` varchar(20) DEFAULT 'PENDING',
   `scope_type` varchar(20) DEFAULT 'SINGLE',
@@ -145,7 +145,7 @@ CREATE TABLE `audit_logs` (
   `target_type` varchar(50) DEFAULT NULL,
   `target_id` varchar(64) DEFAULT NULL,
   `hospital_id` bigint unsigned DEFAULT NULL,
-  `result` varchar(20) DEFAULT NULL,
+  `result` varchar(32) DEFAULT NULL,
   `risk_level` varchar(20) DEFAULT 'LOW',
   `ip_address` varchar(50) DEFAULT '',
   `fabric_tx_id` varchar(128) DEFAULT '',
@@ -158,7 +158,10 @@ CREATE TABLE `audit_logs` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_audit_logs_log_id` (`log_id`),
   KEY `idx_user_op` (`user_id`,`operation_type`),
-  KEY `idx_hospital_time` (`hospital_id`,`created_at`)
+  KEY `idx_hospital_time` (`hospital_id`,`created_at`),
+  KEY `idx_audit_target` (`target_type`,`target_id`),
+  KEY `idx_audit_result` (`result`),
+  KEY `idx_audit_created_at` (`created_at`)
 ) ENGINE=InnoDB AUTO_INCREMENT=17391 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- Records of audit_logs
@@ -17133,7 +17136,9 @@ CREATE TABLE `authorizations` (
   `updated_at` datetime(3) DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_authorizations_auth_no` (`auth_no`),
-  KEY `idx_patient_target` (`patient_id`,`auth_target_type`,`auth_target_id`,`status`)
+  KEY `idx_patient_target` (`patient_id`,`auth_target_type`,`auth_target_id`,`status`),
+  KEY `idx_auth_target_status` (`auth_target_type`,`auth_target_id`,`status`),
+  KEY `idx_auth_record_id` (`record_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=512 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- Records of authorizations
@@ -17156,13 +17161,13 @@ INSERT INTO `authorizations` (`id`, `auth_no`, `patient_id`, `auth_target_type`,
 DROP TABLE IF EXISTS `blockchain_transactions`;
 CREATE TABLE `blockchain_transactions` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
-  `business_type` varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `business_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `tx_id` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `business_type` varchar(50) DEFAULT NULL,
+  `business_id` varchar(64) DEFAULT NULL,
+  `tx_id` varchar(128) DEFAULT NULL,
   `block_no` bigint unsigned DEFAULT '0',
-  `channel_name` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT 'medicalchannel',
-  `chaincode_name` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT 'medical_contract',
-  `status` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'VALID',
+  `channel_name` varchar(64) DEFAULT 'medicalchannel',
+  `chaincode_name` varchar(64) DEFAULT 'medical_contract',
+  `status` varchar(20) DEFAULT 'VALID',
   `created_at` datetime(3) DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_blockchain_transactions_tx_id` (`tx_id`),
@@ -17170,7 +17175,7 @@ CREATE TABLE `blockchain_transactions` (
   KEY `idx_blockchain_transactions_business_id` (`business_id`),
   KEY `idx_blockchain_transactions_block_no` (`block_no`),
   KEY `idx_blockchain_transactions_created_at` (`created_at`)
-) ENGINE=InnoDB AUTO_INCREMENT=218 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=218 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- Records of blockchain_transactions
 INSERT INTO `blockchain_transactions` (`id`, `business_type`, `business_id`, `tx_id`, `block_no`, `channel_name`, `chaincode_name`, `status`, `created_at`) VALUES (1, 'MEDICAL_RECORD', 'ENC20261014292f707e', '248b4e7447251d360dc92ca5d31a8882359c99810a1e758e2914d556c5c6169b', 247, 'medchannel', 'medical', 'VALID', '2026-10-15 12:11:10.842000');
@@ -17491,24 +17496,24 @@ INSERT INTO `hospitals` (`id`, `hospital_no`, `name`, `level`, `address`, `statu
 DROP TABLE IF EXISTS `medical_exam_orders`;
 CREATE TABLE `medical_exam_orders` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
-  `order_no` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `order_no` varchar(64) DEFAULT NULL,
   `record_id` bigint unsigned DEFAULT NULL,
   `patient_id` bigint unsigned DEFAULT NULL,
   `doctor_id` bigint unsigned DEFAULT NULL,
   `hospital_id` bigint unsigned DEFAULT NULL,
-  `department_name` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT '',
-  `exam_item` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `exam_reason` text COLLATE utf8mb4_unicode_ci,
-  `status` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT 'PENDING',
+  `department_name` varchar(64) DEFAULT '',
+  `exam_item` varchar(128) DEFAULT NULL,
+  `exam_reason` text,
+  `status` varchar(32) DEFAULT 'PENDING',
   `technician_id` bigint unsigned DEFAULT '0',
-  `technician_name` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT '',
-  `exam_result` text COLLATE utf8mb4_unicode_ci,
-  `exam_conclusion` text COLLATE utf8mb4_unicode_ci,
+  `technician_name` varchar(64) DEFAULT '',
+  `exam_result` text,
+  `exam_conclusion` text,
   `executed_at` datetime(3) DEFAULT NULL,
-  `report_file_name` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT '',
-  `report_file_type` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT '',
-  `ipfs_cid` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT '',
-  `file_hash` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT '',
+  `report_file_name` varchar(255) DEFAULT '',
+  `report_file_type` varchar(32) DEFAULT '',
+  `ipfs_cid` varchar(128) DEFAULT '',
+  `file_hash` varchar(64) DEFAULT '',
   `created_at` datetime(3) DEFAULT NULL,
   `updated_at` datetime(3) DEFAULT NULL,
   PRIMARY KEY (`id`),
@@ -17517,7 +17522,7 @@ CREATE TABLE `medical_exam_orders` (
   KEY `idx_medical_exam_orders_patient_id` (`patient_id`),
   KEY `idx_medical_exam_orders_doctor_id` (`doctor_id`),
   KEY `idx_medical_exam_orders_hospital_id` (`hospital_id`)
-) ENGINE=InnoDB AUTO_INCREMENT=15 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=15 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- Records of medical_exam_orders
 INSERT INTO `medical_exam_orders` (`id`, `order_no`, `record_id`, `patient_id`, `doctor_id`, `hospital_id`, `department_name`, `exam_item`, `exam_reason`, `status`, `technician_id`, `technician_name`, `exam_result`, `exam_conclusion`, `executed_at`, `report_file_name`, `report_file_type`, `ipfs_cid`, `file_hash`, `created_at`, `updated_at`) VALUES (1, 'ORD20260910d5dc6301', 16, 4, 1, 1, '心血管内科', '12导联心电图 (ECG)', '排查急性心肌缺血与血液炎性反应', 'COMPLETED', 1, '检验科李技师', '针对【12导联心电图 (ECG)】已完成标准检测，各项数值波形处于正常生理范围。', '未见明显器质性病变', '2026-09-10 19:57:19.841000', '', '', '', '', '2026-09-10 19:57:19.809000', '2026-09-10 19:57:19.842000');
@@ -17649,6 +17654,7 @@ CREATE TABLE `medical_records` (
   UNIQUE KEY `idx_medical_records_record_no` (`record_no`),
   KEY `idx_patient_id` (`patient_id`),
   KEY `idx_doctor_hosp` (`doctor_id`,`hospital_id`),
+  KEY `idx_rec_hospital_id` (`hospital_id`),
   KEY `idx_medical_records_patient_id` (`patient_id`),
   KEY `idx_medical_records_sync_status` (`sync_status`),
   KEY `idx_medical_records_integrity_status` (`integrity_status`),
@@ -17714,12 +17720,12 @@ CREATE TABLE `risk_records` (
   `behavior_risk` bigint DEFAULT '0',
   `total_score` bigint DEFAULT '0',
   `anomaly_flag` tinyint DEFAULT '0',
-  `analysis_result` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT '',
+  `analysis_result` varchar(255) DEFAULT '',
   `created_at` datetime(3) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_risk_records_access_request_id` (`access_request_id`),
   KEY `idx_risk_records_created_at` (`created_at`)
-) ENGINE=InnoDB AUTO_INCREMENT=14199 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=14199 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- Records of risk_records
 INSERT INTO `risk_records` (`id`, `access_request_id`, `access_frequency`, `time_risk`, `behavior_risk`, `total_score`, `anomaly_flag`, `analysis_result`, `created_at`) VALUES (1, 146, 0, 0, 45, 45, 0, '未取得患者在线授权，若处于急诊抢救或危急场景可申请 Break-Glass 紧急访问', '2026-10-14 11:19:15.360000');
@@ -31949,7 +31955,9 @@ CREATE TABLE `users` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_users_user_no` (`user_no`),
   UNIQUE KEY `idx_users_username` (`username`),
-  KEY `idx_hosp_dept` (`hospital_id`,`department_id`)
+  KEY `idx_hosp_dept` (`hospital_id`,`department_id`),
+  KEY `idx_user_role_hosp` (`role`,`hospital_id`),
+  KEY `idx_user_id_card` (`id_card`)
 ) ENGINE=InnoDB AUTO_INCREMENT=1235 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- Records of users
@@ -31986,6 +31994,24 @@ INSERT INTO `users` (`id`, `user_no`, `username`, `password_hash`, `real_name`, 
 INSERT INTO `users` (`id`, `user_no`, `username`, `password_hash`, `real_name`, `role`, `hospital_id`, `department_id`, `title`, `phone`, `id_card`, `status`, `created_at`, `updated_at`, `medical_key`, `medical_key_hash`, `must_change_pwd`, `failed_login_count`, `locked_until`, `avatar`) VALUES (313, 'DOC_LI_001', 'doc_li', '$2a$10$ixEUgWvITxRlU2AKJclEjOuA/0y1CZ8vum.u9lGCZZgL3aA90WJ9y', '李建国医生', 'doctor', 1, 1, '主任医师', '13800000001', '', 'NORMAL', '2026-10-14 10:25:32.687000', '2026-10-28 18:52:25.184000', '', '', 0, 0, NULL, NULL);
 INSERT INTO `users` (`id`, `user_no`, `username`, `password_hash`, `real_name`, `role`, `hospital_id`, `department_id`, `title`, `phone`, `id_card`, `status`, `created_at`, `updated_at`, `medical_key`, `medical_key_hash`, `must_change_pwd`, `failed_login_count`, `locked_until`, `avatar`) VALUES (314, 'DOC_WANG_001', 'doc_wang', '$2a$10$ixEUgWvITxRlU2AKJclEjOuA/0y1CZ8vum.u9lGCZZgL3aA90WJ9y', '王明德医生', 'doctor', 2, 3, '主治医师', '13800000002', '', 'NORMAL', '2026-10-14 10:25:32.690000', '2026-10-28 18:52:25.184000', '', '', 0, 0, NULL, NULL);
 INSERT INTO `users` (`id`, `user_no`, `username`, `password_hash`, `real_name`, `role`, `hospital_id`, `department_id`, `title`, `phone`, `id_card`, `status`, `created_at`, `updated_at`, `medical_key`, `medical_key_hash`, `must_change_pwd`, `failed_login_count`, `locked_until`, `avatar`) VALUES (315, 'DOC_CHEN_001', 'doc_chen', '$2a$10$ixEUgWvITxRlU2AKJclEjOuA/0y1CZ8vum.u9lGCZZgL3aA90WJ9y', '陈建明医生', 'doctor', 2, 4, '主治医师', '13800000003', '', 'RESTRICTED', '2026-10-14 10:25:32.694000', '2026-10-28 18:52:25.184000', '', '', 0, 0, NULL, NULL);
-INSERT INTO `users` (`id`, `user_no`, `username`, `password_hash`, `real_name`, `role`, `hospital_id`, `department_id`, `title`, `phone`, `id_card`, `status`, `created_at`, `updated_at`, `medical_key`, `medical_key_hash`, `must_change_pwd`, `failed_login_count`, `locked_until`, `avatar`) VALUES (1207, 'PAT_20261096f019', 'lisi', '$2a$10$QVbYI1aGuSsnVEmFqr1wWu8EicyiwjdvIB9aorQvJ2BR2FDVLxLaa', '李四', 'patient', 0, 0, '', '13636597852', '440307200412211035', 'NORMAL', '2026-10-27 18:37:00.159000', '2026-10-27 18:37:00.159000', '', '', 0, 0, NULL, '');
+
+-- ----------------------------
+-- Table structure for consistency_tasks
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `consistency_tasks` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `business_type` varchar(64) DEFAULT NULL,
+  `business_id` varchar(64) DEFAULT NULL,
+  `payload_json` text,
+  `status` varchar(32) DEFAULT 'PENDING_RETRY',
+  `retry_count` bigint DEFAULT '0',
+  `last_error` text,
+  `created_at` datetime(3) DEFAULT NULL,
+  `updated_at` datetime(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_consistency_tasks_business_type` (`business_type`),
+  KEY `idx_consistency_tasks_business_id` (`business_id`),
+  KEY `idx_consistency_tasks_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

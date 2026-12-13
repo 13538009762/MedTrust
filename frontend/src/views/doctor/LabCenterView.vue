@@ -226,6 +226,7 @@
       title="医技辅助检查执行与报告出具"
       width="min(780px, 94vw)"
       top="4vh"
+      :lock-scroll="false"
       :close-on-click-modal="false"
       @close="clearSelectedFile"
     >
@@ -417,6 +418,7 @@
       v-model="viewDialogVisible"
       title="医技辅助检查回传报告单"
       width="min(680px, 94vw)"
+      :lock-scroll="false"
     >
       <div v-if="viewOrder" class="view-report-body">
         <div class="report-sheet">
@@ -499,6 +501,7 @@
       :title="previewImageTitle || '医学检验与影像检查报告大图'"
       width="min(850px, 94vw)"
       top="4vh"
+      :lock-scroll="false"
     >
       <div class="text-center p-3">
         <img :src="previewImageUrl" style="max-width: 100%; max-height: 72vh; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.15);" alt="影像大图" />
