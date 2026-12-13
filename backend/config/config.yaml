@@ -29,6 +29,10 @@ blockchain:
     tls_cert_path: "./fabric_crypto/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/tls/ca.crt"
     cert_path: "./fabric_crypto/peerOrganizations/org1.example.com/users/Admin@org1.example.com/msp/signcerts/Admin@org1.example.com-cert.pem"
     key_path: "./fabric_crypto/peerOrganizations/org1.example.com/users/Admin@org1.example.com/msp/keystore"
+    # 监管双身份隔离（路线 A：由 Org1 真 Fabric CA 签发带 role=supervisor:ecert 属性的独立证书，专用于 UpdateEmergencyStatus）
+    supervisor_msp_id: "Org1MSP"
+    supervisor_cert_path: "./fabric_crypto/peerOrganizations/org1.example.com/users/Supervisor@org1.example.com/msp/signcerts/Supervisor@org1.example.com-cert.pem"
+    supervisor_key_path: "./fabric_crypto/peerOrganizations/org1.example.com/users/Supervisor@org1.example.com/msp/keystore"
 
 security:
   aes_master_key: "" # 来自 AES_MASTER_KEY 环境变量 (32 字节明文或 base64: 前缀编码)

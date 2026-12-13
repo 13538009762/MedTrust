@@ -65,6 +65,7 @@ task_content.txt
 # Hyperledger Fabric generated crypto materials
 backend/fabric_crypto/
 deploy/fabric/crypto-config/
+deploy/fabric/ca-data/
 deploy/fabric/*.block
 *.block
 *.pptx

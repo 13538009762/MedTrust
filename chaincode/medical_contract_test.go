@@ -51,8 +51,11 @@ func (it *fakeStateIterator) Close() error { return nil }
 
 type fakeStub struct {
 	shim.ChaincodeStubInterface
-	state map[string][]byte
-	ts    *timestamppb.Timestamp
+	state                          map[string][]byte
+	ts                             *timestamppb.Timestamp
+	rangeScanCount                 int
+	partialCompositePaginatedCount int
+	lastRangeEndKey                string
 }
 
 func (s *fakeStub) GetState(key string) ([]byte, error) {
@@ -68,6 +71,8 @@ func (s *fakeStub) GetTxTimestamp() (*timestamppb.Timestamp, error) {
 	return s.ts, nil
 }
 func (s *fakeStub) GetStateByRange(startKey, endKey string) (shim.StateQueryIteratorInterface, error) {
+	s.rangeScanCount++
+	s.lastRangeEndKey = endKey
 	var keys []string
 	for k := range s.state {
 		if k >= startKey && k < endKey {
@@ -111,7 +116,39 @@ func (s *fakeStub) GetStateByPartialCompositeKey(objectType string, keys []strin
 	return &fakeStateIterator{items: items}, nil
 }
 
+func (s *fakeStub) GetStateByPartialCompositeKeyWithPagination(objectType string, keys []string, pageSize int32, bookmark string) (shim.StateQueryIteratorInterface, *peer.QueryResponseMetadata, error) {
+	s.partialCompositePaginatedCount++
+	prefix := "\x00" + objectType + "\x00" + strings.Join(keys, "\x00") + "\x00"
+	var matched []string
+	for k := range s.state {
+		if strings.HasPrefix(k, prefix) && (bookmark == "" || k >= bookmark) {
+			matched = append(matched, k)
+		}
+	}
+	sort.Strings(matched)
+	limit := int(pageSize)
+	if limit <= 0 {
+		limit = len(matched)
+	}
+	nextBookmark := ""
+	if len(matched) > limit {
+		nextBookmark = matched[limit]
+		matched = matched[:limit]
+	}
+	items := make([]*queryresult.KV, 0, len(matched))
+	for _, k := range matched {
+		items = append(items, &queryresult.KV{Key: k, Value: s.state[k]})
+	}
+	meta := &peer.QueryResponseMetadata{
+		FetchedRecordsCount: int32(len(items)),
+		Bookmark:            nextBookmark,
+	}
+	return &fakeStateIterator{items: items}, meta, nil
+}
+
 func (s *fakeStub) GetStateByRangeWithPagination(startKey, endKey string, pageSize int32, bookmark string) (shim.StateQueryIteratorInterface, *peer.QueryResponseMetadata, error) {
+	s.rangeScanCount++
+	s.lastRangeEndKey = endKey
 	var keys []string
 	for k := range s.state {
 		if k >= startKey && k < endKey && (bookmark == "" || k >= bookmark) {
@@ -326,5 +363,145 @@ func TestChaincode_Batch3Hardening_EmergencyAuthAndAuditPagination(t *testing.T)
 	page2, err := contract.QueryAuditLogsPaginated(hospCtx, "REC-PAG", 2, page1.Bookmark)
 	if err != nil || len(page2.Records) != 2 {
 		t.Fatalf("unexpected page2 result: %+v err=%v", page2, err)
+	}
+}
+
+func TestChaincode_Batch4Hardening_FailClosedAuditorOwnershipTxTimeAndIndexedPagination(t *testing.T) {
+	contract := new(MedicalContract)
+	hospACtx := newTestCtx("HospitalAMSP", "x509::CN=doc_h1")
+	hospBCtx := &fakeTxContext{
+		stub: hospACtx.stub,
+		id:   &fakeClientIdentity{mspID: "HospitalBMSP", id: "x509::CN=doc_h2"},
+	}
+	org1AdminNoRoleCtx := &fakeTxContext{
+		stub: hospACtx.stub,
+		id:   &fakeClientIdentity{mspID: "Org1MSP", id: "x509::CN=Admin@org1.example.com"},
+	}
+	org1SupervisorCtx := &fakeTxContext{
+		stub: hospACtx.stub,
+		id:   &fakeClientIdentity{mspID: "Org1MSP", id: "x509::CN=supervisor", attrs: map[string]string{"role": "supervisor"}},
+	}
+	regulatorNoRoleCtx := &fakeTxContext{
+		stub: hospACtx.stub,
+		id:   &fakeClientIdentity{mspID: "RegulatorMSP", id: "x509::CN=reg_auditor"},
+	}
+	regulatorDocRoleCtx := &fakeTxContext{
+		stub: hospACtx.stub,
+		id:   &fakeClientIdentity{mspID: "RegulatorMSP", id: "x509::CN=reg_doc", attrs: map[string]string{"role": "doctor"}},
+	}
+
+	// 1. Fail-Closed: Org1MSP without ABAC role attribute (e.g. cryptogen Admin@org1) MUST be rejected
+	if err := contract.CreateEmergencyRecord(hospACtx, `{"event_no":"EA-B4-01","doctor_id":"2","patient_id":"4","record_id":"1","timestamp":"2099-01-01T00:00:00Z"}`); err != nil {
+		t.Fatalf("CreateEmergencyRecord failed: %v", err)
+	}
+	if err := contract.UpdateEmergencyStatus(org1AdminNoRoleCtx, "EA-B4-01", "CLOSED_APPROVED", "1", "self-approve", "", "2099-01-01T00:00:00Z"); err == nil {
+		t.Fatalf("expected Org1MSP without role attribute to be rejected (Fail-Closed)")
+	}
+	if err := contract.UpdateEmergencyStatus(regulatorDocRoleCtx, "EA-B4-01", "CLOSED_APPROVED", "1", "wrong-role", "", ""); err == nil {
+		t.Fatalf("expected RegulatorMSP with role=doctor to be rejected")
+	}
+	// Dedicated RegulatorMSP without role attr can move to UNDER_INVESTIGATION
+	if err := contract.UpdateEmergencyStatus(regulatorNoRoleCtx, "EA-B4-01", "UNDER_INVESTIGATION", "901", "reviewing", "", "2099-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("expected RegulatorMSP to be allowed: %v", err)
+	}
+	// Org1MSP with Fabric CA role=supervisor attr closes verdict
+	if err := contract.UpdateEmergencyStatus(org1SupervisorCtx, "EA-B4-01", "CLOSED_APPROVED", "312", "verified", "", "2099-12-31T23:59:59Z"); err != nil {
+		t.Fatalf("expected Org1MSP role=supervisor to succeed: %v", err)
+	}
+
+	// 2. Authoritative TxTimestamp overrides spoofed client timestamps
+	expectedTxTime := "2026-02-02T02:40:00Z" // unix 1770000000
+	var ea EmergencyAccessRecord
+	if err := json.Unmarshal(hospACtx.stub.state["EMERGENCY_EA-B4-01"], &ea); err != nil {
+		t.Fatalf("unmarshal emergency failed: %v", err)
+	}
+	if ea.Timestamp != expectedTxTime {
+		t.Fatalf("expected CreateEmergencyRecord timestamp=%s (from TxTimestamp), got %s", expectedTxTime, ea.Timestamp)
+	}
+	if ea.AuditTime != expectedTxTime {
+		t.Fatalf("expected UpdateEmergencyStatus audit_time=%s (from TxTimestamp), got %s", expectedTxTime, ea.AuditTime)
+	}
+	if err := contract.CreateMedicalAsset(hospACtx, `{"record_id":"REC-B4-TS","patient_id":"4","cid":"Qm1","file_hash":"f","clinical_hash":"c","create_time":"1999-01-01T00:00:00Z"}`); err != nil {
+		t.Fatalf("CreateMedicalAsset failed: %v", err)
+	}
+	asset, err := contract.QueryMedicalAsset(hospACtx, "REC-B4-TS")
+	if err != nil {
+		t.Fatalf("QueryMedicalAsset failed: %v", err)
+	}
+	if asset.CreateTime != expectedTxTime {
+		t.Fatalf("expected CreateMedicalAsset create_time=%s (from TxTimestamp), got %s", expectedTxTime, asset.CreateTime)
+	}
+
+	// 3. RevokeAuthorizationRecord: cross-MSP denied; repeated revoke idempotent without overwriting provenance
+	if err := contract.CreateAuthorizationRecord(hospACtx, `{"auth_no":"AUTH-B4-01","patient_id":"4","target_type":"DOCTOR","target_id":"2","scope":"SINGLE","record_id":"1"}`); err != nil {
+		t.Fatalf("CreateAuthorizationRecord failed: %v", err)
+	}
+	if err := contract.RevokeAuthorizationRecord(hospBCtx, "AUTH-B4-01"); err == nil {
+		t.Fatalf("expected cross-MSP revocation by HospitalBMSP to be rejected")
+	}
+	if err := contract.RevokeAuthorizationRecord(org1AdminNoRoleCtx, "AUTH-B4-01"); err == nil {
+		t.Fatalf("expected cross-MSP revocation by Org1MSP without supervisor role to be rejected")
+	}
+	// Original owner revokes at T1
+	if err := contract.RevokeAuthorizationRecord(hospACtx, "AUTH-B4-01"); err != nil {
+		t.Fatalf("owner RevokeAuthorizationRecord failed: %v", err)
+	}
+	// Advance TxTimestamp to T2 and replay revoke as supervisor -> must be idempotent & keep T1 provenance
+	hospACtx.stub.ts = &timestamppb.Timestamp{Seconds: 1770003600}
+	if err := contract.RevokeAuthorizationRecord(org1SupervisorCtx, "AUTH-B4-01"); err != nil {
+		t.Fatalf("idempotent second revoke by supervisor should succeed: %v", err)
+	}
+	var authAfter AuthorizationRecord
+	if err := json.Unmarshal(hospACtx.stub.state["AUTH_AUTH-B4-01"], &authAfter); err != nil {
+		t.Fatalf("unmarshal AUTH-B4-01 failed: %v", err)
+	}
+	if authAfter.RevokedByMSPID != "HospitalAMSP" || authAfter.RevokeTime != expectedTxTime {
+		t.Fatalf("idempotent revoke must NOT overwrite original provenance: got revoked_by=%s time=%s", authAfter.RevokedByMSPID, authAfter.RevokeTime)
+	}
+
+	// 4. Audit queries: empty recordID lookup must NOT fall back to full range scan; paginated per-record uses composite index; range endKey is "AUDIT`"
+	for i := 1; i <= 30; i++ {
+		if err := contract.CreateAuditRecord(hospACtx, fmt.Sprintf(`{"log_id":"LOG-NOISE-%02d","user_id":"1","op_type":"ACCESS","target_id":"REC-OTHER","risk_level":"LOW"}`, i)); err != nil {
+			t.Fatalf("CreateAuditRecord noise %d failed: %v", i, err)
+		}
+	}
+	for i := 1; i <= 3; i++ {
+		if err := contract.CreateAuditRecord(hospACtx, fmt.Sprintf(`{"log_id":"LOG-HIT-%02d","user_id":"1","op_type":"ACCESS","target_id":"REC-TARGET","risk_level":"HIGH"}`, i)); err != nil {
+			t.Fatalf("CreateAuditRecord target %d failed: %v", i, err)
+		}
+	}
+	hospACtx.stub.rangeScanCount = 0
+	hospACtx.stub.partialCompositePaginatedCount = 0
+
+	emptyLogs, err := contract.QueryAuditLogs(hospACtx, "REC-EMPTY-NO-SCAN")
+	if err != nil || len(emptyLogs) != 0 {
+		t.Fatalf("expected 0 logs for REC-EMPTY-NO-SCAN, got len=%d err=%v", len(emptyLogs), err)
+	}
+	if hospACtx.stub.rangeScanCount != 0 {
+		t.Fatalf("expected empty QueryAuditLogs to NOT fall back to GetStateByRange, got rangeScanCount=%d", hospACtx.stub.rangeScanCount)
+	}
+
+	p1, err := contract.QueryAuditLogsPaginated(hospACtx, "REC-TARGET", 2, "")
+	if err != nil {
+		t.Fatalf("QueryAuditLogsPaginated p1 failed: %v", err)
+	}
+	if len(p1.Records) != 2 || p1.Bookmark == "" {
+		t.Fatalf("expected 2 target records on page 1 despite 30 noise records, got len=%d bookmark=%q", len(p1.Records), p1.Bookmark)
+	}
+	if hospACtx.stub.partialCompositePaginatedCount != 1 || hospACtx.stub.rangeScanCount != 0 {
+		t.Fatalf("expected indexed pagination (composite=1, range=0), got composite=%d range=%d", hospACtx.stub.partialCompositePaginatedCount, hospACtx.stub.rangeScanCount)
+	}
+	p2, err := contract.QueryAuditLogsPaginated(hospACtx, "REC-TARGET", 2, p1.Bookmark)
+	if err != nil || len(p2.Records) != 1 {
+		t.Fatalf("expected 1 target record on page 2, got len=%d err=%v", len(p2.Records), err)
+	}
+
+	// Range scan for ALL must use strict prefix endKey "AUDIT`"
+	allPage, err := contract.QueryAuditLogsPaginated(hospACtx, "ALL", 10, "")
+	if err != nil || len(allPage.Records) != 10 {
+		t.Fatalf("expected 10 records for ALL page 1, got len=%d err=%v", len(allPage.Records), err)
+	}
+	if hospACtx.stub.lastRangeEndKey != "AUDIT`" {
+		t.Fatalf("expected strict AUDIT_ prefix upper bound 'AUDIT`', got %q", hospACtx.stub.lastRangeEndKey)
 	}
 }

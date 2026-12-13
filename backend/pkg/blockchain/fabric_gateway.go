@@ -20,16 +20,19 @@ import (
 
 // FabricGatewayConfig Fabric 2.5 Gateway 连接配置
 type FabricGatewayConfig struct {
-	Mode         string `yaml:"mode"` // "fabric" or "mock"
-	Enabled      bool   `yaml:"enabled"`
-	PeerEndpoint string `yaml:"peer_endpoint"`
-	GatewayPeer  string `yaml:"gateway_peer"`
-	MSPID        string `yaml:"msp_id"`
-	ChannelID    string `yaml:"channel_id"`
-	ChaincodeID  string `yaml:"chaincode_id"`
-	TLSCertPath  string `yaml:"tls_cert_path"`
-	CertPath     string `yaml:"cert_path"`
-	KeyPath      string `yaml:"key_path"`
+	Mode               string `yaml:"mode"` // "fabric" or "mock"
+	Enabled            bool   `yaml:"enabled"`
+	PeerEndpoint       string `yaml:"peer_endpoint"`
+	GatewayPeer        string `yaml:"gateway_peer"`
+	MSPID              string `yaml:"msp_id"`
+	ChannelID          string `yaml:"channel_id"`
+	ChaincodeID        string `yaml:"chaincode_id"`
+	TLSCertPath        string `yaml:"tls_cert_path"`
+	CertPath           string `yaml:"cert_path"`
+	KeyPath            string `yaml:"key_path"`
+	SupervisorMSPID    string `yaml:"supervisor_msp_id"`
+	SupervisorCertPath string `yaml:"supervisor_cert_path"`
+	SupervisorKeyPath  string `yaml:"supervisor_key_path"`
 }
 
 // FabricGatewayService 官方 Fabric 2.5 Gateway 真实连接服务实现
@@ -43,6 +46,9 @@ type FabricGatewayService struct {
 	gw                 *client.Gateway
 	network            *client.Network
 	contract           *client.Contract
+	supervisorGW       *client.Gateway
+	supervisorContract *client.Contract
+	supervisorErr      string
 	clientConn         *grpc.ClientConn
 	blockCount         uint64
 	txCount            int
@@ -216,31 +222,88 @@ func (s *FabricGatewayService) tryConnect() error {
 		return failConnect(fmt.Sprintf("Gateway client connect failed: %v", err), err)
 	}
 
-	// 5. 获取 Network 与 Contract
+	// 5. 获取 Network 与 Contract（普通医院主身份）
 	network := gw.GetNetwork(cfg.ChannelID)
 	contract := network.GetContractWithName(cfg.ChaincodeID, "MedicalContract")
 	if contract == nil {
 		contract = network.GetContract(cfg.ChaincodeID)
 	}
 
+	// 6. 可选初始化监管双身份（路线 A：专用于 UpdateEmergencyStatus，复用同一 TLS gRPC 连接）
+	var supGW *client.Gateway
+	var supContract *client.Contract
+	var supErrMsg string
+	supCertCfg := strings.TrimSpace(cfg.SupervisorCertPath)
+	supKeyCfg := strings.TrimSpace(cfg.SupervisorKeyPath)
+	if supCertCfg != "" || supKeyCfg != "" {
+		if supCertCfg == "" || supKeyCfg == "" {
+			supErrMsg = "incomplete supervisor_cert_path / supervisor_key_path configuration"
+			log.Printf("[FabricGateway] ⚠️ 监管双身份配置不完整: %s", supErrMsg)
+		} else {
+			supMSP := strings.TrimSpace(cfg.SupervisorMSPID)
+			if supMSP == "" {
+				supMSP = cfg.MSPID
+			}
+			supCertPath := resolveCryptoPath(supCertCfg)
+			supKeyPath := resolveCryptoPath(supKeyCfg)
+			supID, idErr := loadIdentity(supCertPath, supMSP)
+			if idErr != nil {
+				supErrMsg = fmt.Sprintf("load supervisor identity failed (%s): %v", supCertPath, idErr)
+				log.Printf("[FabricGateway] ⚠️ 监管双身份初始化失败: %s", supErrMsg)
+			} else if supSign, signErr := loadSigner(supKeyPath); signErr != nil {
+				supErrMsg = fmt.Sprintf("load supervisor private key failed (%s): %v", supKeyPath, signErr)
+				log.Printf("[FabricGateway] ⚠️ 监管双身份初始化失败: %s", supErrMsg)
+			} else if sgw, gwErr := client.Connect(
+				supID,
+				client.WithSign(supSign),
+				client.WithClientConnection(grpcConn),
+				client.WithEvaluateTimeout(5*time.Second),
+				client.WithEndorseTimeout(15*time.Second),
+				client.WithSubmitTimeout(15*time.Second),
+				client.WithCommitStatusTimeout(1*time.Minute),
+			); gwErr != nil {
+				supErrMsg = fmt.Sprintf("supervisor gateway connect failed: %v", gwErr)
+				log.Printf("[FabricGateway] ⚠️ 监管双身份连接失败: %s", supErrMsg)
+			} else {
+				supGW = sgw
+				supNet := supGW.GetNetwork(cfg.ChannelID)
+				supContract = supNet.GetContractWithName(cfg.ChaincodeID, "MedicalContract")
+				if supContract == nil {
+					supContract = supNet.GetContract(cfg.ChaincodeID)
+				}
+				log.Printf("[FabricGateway] ✅ 监管双身份已隔离就绪: MSP=%s, Cert=%s", supMSP, supCertPath)
+			}
+		}
+	}
+
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		if supGW != nil {
+			_ = supGW.Close()
+		}
 		_ = gw.Close()
 		_ = grpcConn.Close()
 		return fmt.Errorf("fabric gateway is closed")
 	}
 	oldGW := s.gw
+	oldSupGW := s.supervisorGW
 	oldConn := s.clientConn
 	s.clientConn = grpcConn
 	s.gw = gw
 	s.network = network
 	s.contract = contract
+	s.supervisorGW = supGW
+	s.supervisorContract = supContract
+	s.supervisorErr = supErrMsg
 	s.cfg.PeerEndpoint = endpoint
 	s.connected = true
 	s.statusMessage = "Connected to Fabric Gateway successfully"
 	s.mu.Unlock()
 
+	if oldSupGW != nil {
+		_ = oldSupGW.Close()
+	}
 	if oldGW != nil {
 		_ = oldGW.Close()
 	}
@@ -432,10 +495,50 @@ func (s *FabricGatewayService) IsLiveFabric() bool {
 func (s *FabricGatewayService) markDisconnected(failedContract *client.Contract, msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.contract == failedContract {
+	if s.contract == failedContract || (failedContract != nil && s.supervisorContract == failedContract) {
 		s.connected = false
 		s.statusMessage = msg
 	}
+}
+
+// isSupervisorAuditAsset 判断资产类型是否属于监管破窗裁决（必须由具备 role=supervisor/admin 的监管身份执行）
+func isSupervisorAuditAsset(assetType string) bool {
+	switch assetType {
+	case "EMERGENCY_AUDIT", "EMERGENCY_STATUS":
+		return true
+	default:
+		return false
+	}
+}
+
+// selectContractForAsset 按业务语义严格隔离主身份 (Admin@org1) 与监管身份 (Supervisor@org1)
+func (s *FabricGatewayService) selectContractForAsset(assetType, assetID string) (*client.Contract, string, error) {
+	s.mu.RLock()
+	connected := s.connected
+	primary := s.contract
+	supervisor := s.supervisorContract
+	supErr := s.supervisorErr
+	statusMsg := s.statusMessage
+	hasSupCfg := strings.TrimSpace(s.cfg.SupervisorCertPath) != "" || strings.TrimSpace(s.cfg.SupervisorKeyPath) != ""
+	s.mu.RUnlock()
+
+	// 严禁在 Fabric 模式下静默伪装上链成功
+	if !connected || primary == nil {
+		return nil, "", fmt.Errorf("Fabric network unavailable (%s): transaction %s rejected, strictly refusing to falsify on-chain confirmation", statusMsg, assetID)
+	}
+	if isSupervisorAuditAsset(assetType) {
+		if supervisor != nil {
+			return supervisor, "supervisor", nil
+		}
+		if hasSupCfg {
+			if supErr == "" {
+				supErr = "supervisor gateway not initialized"
+			}
+			return nil, "", fmt.Errorf("Fabric supervisor identity unavailable (%s): refusing to submit %s without Supervisor ABAC credential", supErr, assetID)
+		}
+		return primary, "primary", nil
+	}
+	return primary, "primary", nil
 }
 
 // Close 优雅停止后台重连协程并关闭 Fabric Gateway 与底层 gRPC 连接。
@@ -448,14 +551,20 @@ func (s *FabricGatewayService) Close() error {
 	s.mu.Lock()
 	s.closed = true
 	oldGW := s.gw
+	oldSupGW := s.supervisorGW
 	oldConn := s.clientConn
 	s.gw = nil
+	s.supervisorGW = nil
+	s.supervisorContract = nil
 	s.clientConn = nil
 	s.network = nil
 	s.contract = nil
 	s.connected = false
 	s.statusMessage = "Fabric Gateway closed"
 	s.mu.Unlock()
+	if oldSupGW != nil {
+		_ = oldSupGW.Close()
+	}
 	if oldGW != nil {
 		_ = oldGW.Close()
 	}
@@ -509,15 +618,9 @@ func (s *FabricGatewayService) CommitAsset(assetType, assetID string, payload ma
 		_ = s.tryConnect()
 	}
 
-	s.mu.RLock()
-	connected := s.connected
-	contract := s.contract
-	statusMsg := s.statusMessage
-	s.mu.RUnlock()
-
-	// 严禁在 Fabric 模式下静默伪装上链成功
-	if !connected || contract == nil {
-		return "", 0, fmt.Errorf("Fabric network unavailable (%s): transaction %s rejected, strictly refusing to falsify on-chain confirmation", statusMsg, assetID)
+	contract, identityRole, err := s.selectContractForAsset(assetType, assetID)
+	if err != nil {
+		return "", 0, err
 	}
 
 	nowStr := time.Now().Format(time.RFC3339)
@@ -729,8 +832,8 @@ func (s *FabricGatewayService) CommitAsset(assetType, assetID string, payload ma
 	s.txCount++
 	s.mu.Unlock()
 
-	log.Printf("[FabricGateway] ✅ 交易已成功上链: TxID=%s, BlockHeight=%d, Contract=%s, Method=%s",
-		txID, height, s.cfg.ChaincodeID, methodName)
+	log.Printf("[FabricGateway] ✅ 交易已成功上链: TxID=%s, BlockHeight=%d, Contract=%s, Method=%s, Identity=%s",
+		txID, height, s.cfg.ChaincodeID, methodName, identityRole)
 
 	if TxRecorder != nil {
 		TxRecorder(assetType, assetID, txID, height, s.cfg.ChannelID, s.cfg.ChaincodeID, "VALID")

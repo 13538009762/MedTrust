@@ -9,6 +9,7 @@ echo [1/2] 正在停止业务容器 (Frontend, Backend, AI Agent, MySQL, Redis).
 docker compose down
 
 echo [2/2] 正在停止 Hyperledger Fabric 区块链容器网络...
+docker compose -p medtrust-fabric-ca -f deploy\fabric\docker-compose-ca.yaml down >nul 2>&1
 docker compose -f deploy\fabric\docker-compose-test-net.yaml down
 
 echo ==============================================================================

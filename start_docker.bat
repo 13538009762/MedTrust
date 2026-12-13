@@ -82,6 +82,15 @@ goto START_APP_STACK
 :FABRIC_RUNNING
 echo    [OK] Fabric 区块链集群已在运行.
 
+:ENSURE_SUPERVISOR_CERT
+if not exist "backend\fabric_crypto\peerOrganizations\org1.example.com\users\Supervisor@org1.example.com\msp\signcerts\Supervisor@org1.example.com-cert.pem" (
+    echo    [INIT] 检测到尚未签发监管双身份证书 Supervisor@org1.example.com，正在启动路线 A Fabric CA 签发...
+    powershell -ExecutionPolicy Bypass -File deploy\fabric\scripts\issue-supervisor-cert.ps1
+    if %errorlevel% neq 0 (
+        echo    [WARN] Supervisor@org1 证书签发失败，普通医院读写不受影响，但监管破窗链上裁决将受限。
+    )
+)
+
 :START_APP_STACK
 
 :: 4. 构建并启动 MedTrust 全栈容器集群 (MySQL, Redis, Backend, AI Agent, Frontend)

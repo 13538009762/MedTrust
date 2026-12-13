@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"github.com/hyperledger/fabric-gateway/pkg/client"
 	"strings"
 	"sync"
 	"testing"
@@ -328,4 +329,140 @@ func TestFabricGateway_CloseBlocksReconnectAndNilHistorySafe(t *testing.T) {
 	if err := gateway.tryConnect(); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("expected closed error after Close(), got: %v", err)
 	}
+}
+
+func TestFabricGateway_DualIdentityContractSelection(t *testing.T) {
+	primaryContract := &client.Contract{}
+	supervisorContract := &client.Contract{}
+
+	// 1. 双身份齐全：普通写入走 primary (Admin@org1)，监管裁决专走 supervisor (Supervisor@org1)
+	gwDual := &FabricGatewayService{
+		cfg: FabricGatewayConfig{
+			Mode:               "fabric",
+			SupervisorCertPath: "./supervisor-cert.pem",
+			SupervisorKeyPath:  "./supervisor-keystore",
+		},
+		connected:          true,
+		contract:           primaryContract,
+		supervisorContract: supervisorContract,
+	}
+	for _, ordinary := range []string{"MEDICAL_RECORD", "MEDICAL_ASSET", "AUTHORIZATION", "REVOKE_AUTH", "EMERGENCY", "AUDIT"} {
+		c, role, err := gwDual.selectContractForAsset(ordinary, "ID-1")
+		if err != nil || c != primaryContract || role != "primary" {
+			t.Fatalf("ordinary asset %s should route to primary contract, got role=%q same=%v err=%v", ordinary, role, c == primaryContract, err)
+		}
+	}
+	for _, auditType := range []string{"EMERGENCY_AUDIT", "EMERGENCY_STATUS"} {
+		c, role, err := gwDual.selectContractForAsset(auditType, "EA-1")
+		if err != nil || c != supervisorContract || role != "supervisor" {
+			t.Fatalf("supervisor audit asset %s should route to supervisor contract, got role=%q same=%v err=%v", auditType, role, c == supervisorContract, err)
+		}
+	}
+
+	// 2. 配置了 Supervisor 证书但加载失败：普通写入不受影响，监管裁决必须显式拒绝
+	gwBrokenSup := &FabricGatewayService{
+		cfg: FabricGatewayConfig{
+			Mode:               "fabric",
+			SupervisorCertPath: "./missing-supervisor.pem",
+			SupervisorKeyPath:  "./missing-keystore",
+		},
+		connected:     true,
+		contract:      primaryContract,
+		supervisorErr: "cert not found",
+	}
+	if c, role, err := gwBrokenSup.selectContractForAsset("MEDICAL_RECORD", "REC-1"); err != nil || c != primaryContract || role != "primary" {
+		t.Fatalf("ordinary write should still work when supervisor cert missing: role=%q err=%v", role, err)
+	}
+	if _, _, err := gwBrokenSup.selectContractForAsset("EMERGENCY_AUDIT", "EA-1"); err == nil || !strings.Contains(err.Error(), "supervisor identity unavailable") {
+		t.Fatalf("expected explicit supervisor unavailable error, got: %v", err)
+	}
+
+	// 3. 未配置 Supervisor 证书：监管裁决使用主身份提交（交由链码 Fail-Closed 检验）
+	gwPrimaryOnly := &FabricGatewayService{
+		cfg:       FabricGatewayConfig{Mode: "fabric"},
+		connected: true,
+		contract:  primaryContract,
+	}
+	if c, role, err := gwPrimaryOnly.selectContractForAsset("EMERGENCY_AUDIT", "EA-1"); err != nil || c != primaryContract || role != "primary" {
+		t.Fatalf("primary-only gateway should pass primary contract to chaincode: role=%q err=%v", role, err)
+	}
+}
+
+func TestFabricGatewayLive_DualIdentityEmergencyAudit(t *testing.T) {
+	supCert := resolveCryptoPath("../../fabric_crypto/peerOrganizations/org1.example.com/users/Supervisor@org1.example.com/msp/signcerts/Supervisor@org1.example.com-cert.pem")
+	supKey := resolveCryptoPath("../../fabric_crypto/peerOrganizations/org1.example.com/users/Supervisor@org1.example.com/msp/keystore")
+	if _, err := os.Stat(supCert); err != nil {
+		t.Skipf("Supervisor@org1 cert not present at %s, skipping dual-identity live test", supCert)
+	}
+
+	baseCfg := FabricGatewayConfig{
+		Mode:         "fabric",
+		Enabled:      true,
+		PeerEndpoint: "127.0.0.1:7051",
+		GatewayPeer:  "peer0.org1.example.com",
+		MSPID:        "Org1MSP",
+		ChannelID:    "medicalchannel",
+		ChaincodeID:  "medical_contract",
+		TLSCertPath:  "../../fabric_crypto/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/tls/ca.crt",
+		CertPath:     "../../fabric_crypto/peerOrganizations/org1.example.com/users/Admin@org1.example.com/msp/signcerts/Admin@org1.example.com-cert.pem",
+		KeyPath:      "../../fabric_crypto/peerOrganizations/org1.example.com/users/Admin@org1.example.com/msp/keystore",
+	}
+
+	adminOnlyGW := NewFabricGatewayService(baseCfg)
+	defer func() { _ = adminOnlyGW.Close() }()
+	if !adminOnlyGW.IsLiveFabric() {
+		t.Skip("Fabric network not reachable on 7051, skipping live dual-identity test")
+	}
+
+	dualCfg := baseCfg
+	dualCfg.SupervisorMSPID = "Org1MSP"
+	dualCfg.SupervisorCertPath = supCert
+	dualCfg.SupervisorKeyPath = supKey
+	dualGW := NewFabricGatewayService(dualCfg)
+	defer func() { _ = dualGW.Close() }()
+	if !dualGW.IsLiveFabric() {
+		t.Fatalf("dual-identity gateway failed to connect")
+	}
+
+	eventNo := fmt.Sprintf("EA_STAGE1_GATE_%d", time.Now().UnixNano())
+	// 1. Admin@org1 submits emergency break-glass event (ordinary hospital write -> must succeed)
+	createTxID, createHeight, err := adminOnlyGW.CommitAsset("EMERGENCY", eventNo, map[string]interface{}{
+		"event_no":    eventNo,
+		"doctor_id":   "2",
+		"patient_id":  "4",
+		"record_id":   "REC20250501001",
+		"hospital_id": "1",
+		"reason":      "CRITICAL_RESCUE",
+		"description": "Stage 1 live dual-identity gate test",
+	})
+	if err != nil || createTxID == "" || createHeight == 0 {
+		t.Fatalf("Admin@org1 CreateEmergencyRecord failed: txID=%s height=%d err=%v", createTxID, createHeight, err)
+	}
+	t.Logf("✅ Admin@org1 CreateEmergencyRecord committed: event=%s txID=%s height=%d", eventNo, createTxID, createHeight)
+
+	// 2. Admin@org1 (no role=supervisor ABAC attr) attempts UpdateEmergencyStatus -> MUST be rejected by chaincode
+	_, _, rejectErr := adminOnlyGW.CommitAsset("EMERGENCY_AUDIT", eventNo, map[string]interface{}{
+		"event_no":      eventNo,
+		"audit_status":  "CLOSED_APPROVED",
+		"supervisor_id": "312",
+		"comment":       "Admin self-approval attempt",
+		"punishment":    "",
+	})
+	if rejectErr == nil {
+		t.Fatalf("SECURITY FAILURE: Admin@org1 without role=supervisor was allowed to call UpdateEmergencyStatus!")
+	}
+	t.Logf("✅ Admin@org1 UpdateEmergencyStatus rejected as expected by Fail-Closed chaincode: %v", rejectErr)
+
+	// 3. Dual-identity gateway routes UpdateEmergencyStatus to Supervisor@org1 (with role=supervisor:ecert) -> MUST succeed
+	auditTxID, auditHeight, auditErr := dualGW.CommitAsset("EMERGENCY_AUDIT", eventNo, map[string]interface{}{
+		"event_no":      eventNo,
+		"audit_status":  "CLOSED_APPROVED",
+		"supervisor_id": "312",
+		"comment":       "Stage 1 Route-A Supervisor verified",
+		"punishment":    "",
+	})
+	if auditErr != nil || auditTxID == "" || auditHeight == 0 {
+		t.Fatalf("Supervisor@org1 UpdateEmergencyStatus failed: txID=%s height=%d err=%v", auditTxID, auditHeight, auditErr)
+	}
+	t.Logf("✅ Supervisor@org1 UpdateEmergencyStatus committed on live Fabric: event=%s txID=%s height=%d", eventNo, auditTxID, auditHeight)
 }

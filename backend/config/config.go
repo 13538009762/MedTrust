@@ -34,14 +34,17 @@ type Config struct {
 		ChaincodeID string `yaml:"chaincode_id"`
 		LedgerDir   string `yaml:"ledger_dir"`
 		Fabric      struct {
-			Mode         string `yaml:"mode"`
-			Enabled      bool   `yaml:"enabled"`
-			PeerEndpoint string `yaml:"peer_endpoint"`
-			GatewayPeer  string `yaml:"gateway_peer"`
-			MSPID        string `yaml:"msp_id"`
-			TLSCertPath  string `yaml:"tls_cert_path"`
-			CertPath     string `yaml:"cert_path"`
-			KeyPath      string `yaml:"key_path"`
+			Mode               string `yaml:"mode"`
+			Enabled            bool   `yaml:"enabled"`
+			PeerEndpoint       string `yaml:"peer_endpoint"`
+			GatewayPeer        string `yaml:"gateway_peer"`
+			MSPID              string `yaml:"msp_id"`
+			TLSCertPath        string `yaml:"tls_cert_path"`
+			CertPath           string `yaml:"cert_path"`
+			KeyPath            string `yaml:"key_path"`
+			SupervisorMSPID    string `yaml:"supervisor_msp_id"`
+			SupervisorCertPath string `yaml:"supervisor_cert_path"`
+			SupervisorKeyPath  string `yaml:"supervisor_key_path"`
 		} `yaml:"fabric"`
 	} `yaml:"blockchain"`
 
@@ -303,6 +306,15 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if v := os.Getenv("FABRIC_PEER_ENDPOINT"); v != "" {
 		AppConfig.Blockchain.Fabric.PeerEndpoint = v
+	}
+	if v := os.Getenv("FABRIC_SUPERVISOR_MSP_ID"); v != "" {
+		AppConfig.Blockchain.Fabric.SupervisorMSPID = v
+	}
+	if v := os.Getenv("FABRIC_SUPERVISOR_CERT_PATH"); v != "" {
+		AppConfig.Blockchain.Fabric.SupervisorCertPath = v
+	}
+	if v := os.Getenv("FABRIC_SUPERVISOR_KEY_PATH"); v != "" {
+		AppConfig.Blockchain.Fabric.SupervisorKeyPath = v
 	}
 	if v := os.Getenv("IPFS_API_URL"); v != "" {
 		AppConfig.IPFS.APIURL = v

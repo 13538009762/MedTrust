@@ -69,16 +69,19 @@ func main() {
 
 	// 3. 双模驱动初始化 (Blockchain: Fabric Live vs. Local Mock, IPFS: Kubo Live vs. Local Mock)
 	blockchain.InitBlockchainService(cfg.Blockchain.LedgerDir, blockchain.FabricGatewayConfig{
-		Mode:         cfg.Blockchain.Mode,
-		Enabled:      cfg.Blockchain.Fabric.Enabled,
-		PeerEndpoint: cfg.Blockchain.Fabric.PeerEndpoint,
-		GatewayPeer:  cfg.Blockchain.Fabric.GatewayPeer,
-		MSPID:        cfg.Blockchain.Fabric.MSPID,
-		ChannelID:    cfg.Blockchain.ChannelID,
-		ChaincodeID:  cfg.Blockchain.ChaincodeID,
-		TLSCertPath:  cfg.Blockchain.Fabric.TLSCertPath,
-		CertPath:     cfg.Blockchain.Fabric.CertPath,
-		KeyPath:      cfg.Blockchain.Fabric.KeyPath,
+		Mode:               cfg.Blockchain.Mode,
+		Enabled:            cfg.Blockchain.Fabric.Enabled,
+		PeerEndpoint:       cfg.Blockchain.Fabric.PeerEndpoint,
+		GatewayPeer:        cfg.Blockchain.Fabric.GatewayPeer,
+		MSPID:              cfg.Blockchain.Fabric.MSPID,
+		ChannelID:          cfg.Blockchain.ChannelID,
+		ChaincodeID:        cfg.Blockchain.ChaincodeID,
+		TLSCertPath:        cfg.Blockchain.Fabric.TLSCertPath,
+		CertPath:           cfg.Blockchain.Fabric.CertPath,
+		KeyPath:            cfg.Blockchain.Fabric.KeyPath,
+		SupervisorMSPID:    cfg.Blockchain.Fabric.SupervisorMSPID,
+		SupervisorCertPath: cfg.Blockchain.Fabric.SupervisorCertPath,
+		SupervisorKeyPath:  cfg.Blockchain.Fabric.SupervisorKeyPath,
 	})
 	service.InitMedicalService(cfg.IPFS.Mode, cfg.IPFS.APIURL, cfg.IPFS.StorageDir)
 	service.InitAccessEngine(cfg.Risk.LowThreshold, cfg.Risk.HighThreshold)
