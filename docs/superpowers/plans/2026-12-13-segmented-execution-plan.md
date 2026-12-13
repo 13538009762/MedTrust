@@ -24,7 +24,7 @@
 | :---: | :---: | :--- | :---: | :---: | :---: |
 | **Stage 1** | Batch 4A | Git 基线 `pre-batch4` + 路线 A 真 Fabric CA + 链码加固 + 双身份真链门禁 | ~6 文件 | `[x] 已完成` | `ab37067` |
 | **Stage 2** | Batch 4B | 双哈希 v2 / 多附件验真 / Outbox 同事务防删块 / IPFS 直连与补偿退避 | ~11 文件 | `[x] 已完成` | `bde17d2` |
-| **Stage 3** | Batch 4C | 信封 DEK AAD + 双密钥轮转 + 矢量 SVG 验证码 + 认证/缓存隔离 + **Batch 4 总检** | ~13 文件 | `[ ] 待执行` | - |
+| **Stage 3** | Batch 4C | 信封 DEK AAD + 双密钥轮转 + 矢量 SVG 验证码 + 认证/缓存隔离 + **Batch 4 总检** | ~13 文件 | `[x] 已完成` | `9f1f0bc` |
 | **Stage 4** | Batch 5 | DD-02 三处收敛 + 隐私锁统一 + `tech_*` 守卫 + 风控分片去重 + 破窗/申请/密钥解锁 | ~12 文件 | `[ ] 待执行` | - |
 | **Stage 5** | Batch 6 | DD-03 共享黄金语料院感双端同构 + AI 三层防线（Go/Py 双端护栏）+ 靶场加固 | ~9 文件 | `[ ] 待执行` | - |
 | **Stage 6** | Batch 7 | 前端临床去幻觉 + 跨院分页防截断 + 终诊 SOAP 实时归档 + SSE 竞态 + **全栈总验收** | ~14 文件 | `[ ] 待执行` | - |
@@ -78,13 +78,13 @@
 
 ### Stage 3（Batch 4C）：信封 DEK AAD、双密钥轮转、矢量验证码、认证/缓存隔离与 Batch 4 总检
 
-- [ ] **仅读取范围**：`pkg/crypto/aes_gcm.go`, `tools/rekey/main.go`, `config/config.go`, `pkg/captcha/{captcha.go,captcha_test.go,captcha_internal_test.go}`, `pkg/security/{password.go,file_validator.go}`, `middleware/{jwt.go,ratelimit.go}`, `repository/{memory_cache.go,redis.go,user_repo.go}`, `service/auth_service.go`, `controller/medical_controller.go`, `router/router.go`。
-- [ ] **Task 4 实现**：
+- [x] **仅读取范围**：`pkg/crypto/aes_gcm.go`, `tools/rekey/main.go`, `config/config.go`, `pkg/captcha/{captcha.go,captcha_test.go,captcha_internal_test.go}`, `pkg/security/{password.go,file_validator.go}`, `middleware/{jwt.go,ratelimit.go}`, `repository/{memory_cache.go,redis.go,user_repo.go}`, `service/auth_service.go`, `controller/medical_controller.go`, `router/router.go`。
+- [x] **Task 4 实现**：
   - 信封 DEK 升级 `v2:<kek_id>:<base64>` 绑定 `BuildAAD(patientID, recordNo)` + `AESPreviousMasterKey` 平滑回退 + `clear(dek)` 清零；移除 `recordNo=""` 弱派生降级；`rekey` 改为环境变量传参、事务分页更新与校验；`config.go` 在 `production || fabric` 下强校验解码后 32 字节强主密钥与阈值；KEK 失配不误标 `TAMPERED`；
   - `captcha.go` 改用 `<path d="..."/>` 矢量轮廓彻底移除 `<text>`，Redis `SETNX` 防重放，适配 `captcha_internal_test.go` 并在 `captcha_test.go` 断言不含 `<text`；
   - `password.go` 限 ASCII 字母+数字且 `<=72` 字节（**仅作用于注册与改密，不阻断 `123456` 演示账号登录**），禁止 `new == old` 绕过 `MustChangePwd`；登录迁移 `medical_key` 改 Bcrypt；`IncrementFailedLogin` 在 `LockedUntil <= now` 时归零旧计数防永久锁号 DoS；
   - `?ticket=` 校验 `IssuedAtNano` 改密吊销；封号/改密/登出断开活跃 SSE；补齐 `/auth/captcha`、`/auth/ticket`、`PUT /auth/password`、`PUT /auth/medical-key` 限流；`ValidateMedicalFile` 正向校验魔数并拦截 `/JavaScript`/`/OpenAction` PDF，所有 `ViewMedicalFile` 内联加 `CSP: sandbox`；拆分安全黑名单/锁定缓存池与普通票据池；限流器优先淘汰低频桶并归一化 IPv6 `/64`。
-- [ ] **Batch 4 全量门禁验收**：
+- [x] **Batch 4 全量门禁验收**：
   `Push-Location chaincode; go test -race ./...; Pop-Location; Push-Location backend; go test -race ./...; Pop-Location`（含 `routes.txt` 黄金路由测试全绿）
   提交 `git commit -m "fix(crypto-auth): bind DEK AAD with key rollover, vectorize captcha, harden auth lockouts/PDFs/caches"` 并更新进度表。
 
