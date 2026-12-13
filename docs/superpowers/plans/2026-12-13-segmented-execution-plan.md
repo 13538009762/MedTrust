@@ -22,7 +22,7 @@
 
 | Stage | 对应批次 | 核心目标 | 预计涉及文件数 | 状态 | Commit Hash |
 | :---: | :---: | :--- | :---: | :---: | :---: |
-| **Stage 1** | Batch 4A | Git 基线 `pre-batch4` + 路线 A 真 Fabric CA + 链码加固 + 双身份真链门禁 | ~6 文件 | `[ ] 待执行` | - |
+| **Stage 1** | Batch 4A | Git 基线 `pre-batch4` + 路线 A 真 Fabric CA + 链码加固 + 双身份真链门禁 | ~6 文件 | `[x] 已完成` | `ab37067` |
 | **Stage 2** | Batch 4B | 双哈希 v2 / 多附件验真 / Outbox 同事务防删块 / IPFS 直连与补偿退避 | ~11 文件 | `[ ] 待执行` | - |
 | **Stage 3** | Batch 4C | 信封 DEK AAD + 双密钥轮转 + 矢量 SVG 验证码 + 认证/缓存隔离 + **Batch 4 总检** | ~13 文件 | `[ ] 待执行` | - |
 | **Stage 4** | Batch 5 | DD-02 三处收敛 + 隐私锁统一 + `tech_*` 守卫 + 风控分片去重 + 破窗/申请/密钥解锁 | ~12 文件 | `[ ] 待执行` | - |
@@ -35,11 +35,11 @@
 
 ### Stage 1（Batch 4A）：Git 基线 + 路线 A 真 Fabric CA 签发 + 链码安全与双身份验链
 
-- [ ] **Git 基线**：将当前未提交工作区整理提交为基线 commit（`chore: checkpoint baseline before Batch 4`）并打轻标签 `pre-batch4`。
-- [ ] **路线 A 真 Fabric CA**：新增按需运行的 `deploy/fabric/docker-compose-ca.yaml` 与签发脚本（挂载既有 `Org1` 根 CA 证书与 `priv_sk`，执行 `fabric-ca-client register --id.type client --id.attrs 'role=supervisor:ecert'` + `enroll`），同步落盘至 `deploy/fabric/crypto-config/` 与 `backend/fabric_crypto/`，确保 `.gitignore` 忽略新私钥路径。
-- [ ] **链码加固（Task 1）**：修改 `chaincode/medical_contract.go`——`isAuthorizedEmergencyAuditor` 改为 Fail-Closed（医院 MSP 强制要求 `role ∈ {supervisor, admin}` 属性存在）；`RevokeAuthorizationRecord` 校验归属 MSP 且已 `REVOKED` 时幂等不覆写溯源；`deterministicTimestamp` 优先取 `GetTxTimestamp()`；`QueryAuditLogs` / `QueryAuditLogsPaginated` 走 `audit~record~log` 复合键索引与 `"AUDIT` + "`"` 上界。
-- [ ] **Go 双身份网关**：在 `backend/config/config.go`、`config.yaml`、`pkg/blockchain/fabric_gateway.go` 增加可选 `supervisor_cert_path` / `supervisor_key_path`，普通写入仍用 `Admin@org1`，`UpdateEmergencyStatus` 专用 `Supervisor@org1`。
-- [ ] **硬门禁验收**：
+- [x] **Git 基线**：将当前未提交工作区整理提交为基线 commit（`chore: checkpoint baseline before Batch 4`）并打轻标签 `pre-batch4`。
+- [x] **路线 A 真 Fabric CA**：新增按需运行的 `deploy/fabric/docker-compose-ca.yaml` 与签发脚本（挂载既有 `Org1` 根 CA 证书与 `priv_sk`，执行 `fabric-ca-client register --id.type client --id.attrs 'role=supervisor:ecert'` + `enroll`），同步落盘至 `deploy/fabric/crypto-config/` 与 `backend/fabric_crypto/`，确保 `.gitignore` 忽略新私钥路径。
+- [x] **链码加固（Task 1）**：修改 `chaincode/medical_contract.go`——`isAuthorizedEmergencyAuditor` 改为 Fail-Closed（医院 MSP 强制要求 `role ∈ {supervisor, admin}` 属性存在）；`RevokeAuthorizationRecord` 校验归属 MSP 且已 `REVOKED` 时幂等不覆写溯源；`deterministicTimestamp` 优先取 `GetTxTimestamp()`；`QueryAuditLogs` / `QueryAuditLogsPaginated` 走 `audit~record~log` 复合键索引与 `"AUDIT` + "`"` 上界。
+- [x] **Go 双身份网关**：在 `backend/config/config.go`、`config.yaml`、`pkg/blockchain/fabric_gateway.go` 增加可选 `supervisor_cert_path` / `supervisor_key_path`，普通写入仍用 `Admin@org1`，`UpdateEmergencyStatus` 专用 `Supervisor@org1`。
+- [x] **硬门禁验收**：
   1. `Push-Location chaincode; go test -race -v ./...; Pop-Location`
   2. `openssl x509 -in <SupervisorCert> -text -noout` 确认含 `1.2.3.4.5.6.7.8.1` 与 `role=supervisor`
   3. 真实 Docker Fabric 模式下实测：`Admin@org1` 调 `UpdateEmergencyStatus` 被链码拒绝，`Supervisor@org1` 调用成功
