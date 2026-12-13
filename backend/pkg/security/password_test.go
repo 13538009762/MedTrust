@@ -1,6 +1,7 @@
 package security
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -10,6 +11,7 @@ func TestValidatePasswordStrength_Valid(t *testing.T) {
 		"Doctor#Pass1",
 		"abcde12345",
 		"SecureP@ss88",
+		strings.Repeat("a1", 36), // 恰好 72 字节
 	}
 	for _, pwd := range validPasswords {
 		if err := ValidatePasswordStrength(pwd); err != nil {
@@ -28,6 +30,10 @@ func TestValidatePasswordStrength_Invalid(t *testing.T) {
 		{"abcdef", "长度少于8位"},
 		{"12345678", "纯数字无字母"},
 		{"abcdefgh", "纯字母无数字"},
+		{"测试中文密码1234", "非ASCII字母不可充当英文字母"},
+		{"abcdefgh１２", "全角数字不可充当ASCII数字"},
+		{strings.Repeat("a1", 36) + "x", "超过72字节限制(防Bcrypt截断)"},
+		{"Ab1" + strings.Repeat("中", 24), "多字节UTF-8总字节超过72字节"},
 	}
 
 	for _, tc := range testCases {

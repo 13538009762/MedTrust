@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"medtrust-backend/middleware"
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/crypto"
 	"medtrust-backend/pkg/pdf"
 	"medtrust-backend/pkg/security"
 	"medtrust-backend/repository"
@@ -785,6 +786,14 @@ func (ctrl *MedicalController) retrieveAndDecryptMedicalFile(c *gin.Context, act
 	if file.IPFSCID != "" {
 		data, decryptedHash, decErr := service.DefaultMedicalService.DecryptFileAndComputeHash(&rec, &file)
 		if decErr != nil {
+			if errors.Is(decErr, crypto.ErrKEKMismatch) {
+				service.DefaultAuditService.Log(currentUserID, "FILE_KEK_MISMATCH", "RECORD", rec.RecordNo, rec.HospitalID, "FAILED", "MEDIUM", c.ClientIP())
+				c.JSON(http.StatusServiceUnavailable, model.Response{
+					Code:    503,
+					Message: "系统信封主密钥版本不匹配（可能处于密钥轮转过渡期），请联系管理员配置 AES_PREVIOUS_MASTER_KEY 或完成 DEK 重包装；该病历未被判定为篡改",
+				})
+				return nil, nil, nil, "", fmt.Errorf("attachment KEK mismatch: %w", decErr)
+			}
 			// 若已启用信封密钥或已成功拉取 IPFS 密文却验签/解密失败，严禁静默降级为仿真预览或重定向
 			if file.EncryptedDEK != "" || !strings.Contains(decErr.Error(), "从 IPFS 拉取密文失败") {
 				_ = repository.DefaultMedicalRepository.UpdateIntegrityStatus(rec.ID, "TAMPERED")
@@ -838,9 +847,9 @@ func (ctrl *MedicalController) ViewMedicalFile(c *gin.Context) {
 
 	if len(plainData) > 0 {
 		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Content-Security-Policy", "sandbox")
 		lowerCT := strings.ToLower(strings.TrimSpace(contentType))
 		if strings.Contains(lowerCT, "svg") || strings.Contains(lowerCT, "html") || strings.Contains(lowerCT, "javascript") {
-			c.Header("Content-Security-Policy", "sandbox")
 			c.Header("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.QueryEscape(file.FileName)))
 			c.Data(http.StatusOK, "application/octet-stream", plainData)
 			return
@@ -958,6 +967,7 @@ func (ctrl *MedicalController) serveMockMedicalImage(c *gin.Context, file *model
 
 	encodedSvgName := url.QueryEscape(file.FileName + ".svg")
 	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "sandbox")
 	c.Header("Content-Type", "image/svg+xml")
 	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"; filename*=UTF-8''%s", encodedSvgName, encodedSvgName))
 	c.Data(http.StatusOK, "image/svg+xml", []byte(svg))

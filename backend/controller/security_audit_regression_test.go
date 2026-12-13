@@ -186,6 +186,9 @@ func TestSecurity_VerificationIDORAndTamperRoleGuard(t *testing.T) {
 	// 医生 (doc_li 为病历经治医生，本人病历允许) —— 使用非关联医生验证跨院拦截：
 	// doc_wang 属于医院 2，对 REC20250501001 (医院 1, doc_li 经治) 无授权
 	docWang, _ := repository.DefaultUserRepository.FindByUsername("doc_wang")
+	// 隔离前置测试残留的 doc_wang 授权，确保本用例验证的是未授权跨院拦截
+	repository.DB.Where("patient_id = ? AND auth_target_type = 'DOCTOR' AND auth_target_id = ? AND status = 'ACTIVE'", rec.PatientID, docWang.ID).
+		Delete(&model.Authorization{})
 	rDoc := buildSecurityEngine(docWang.ID, "doctor", "doc_wang", docWang.HospitalID)
 	wDoc := postJSON(rDoc, fmt.Sprintf("/api/v1/verification/%d", rec.ID), "")
 	if wDoc.Code != http.StatusForbidden {

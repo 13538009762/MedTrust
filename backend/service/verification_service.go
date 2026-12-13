@@ -88,6 +88,9 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 			if stage2Pass {
 				return "数据库18项临床核心结构化字段与主附件哈希构成的综合摘要与 Fabric 账本 ClinicalHash 100% 一致"
 			}
+			if detail.LocalFileHash == "KEK_MISMATCH" {
+				return "阶段一因主密钥 KEK 版本不匹配暂未解封附件，跳过临床摘要篡改判定（非数据篡改，请配置 AES_PREVIOUS_MASTER_KEY 或执行 rekey）"
+			}
 			if chainData == nil {
 				return "区块链分布式账本中尚未检索到该病历存证资产，无法完成 ClinicalHash 比对"
 			}
@@ -124,6 +127,8 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 	msg := "动态核验成功：数据库临床内容与 Fabric 链上固化凭证完全一致，数据真实完整，未遭篡改"
 	if record.IsTampered {
 		msg = "【高危安全警报】检测到数据完整性哈希不匹配！数据库中的病历数据已被非法篡改！"
+	} else if detail.LocalFileHash == "KEK_MISMATCH" {
+		msg = detail.FileStageDetail
 	} else if !stage3Pass {
 		msg = "【区块链同步告警】" + stage3.Detail
 	} else if !record.Verified {

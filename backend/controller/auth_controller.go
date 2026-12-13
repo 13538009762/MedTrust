@@ -18,6 +18,7 @@ import (
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/captcha"
 	"medtrust-backend/pkg/security"
+	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
@@ -364,6 +365,9 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 		hospitalID = claims.HospitalID
 	}
 
+	// 登出后主动断开该用户的活跃 SSE 长连接
+	sse.Default.DisconnectUser(userID)
+
 	service.DefaultAuditService.Log(userID, "LOGOUT", "USER", userNo, hospitalID, "SUCCESS", "LOW", c.ClientIP())
 
 	c.JSON(http.StatusOK, model.Response{
@@ -396,7 +400,7 @@ func (ctrl *AuthController) CreateSSETicket(c *gin.Context) {
 	}
 	ticket := hex.EncodeToString(ticketBytes)
 
-	// 结构化 JSON 序列化用户上下文，杜绝用户名/编号含分隔符引发字段注入
+	// 结构化 JSON 序列化用户上下文，杜绝用户名/编号含分隔符引发字段注入，并记录签发纳秒时间戳用于改密即时吊销
 	payloadBytes, err := json.Marshal(middleware.TicketPayload{
 		UserID:       userID,
 		UserNo:       userNo,
@@ -404,6 +408,7 @@ func (ctrl *AuthController) CreateSSETicket(c *gin.Context) {
 		Username:     username,
 		HospitalID:   hospitalID,
 		DepartmentID: departmentID,
+		IssuedAtNano: time.Now().UnixNano(),
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "序列化票据失败"})

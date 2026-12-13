@@ -2,6 +2,13 @@ package crypto
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"io"
+	"strings"
 	"testing"
 )
 
@@ -158,13 +165,16 @@ func TestRewrapDEK_Success(t *testing.T) {
 		t.Fatalf("旧密钥解密验证失败: %v", err)
 	}
 
-	// 3. 执行 DEK 重包装
-	newEncDEK, err := RewrapDEK(oldEncDEK, oldKey, newKey)
+	// 3. 执行 DEK 重包装 (带 AAD 绑定)
+	newEncDEK, err := RewrapDEKWithAAD(oldEncDEK, patientID, recordNo, oldKey, newKey)
 	if err != nil {
-		t.Fatalf("RewrapDEK 失败: %v", err)
+		t.Fatalf("RewrapDEKWithAAD 失败: %v", err)
 	}
 	if newEncDEK == oldEncDEK {
 		t.Fatalf("重包装后密文应与旧密文不同 (随机 Nonce)")
+	}
+	if !strings.HasPrefix(newEncDEK, "v2:"+ComputeKEKID(newKey)+":") {
+		t.Fatalf("重包装后 DEK 应采用 v2:<kek_id>:<b64> 格式，实际: %s", newEncDEK)
 	}
 
 	// 4. 用新主密钥成功解密原始密文
@@ -176,17 +186,97 @@ func TestRewrapDEK_Success(t *testing.T) {
 		t.Fatalf("新密钥解密内容不一致: got %s, want %s", string(decNew), string(plain))
 	}
 
-	// 5. 反向校验：用旧主密钥解新封装 DEK 应失败
+	// 5. 反向校验：用旧主密钥解新封装 DEK 应返回 ErrKEKMismatch
 	_, err = DecryptMedicalFile(cipherData, newEncDEK, ivNonce, patientID, recordNo, oldKey)
-	if err == nil {
-		t.Fatalf("预期使用旧主密钥解新 DEK 报错，但未报错")
+	if err == nil || !errors.Is(err, ErrKEKMismatch) {
+		t.Fatalf("预期使用旧主密钥解新 DEK 返回 ErrKEKMismatch，实际: %v", err)
 	}
 
-	// 6. 错误密钥尝试 RewrapDEK 应失败
+	// 6. 错误密钥尝试 RewrapDEKWithAAD 应失败
 	wrongKey := []byte("wrong-secret-key-123456789012345")[:32]
-	_, err = RewrapDEK(oldEncDEK, wrongKey, newKey)
+	_, err = RewrapDEKWithAAD(oldEncDEK, patientID, recordNo, wrongKey, newKey)
 	if err == nil {
 		t.Fatalf("预期使用错误旧密钥解封装 DEK 报错，但未报错")
+	}
+
+	// 7. 跨病历错 AAD 尝试 RewrapDEKWithAAD 应失败
+	_, err = RewrapDEKWithAAD(oldEncDEK, patientID+1, recordNo, oldKey, newKey)
+	if err == nil {
+		t.Fatalf("预期使用错误 patientID AAD 重包装 v2 DEK 报错，但未报错")
+	}
+}
+
+func TestEnvelopeV2_DEKAADCrossRecordSwapAndKeyRollover(t *testing.T) {
+	oldKey := []byte("k7R9vX2mL4pQ8sY1wZ3bN5cE7tH9uI0j")
+	newKey := []byte("p9M3qT6xR2wV8yC4zB1nH5kJ7dF0gL2s")
+	plainA := []byte("病历 A 原始机密内容")
+	plainB := []byte("病历 B 原始机密内容")
+
+	cipherA, dekA, ivA, _, err := EncryptMedicalFile(plainA, 101, "REC-A-001", oldKey)
+	if err != nil {
+		t.Fatalf("EncryptMedicalFile A failed: %v", err)
+	}
+	if !strings.HasPrefix(dekA, "v2:"+ComputeKEKID(oldKey)+":") {
+		t.Fatalf("EncryptMedicalFile 必须输出 v2:<kek_id>:<b64> 格式，实际: %s", dekA)
+	}
+
+	cipherB, _, ivB, _, err := EncryptMedicalFile(plainB, 202, "REC-B-002", oldKey)
+	if err != nil {
+		t.Fatalf("EncryptMedicalFile B failed: %v", err)
+	}
+
+	// 1. 跨病历替换 v2 EncryptedDEK（同一 masterKey 下把 A 的 DEK 挪到 B）必须在 DEK 解封阶段直接因 AAD 失配失败，且不得误判为 ErrKEKMismatch
+	_, swapErr := DecryptMedicalFile(cipherB, dekA, ivB, 202, "REC-B-002", oldKey)
+	if swapErr == nil {
+		t.Fatalf("跨病历替换 v2 EncryptedDEK 必须失败")
+	}
+	if errors.Is(swapErr, ErrKEKMismatch) {
+		t.Fatalf("同一 KEK 下的跨病历 DEK 替换不应误判为 ErrKEKMismatch: %v", swapErr)
+	}
+
+	// 2. 主密钥已切换为 newKey 但未配置 previousKey 时，解旧 v2 DEK 必须明确返回 ErrKEKMismatch（而非误标篡改）
+	_, mismatchErr := DecryptMedicalFileWithKeys(cipherA, dekA, ivA, 101, "REC-A-001", newKey, nil)
+	if !errors.Is(mismatchErr, ErrKEKMismatch) {
+		t.Fatalf("缺少旧主密钥解旧 v2 DEK 应返回 ErrKEKMismatch，实际: %v", mismatchErr)
+	}
+
+	// 3. 配置 AESPreviousMasterKey (oldKey) 后平滑回退解密成功
+	gotA, err := DecryptMedicalFileWithKeys(cipherA, dekA, ivA, 101, "REC-A-001", newKey, oldKey)
+	if err != nil || !bytes.Equal(gotA, plainA) {
+		t.Fatalf("双密钥平滑回退解密 v2 失败: err=%v got=%q", err, string(gotA))
+	}
+
+	// 4. 历史 v1 存量 DEK（无 v2: 前缀、nil AAD 封装）也必须支持双密钥回退解密，并可通过 RewrapDEKWithAAD 升级为 v2
+	legacyDEK := make([]byte, 32)
+	_, _ = io.ReadFull(rand.Reader, legacyDEK)
+	legacyIV := make([]byte, 12)
+	_, _ = io.ReadFull(rand.Reader, legacyIV)
+	b1, _ := aes.NewCipher(legacyDEK)
+	g1, _ := cipher.NewGCM(b1)
+	legacyCipher := g1.Seal(nil, legacyIV, plainA, BuildAAD(101, "REC-V1-001"))
+
+	mb, _ := aes.NewCipher(oldKey)
+	mg, _ := cipher.NewGCM(mb)
+	dekNonce := make([]byte, 12)
+	_, _ = io.ReadFull(rand.Reader, dekNonce)
+	v1EncDEK := base64.StdEncoding.EncodeToString(mg.Seal(dekNonce, dekNonce, legacyDEK, nil))
+	v1IVB64 := base64.StdEncoding.EncodeToString(legacyIV)
+
+	decV1, err := DecryptMedicalFileWithKeys(legacyCipher, v1EncDEK, v1IVB64, 101, "REC-V1-001", newKey, oldKey)
+	if err != nil || !bytes.Equal(decV1, plainA) {
+		t.Fatalf("历史 v1 DEK 双密钥平滑解密失败: err=%v", err)
+	}
+
+	upgradedV2DEK, err := RewrapDEKWithAAD(v1EncDEK, 101, "REC-V1-001", oldKey, newKey)
+	if err != nil {
+		t.Fatalf("v1 升级 v2 RewrapDEKWithAAD 失败: %v", err)
+	}
+	if !strings.HasPrefix(upgradedV2DEK, "v2:"+ComputeKEKID(newKey)+":") {
+		t.Fatalf("升级后的 DEK 应为 v2 格式，实际: %s", upgradedV2DEK)
+	}
+	decUpgraded, err := DecryptMedicalFile(legacyCipher, upgradedV2DEK, v1IVB64, 101, "REC-V1-001", newKey)
+	if err != nil || !bytes.Equal(decUpgraded, plainA) {
+		t.Fatalf("升级后的 v2 DEK 解密原密文失败: err=%v", err)
 	}
 }
 

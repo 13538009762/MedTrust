@@ -55,3 +55,48 @@ func TestValidateImageFile(t *testing.T) {
 		t.Fatalf("非图片伪造为 JPG 应被拦截")
 	}
 }
+
+func TestValidateMedicalFile_PositiveMagicAndActivePDFBlocking(t *testing.T) {
+	// 1. 合法 JPEG / JSON / DICOM 应通过
+	jpgBytes := append([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F'}, make([]byte, 32)...)
+	if err := ValidateMedicalFile("xray.jpg", jpgBytes); err != nil {
+		t.Fatalf("合法 JPEG 应通过: %v", err)
+	}
+	jsonBytes := []byte(`{"lab":"WBC","value":6.5}`)
+	if err := ValidateMedicalFile("lab.json", jsonBytes); err != nil {
+		t.Fatalf("合法 JSON 应通过: %v", err)
+	}
+	dcmBytes := append(make([]byte, 128), []byte("DICM\x02\x00\x00\x00")...)
+	if err := ValidateMedicalFile("ct.dcm", dcmBytes); err != nil {
+		t.Fatalf("合法 Part-10 DICOM 应通过: %v", err)
+	}
+
+	// 2. 扩展名与实际魔数不符（正向校验）必须拒绝
+	if err := ValidateMedicalFile("fake.png", []byte("plain text pretending to be png")); err == nil {
+		t.Fatalf("非 PNG 魔数伪装为 .png 应被拦截")
+	}
+	if err := ValidateMedicalFile("fake.jpg", []byte("%PDF-1.4\nnot a jpeg")); err == nil {
+		t.Fatalf("PDF 内容伪装为 .jpg 应被拦截")
+	}
+	if err := ValidateMedicalFile("fake.pdf", []byte("plain text pretending to be pdf")); err == nil {
+		t.Fatalf("非 PDF 魔数伪装为 .pdf 应被拦截")
+	}
+	if err := ValidateMedicalFile("broken.json", []byte("<html><script>alert(1)</script></html>")); err == nil {
+		t.Fatalf("非法 JSON / HTML 内容伪装为 .json 应被拦截")
+	}
+
+	// 3. 含活动脚本/动作的危险 PDF 必须拦截
+	activePDFs := map[string][]byte{
+		"javascript":     []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Names << /JavaScript 2 0 R >> >>\nendobj\n%%EOF"),
+		"js_short":       []byte("%PDF-1.4\n1 0 obj\n<< /S /JS /JS (app.alert(1)) >>\nendobj\n%%EOF"),
+		"openaction":     []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /OpenAction 2 0 R >>\nendobj\n%%EOF"),
+		"hex_obfuscated": []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /J#61vaScript 2 0 R >>\nendobj\n%%EOF"),
+		"launch":         []byte("%PDF-1.4\n1 0 obj\n<< /S /Launch /F (cmd.exe) >>\nendobj\n%%EOF"),
+		"aa_trigger":     []byte("%PDF-1.4\n1 0 obj\n<< /Type /Page /AA << /O 2 0 R >> >>\nendobj\n%%EOF"),
+	}
+	for name, payload := range activePDFs {
+		if err := ValidateMedicalFile(name+".pdf", payload); err == nil {
+			t.Fatalf("含危险活动载荷(%s)的 PDF 必须被拒绝，但校验通过", name)
+		}
+	}
+}

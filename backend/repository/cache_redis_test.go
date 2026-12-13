@@ -97,3 +97,56 @@ func TestRedisCircuitBreaker_TripsOnRepeatedErrors(t *testing.T) {
 		t.Fatalf("expected canUseRedis() false during open cooldown window")
 	}
 }
+
+func TestCacheDomainIsolation_TicketFloodDoesNotEvictSecurityCache(t *testing.T) {
+	origSecurity := SecurityCache
+	origTicket := TicketCache
+	origAvail := redisAvailable.Load()
+	origRDB := RDB
+
+	// 离线降级模式 + 小容量票据池模拟高并发刷 Ticket 洪水
+	redisAvailable.Store(false)
+	RDB = nil
+	SecurityCache = NewMemoryCacheWithCap(5*time.Minute, 100)
+	TicketCache = NewMemoryCacheWithCap(5*time.Minute, 10)
+	defer func() {
+		SecurityCache.Close()
+		TicketCache.Close()
+		SecurityCache = origSecurity
+		TicketCache = origTicket
+		redisAvailable.Store(origAvail)
+		RDB = origRDB
+	}()
+
+	// 1. 写入安全关键状态：JWT 黑名单、封禁状态、改密时间戳、密钥解锁锁定
+	revokedToken := "jwt.revoked.critical.token"
+	_ = BlacklistToken(revokedToken, 30*time.Minute)
+	CacheUserStatus(777, "DISABLED", 30*time.Minute)
+	CachePasswordChangedAtNs(777, time.Now().UnixNano(), 30*time.Minute)
+	SetKeyUnlockLock("doc:777", 15*time.Minute)
+
+	// 2. 用远超票据池容量 (10) 的海量 SSE Ticket 刷爆 TicketCache
+	for i := 0; i < 200; i++ {
+		if err := StoreSSETicket(fmt.Sprintf("flood-ticket-%04d", i), `{"user_id":1,"role":"doctor"}`, 2*time.Hour); err != nil {
+			t.Fatalf("StoreSSETicket failed: %v", err)
+		}
+	}
+
+	if TicketCache.Len() > 10 {
+		t.Fatalf("expected TicketCache bounded <= 10, got %d", TicketCache.Len())
+	}
+
+	// 3. 安全池中的所有黑名单/封禁/改密/锁定记录必须毫发无损
+	if !IsTokenBlacklisted(revokedToken) {
+		t.Fatalf("【安全漏洞】刷 SSE Ticket 驱逐了 Token 黑名单记录")
+	}
+	if st, ok := GetUserStatus(777); !ok || st != "DISABLED" {
+		t.Fatalf("【安全漏洞】刷 SSE Ticket 驱逐了用户封禁状态缓存: ok=%v st=%q", ok, st)
+	}
+	if ts, ok := GetPasswordChangedAtNs(777); !ok || ts <= 0 {
+		t.Fatalf("【安全漏洞】刷 SSE Ticket 驱逐了改密时间戳缓存")
+	}
+	if locked, _ := GetKeyUnlockLockRemaining("doc:777"); !locked {
+		t.Fatalf("【安全漏洞】刷 SSE Ticket 驱逐了密钥防爆破锁定记录")
+	}
+}

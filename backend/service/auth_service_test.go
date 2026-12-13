@@ -9,6 +9,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"medtrust-backend/config"
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
@@ -270,5 +271,151 @@ func TestAuthService_SensitiveFieldsJsonIgnored(t *testing.T) {
 		if strings.Contains(jsonStr, sub) {
 			t.Fatalf("User JSON 序列化泄露敏感字段或内容 %q: %s", sub, jsonStr)
 		}
+	}
+}
+
+func TestAuthService_ExpiredLockoutResetsFailedCountToOne(t *testing.T) {
+	_, err := config.LoadConfig("../config/config.yaml")
+	if err != nil {
+		t.Fatalf("Load config failed: %v", err)
+	}
+	_, err = repository.InitDB()
+	if err != nil {
+		t.Fatalf("Init DB failed: %v", err)
+	}
+
+	userNo := "DOC_EXPIRED_LOCK_RESET"
+	hash, _ := bcrypt.GenerateFromPassword([]byte("StrongPass2026!"), bcrypt.DefaultCost)
+	expiredAt := time.Now().Add(-5 * time.Minute)
+	repository.DB.Where("user_no = ?", userNo).Delete(&model.User{})
+	u := model.User{
+		UserNo:           userNo,
+		Username:         userNo,
+		RealName:         "过期锁定重置测试",
+		PasswordHash:     string(hash),
+		Role:             "doctor",
+		Status:           "NORMAL",
+		FailedLoginCount: 5,
+		LockedUntil:      &expiredAt,
+		CreatedAt:        time.Now(),
+	}
+	if err := repository.DB.Create(&u).Error; err != nil {
+		t.Fatalf("create user failed: %v", err)
+	}
+	defer repository.DB.Unscoped().Delete(&u)
+
+	// 锁定期已满后输错 1 次密码：计数必须归零重计为 1，且清除过期锁定，严禁立刻再次锁 15 分钟
+	_, _, loginErr := service.DefaultAuthService.Login(userNo, "WrongOnceAfterUnlock")
+	if loginErr == nil {
+		t.Fatalf("wrong password should fail")
+	}
+	if strings.Contains(loginErr.Error(), "锁定") {
+		t.Fatalf("【安全漏洞】锁定期满后仅错 1 次即再次锁号（永久锁号 DoS）: %v", loginErr)
+	}
+
+	var refreshed model.User
+	if err := repository.DB.First(&refreshed, u.ID).Error; err != nil {
+		t.Fatalf("query user failed: %v", err)
+	}
+	if refreshed.FailedLoginCount != 1 {
+		t.Fatalf("期望过期锁后首次错答计数归零重计为 1，实际为 %d", refreshed.FailedLoginCount)
+	}
+	if refreshed.LockedUntil != nil {
+		t.Fatalf("期望清除过期 LockedUntil，实际仍为 %v", refreshed.LockedUntil)
+	}
+}
+
+func TestAuthService_ChangePasswordRejectsSamePasswordAndDisconnectsSSE(t *testing.T) {
+	_, _ = config.LoadConfig("../config/config.yaml")
+	_, _ = repository.InitDB()
+
+	userNo := "DOC_SAME_PWD_SSE"
+	oldPwd := "InitStrong2026"
+	hash, _ := bcrypt.GenerateFromPassword([]byte(oldPwd), bcrypt.DefaultCost)
+	repository.DB.Where("user_no = ?", userNo).Delete(&model.User{})
+	u := model.User{
+		UserNo:        userNo,
+		Username:      userNo,
+		RealName:      "同密改密测试",
+		PasswordHash:  string(hash),
+		Role:          "doctor",
+		Status:        "NORMAL",
+		MustChangePwd: true,
+		CreatedAt:     time.Now(),
+	}
+	if err := repository.DB.Create(&u).Error; err != nil {
+		t.Fatalf("create user failed: %v", err)
+	}
+	defer repository.DB.Unscoped().Delete(&u)
+
+	// 1. new == old 严禁通过（防绕过 MustChangePwd）
+	if err := service.DefaultAuthService.ChangePassword(u.ID, oldPwd, oldPwd); err == nil {
+		t.Fatalf("【安全漏洞】允许新密码与旧密码完全相同以绕过 MustChangePwd 强制改密")
+	}
+	var stillMust model.User
+	repository.DB.First(&stillMust, u.ID)
+	if !stillMust.MustChangePwd {
+		t.Fatalf("同密改密失败后 MustChangePwd 不应被清除")
+	}
+
+	// 2. 合法改密必须主动断开该用户的活跃 SSE 长连接
+	ch := sse.Default.Subscribe(u.ID)
+	if ch == nil {
+		t.Fatalf("subscribe SSE failed")
+	}
+	defer sse.Default.Unsubscribe(u.ID, ch)
+
+	if err := service.DefaultAuthService.ChangePassword(u.ID, oldPwd, "BrandNewPass2026"); err != nil {
+		t.Fatalf("valid ChangePassword failed: %v", err)
+	}
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatalf("expected SSE channel to be closed on password change")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("【安全漏洞】改密后未主动断开用户活跃 SSE 长连接")
+	}
+}
+
+func TestAuthService_Demo123456LoginAndBcryptMedicalKeyMigration(t *testing.T) {
+	_, _ = config.LoadConfig("../config/config.yaml")
+	_, _ = repository.InitDB()
+
+	userNo := "PAT_DEMO_123456_MIG"
+	hash, _ := bcrypt.GenerateFromPassword([]byte("123456"), bcrypt.DefaultCost)
+	repository.DB.Where("user_no = ?", userNo).Delete(&model.User{})
+	u := model.User{
+		UserNo:       userNo,
+		Username:     userNo,
+		RealName:     "演示登录与密钥迁移测试",
+		PasswordHash: string(hash),
+		Role:         "patient",
+		Status:       "NORMAL",
+		MedicalKey:   "654321",
+		CreatedAt:    time.Now(),
+	}
+	if err := repository.DB.Create(&u).Error; err != nil {
+		t.Fatalf("create user failed: %v", err)
+	}
+	defer repository.DB.Unscoped().Delete(&u)
+
+	// 123456 预置/存量演示账号登录必须保持畅通（密码复杂度策略绝不可阻断登录）
+	tok, loggedUser, err := service.DefaultAuthService.Login(userNo, "123456")
+	if err != nil || tok == "" || loggedUser == nil {
+		t.Fatalf("123456 演示账号登录不得被阻断: err=%v", err)
+	}
+
+	// 登录自动迁移明文 MedicalKey 必须升级为 Bcrypt 慢哈希（而非旧 SHA-256）
+	var refreshed model.User
+	repository.DB.First(&refreshed, u.ID)
+	if refreshed.MedicalKey != "" {
+		t.Fatalf("登录后旧明文 MedicalKey 应清空，实际: %q", refreshed.MedicalKey)
+	}
+	if !strings.HasPrefix(refreshed.MedicalKeyHash, "$2a$") && !strings.HasPrefix(refreshed.MedicalKeyHash, "$2b$") {
+		t.Fatalf("登录迁移后的 MedicalKeyHash 应使用 Bcrypt 慢哈希，实际: %q", refreshed.MedicalKeyHash)
+	}
+	if !service.VerifyMedicalKey("654321", userNo, refreshed.MedicalKeyHash, "") {
+		t.Fatalf("Bcrypt 迁移后的调阅密钥校验应通过")
 	}
 }

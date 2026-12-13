@@ -510,22 +510,23 @@ func (s *MedicalService) DecryptFileAndComputeHashVerified(rec *model.MedicalRec
 	var decErr error
 	if file.EncryptedDEK != "" && file.IVNonce != "" {
 		masterKey := config.AppConfig.GetAESMasterKey()
-		plainData, decErr = crypto.DecryptMedicalFile(cipherPack, file.EncryptedDEK, file.IVNonce, rec.PatientID, rec.RecordNo, masterKey)
+		prevMasterKey := config.AppConfig.GetAESPreviousMasterKey()
+		plainData, decErr = crypto.DecryptMedicalFileWithKeys(cipherPack, file.EncryptedDEK, file.IVNonce, rec.PatientID, rec.RecordNo, masterKey, prevMasterKey)
 	} else {
-		plainData, decErr = crypto.DecryptRecordFile(cipherPack, rec.PatientID, rec.RecordNo)
-		if decErr != nil {
-			plainData, decErr = crypto.DecryptRecordFile(cipherPack, rec.PatientID, "")
+		if rec.RecordNo == "" {
+			return nil, "", fmt.Errorf("病历编号为空，拒绝弱派生解密")
 		}
-		// 非生产环境下向下兼容未配置独立 AES_MASTER_KEY 前生成的旧派生密文
+		plainData, decErr = crypto.DecryptRecordFile(cipherPack, rec.PatientID, rec.RecordNo)
+		// 非生产环境下向下兼容未配置独立 AES_MASTER_KEY 前生成的旧派生密文（严禁回退到 recordNo="" 弱派生）
 		if decErr != nil && !config.AppConfig.IsProduction() {
 			plainData, decErr = crypto.DecryptRecordFileWithSecret(cipherPack, rec.PatientID, rec.RecordNo, crypto.DefaultMasterSecret)
-			if decErr != nil {
-				plainData, decErr = crypto.DecryptRecordFileWithSecret(cipherPack, rec.PatientID, "", crypto.DefaultMasterSecret)
-			}
 		}
 	}
 	if decErr != nil || len(plainData) == 0 {
-		return nil, "", fmt.Errorf("AES-256-GCM 认证标签或 AAD 校验失败: %v", decErr)
+		if errors.Is(decErr, crypto.ErrKEKMismatch) {
+			return nil, "", fmt.Errorf("信封主密钥 KEK 版本不匹配（请检查 AES_MASTER_KEY / AES_PREVIOUS_MASTER_KEY 配置）: %w", decErr)
+		}
+		return nil, "", fmt.Errorf("AES-256-GCM 认证标签或 AAD 校验失败: %w", decErr)
 	}
 	return plainData, crypto.ComputeSHA256(plainData), nil
 }

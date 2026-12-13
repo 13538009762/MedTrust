@@ -418,23 +418,33 @@ func (r *UserRepository) UpdateUserFields(userID uint64, updates map[string]inte
 	return nil
 }
 
-// IncrementFailedLogin 原子递增用户密码错误次数并在达到阈值时自动锁定账号，防止并发撞库 TOCTOU 绕过
+// IncrementFailedLogin 原子递增用户密码错误次数并在达到阈值时自动锁定账号，防止并发撞库 TOCTOU 绕过。
+// 当上一轮锁定期已届满 (LockedUntil <= now) 时先归零历史失败计数，防止单次误输即再次锁号的永久锁号 DoS。
 func (r *UserRepository) IncrementFailedLogin(userID uint64, lockThreshold int, lockDuration time.Duration) (int, error) {
 	if DB == nil {
 		return 0, errors.New("database not initialized")
 	}
 	var newCount int
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		now := time.Now()
 		var u model.User
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, failed_login_count").First(&u, userID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, failed_login_count, locked_until").First(&u, userID).Error; err != nil {
 			return err
 		}
-		newCount = u.FailedLoginCount + 1
+		baseCount := u.FailedLoginCount
+		clearExpiredLock := false
+		if u.LockedUntil != nil && !u.LockedUntil.After(now) {
+			baseCount = 0
+			clearExpiredLock = true
+		}
+		newCount = baseCount + 1
 		updates := map[string]interface{}{
 			"failed_login_count": newCount,
 		}
 		if lockThreshold > 0 && newCount >= lockThreshold {
-			updates["locked_until"] = time.Now().Add(lockDuration)
+			updates["locked_until"] = now.Add(lockDuration)
+		} else if clearExpiredLock {
+			updates["locked_until"] = nil
 		}
 		return tx.Model(&model.User{}).Where("id = ?", userID).Updates(updates).Error
 	})

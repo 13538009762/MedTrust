@@ -1,11 +1,15 @@
 package security
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -29,9 +33,87 @@ var (
 		".jar": true, ".war": true, ".py": true, ".pl": true,
 		".html": true, ".htm": true, ".svg": true, ".js": true,
 	}
+
+	dangerousPDFNames = map[string]bool{
+		"javascript":   true,
+		"js":           true,
+		"openaction":   true,
+		"aa":           true,
+		"launch":       true,
+		"submitform":   true,
+		"importdata":   true,
+		"richmedia":    true,
+		"xfa":          true,
+		"embeddedfile": true,
+	}
 )
 
-// ValidateMedicalFile 综合验证文件名、扩展名与头部 Magic Byte MIME 类型
+func isPDFDelimiter(b byte) bool {
+	switch b {
+	case 0x00, '\t', '\n', '\f', '\r', ' ', '(', ')', '<', '>', '[', ']', '{', '}', '/', '%':
+		return true
+	default:
+		return false
+	}
+}
+
+func fromHexChar(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+// containsDangerousPDFAction 扫描 PDF Name 对象（自动解码 #XX 十六进制转义混淆）以拦截活动脚本/自动执行动作
+func containsDangerousPDFAction(data []byte) (string, bool) {
+	n := len(data)
+	for i := 0; i < n; i++ {
+		if data[i] != '/' {
+			continue
+		}
+		j := i + 1
+		var nameBuf [64]byte
+		nameLen := 0
+		overflow := false
+		for j < n && !isPDFDelimiter(data[j]) {
+			ch := data[j]
+			if ch == '#' && j+2 < n {
+				hi, ok1 := fromHexChar(data[j+1])
+				lo, ok2 := fromHexChar(data[j+2])
+				if ok1 && ok2 {
+					ch = (hi << 4) | lo
+					j += 2
+				}
+			}
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			if nameLen < len(nameBuf) {
+				nameBuf[nameLen] = ch
+				nameLen++
+			} else {
+				overflow = true
+			}
+			j++
+		}
+		if !overflow && nameLen > 0 {
+			name := string(nameBuf[:nameLen])
+			if dangerousPDFNames[name] {
+				return "/" + name, true
+			}
+		}
+		i = j - 1
+	}
+	return "", false
+}
+
+// ValidateMedicalFile 综合验证文件名、扩展名、正向 Magic Bytes 校验与活动 PDF/可执行危险载荷拦截
 func ValidateMedicalFile(fileName string, data []byte) error {
 	if len(data) == 0 {
 		return nil
@@ -47,7 +129,7 @@ func ValidateMedicalFile(fileName string, data []byte) error {
 		return errors.New("不支持的文件扩展名，仅允许 PDF, PNG, JPG, JPEG, TXT, JSON, DICOM")
 	}
 
-	// 头部探测 Magic Bytes 与 MIME 类型
+	// 头部探测危险可执行签名
 	if len(data) >= 2 && data[0] == 'M' && data[1] == 'Z' {
 		return errors.New("检测到可执行文件 (MZ header) 签名，已被系统安全机制拦截")
 	}
@@ -73,10 +155,47 @@ func ValidateMedicalFile(fileName string, data []byte) error {
 		"text/javascript",
 		"application/javascript",
 		"application/x-php",
+		"image/svg+xml",
 	}
 	for _, dm := range dangerousMIMEs {
 		if strings.HasPrefix(mime, dm) {
 			return errors.New("检测到文件内容属于危险或可执行二进制格式，已被系统安全机制拦截")
+		}
+	}
+
+	// 按扩展名执行正向魔数与内容安全校验（严禁异构伪装文件绕过）
+	switch ext {
+	case ".pdf":
+		if !bytes.HasPrefix(data, []byte("%PDF-")) {
+			return errors.New("PDF 文件魔数校验失败（缺失 %PDF- 文件头），疑似伪装文件")
+		}
+		if token, dangerous := containsDangerousPDFAction(data); dangerous {
+			return fmt.Errorf("检测到 PDF 包含高危活动脚本或自动触发动作 (%s)，已被系统安全机制拦截", token)
+		}
+	case ".png":
+		pngMagic := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+		if len(data) < len(pngMagic) || !bytes.Equal(data[:len(pngMagic)], pngMagic) || mime != "image/png" {
+			return errors.New("PNG 影像文件魔数校验失败，文件实际内容并非合法 PNG 图像")
+		}
+	case ".jpg", ".jpeg":
+		if len(data) < 3 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF || mime != "image/jpeg" {
+			return errors.New("JPEG 影像文件魔数校验失败，文件实际内容并非合法 JPEG 图像")
+		}
+	case ".json":
+		if !utf8.Valid(data) || !json.Valid(data) {
+			return errors.New("JSON 文件格式或编码校验失败")
+		}
+	case ".txt":
+		if !utf8.Valid(data) || bytes.Contains(data, []byte{0}) {
+			return errors.New("纯文本文件包含非法二进制字节或无效 UTF-8 编码")
+		}
+		lowerHead := strings.ToLower(string(data[:sniffLen]))
+		if strings.Contains(lowerHead, "<script") || strings.Contains(lowerHead, "<svg") || strings.Contains(lowerHead, "<?php") {
+			return errors.New("文本内容包含高危脚本标签，已被系统安全机制拦截")
+		}
+	case ".dcm", ".dicom":
+		if len(data) < 132 || !bytes.Equal(data[128:132], []byte("DICM")) {
+			return errors.New("DICOM 医学影像文件魔数校验失败（偏移 128 处缺失 DICM 标识）")
 		}
 	}
 

@@ -163,7 +163,7 @@ func TestE2E_AcceptanceFlow(t *testing.T) {
 		body := &bytes.Buffer{}
 		writer := multipart.NewWriter(body)
 
-		plainMedicalContent := "【机密临床病历】患者张三心前区闷痛3天，心电图提示ST段压低0.1mV，拟行冠状动脉造影排查狭窄。"
+		plainMedicalContent := "%PDF-1.4\n【机密临床病历】患者张三心前区闷痛3天，心电图提示ST段压低0.1mV，拟行冠状动脉造影排查狭窄。"
 		part, err := writer.CreateFormFile("file", "coronary_ecg_report.pdf")
 		if err != nil {
 			t.Fatalf("创建上传表单失败: %v", err)
@@ -278,6 +278,11 @@ func TestE2E_AcceptanceFlow(t *testing.T) {
 		}
 		_ = json.Unmarshal(wAuth.Body.Bytes(), &authResp)
 		authID := authResp.Data.ID
+		t.Cleanup(func() {
+			if authID > 0 {
+				repository.DB.Where("id = ?", authID).Delete(&model.Authorization{})
+			}
+		})
 
 		// 2. doc_wang 在具备授权后调阅病历附件 (成功解密明文)
 		reqView := httptest.NewRequest("GET", fmt.Sprintf("/api/v1/medical-files/%d/view", createdFileID), nil)

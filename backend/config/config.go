@@ -49,9 +49,10 @@ type Config struct {
 	} `yaml:"blockchain"`
 
 	Security struct {
-		AESMasterKey       string `yaml:"aes_master_key"`
-		CORSAllowedOrigins string `yaml:"cors_allowed_origins"`
-		TrustedProxies     string `yaml:"trusted_proxies"`
+		AESMasterKey         string `yaml:"aes_master_key"`
+		AESPreviousMasterKey string `yaml:"aes_previous_master_key"`
+		CORSAllowedOrigins   string `yaml:"cors_allowed_origins"`
+		TrustedProxies       string `yaml:"trusted_proxies"`
 	} `yaml:"security"`
 
 	Risk struct {
@@ -77,6 +78,38 @@ type Config struct {
 // IsProduction 判断当前是否处于严格生产模式
 func (c *Config) IsProduction() bool {
 	return strings.ToLower(strings.TrimSpace(c.AppEnv)) == "production"
+}
+
+// IsFabricMode 判断当前是否处于真实 Hyperledger Fabric 联盟链模式
+func (c *Config) IsFabricMode() bool {
+	return strings.EqualFold(strings.TrimSpace(c.Blockchain.Mode), "fabric")
+}
+
+// parseStrictAES32Key 严格解析 32 字节 AES-256 密钥（支持 base64: 前缀解码或恰好 32 字节原始串）
+func parseStrictAES32Key(raw string) ([]byte, bool) {
+	k := strings.TrimSpace(raw)
+	if k == "" {
+		return nil, false
+	}
+	if strings.HasPrefix(k, "base64:") {
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(k, "base64:"))
+		if err == nil && len(decoded) == 32 {
+			return decoded, true
+		}
+		return nil, false
+	}
+	if len(k) == 32 {
+		return []byte(k), true
+	}
+	return nil, false
+}
+
+// GetAESPreviousMasterKey 获取平滑轮转窗口期内用于解封存量 DEK 的上一代 32 字节主密钥（未配置或非法时返回 nil）
+func (c *Config) GetAESPreviousMasterKey() []byte {
+	if b, ok := parseStrictAES32Key(c.Security.AESPreviousMasterKey); ok {
+		return b
+	}
+	return nil
 }
 
 var (
@@ -145,31 +178,49 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// 2. AES 主密钥校验
+	// 2. AES 主密钥与平滑轮转旧密钥校验（production 或 fabric 模式下强制 32 字节解码强密钥）
+	isStrictCrypto := isProd || c.IsFabricMode()
 	rawKey := strings.TrimSpace(c.Security.AESMasterKey)
-	var keyBytes []byte
-	if strings.HasPrefix(rawKey, "base64:") {
-		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(rawKey, "base64:"))
-		if err == nil && len(b) == 32 {
-			keyBytes = b
-		}
-	} else if len(rawKey) == 32 {
-		keyBytes = []byte(rawKey)
-	}
+	keyBytes, validLen := parseStrictAES32Key(rawKey)
 
-	if isProd {
-		if len(keyBytes) != 32 {
-			errs = append(errs, fmt.Sprintf("生产模式下 AESMasterKey 必须为恰好 32 字节或有效 base64: 32字节编码 (当前: %d)", len(rawKey)))
-		}
-		if isKnownWeakAESKey(rawKey) {
-			errs = append(errs, "AESMasterKey 正使用模板默认弱密钥 (MedTrustMasterKeyAES256GCM2026!)")
+	if isStrictCrypto {
+		if !validLen {
+			errs = append(errs, fmt.Sprintf("生产/Fabric 模式下 AESMasterKey 解码后必须恰好为 32 字节或有效 base64: 32字节编码 (当前输入长度: %d)", len(rawKey)))
+		} else if isKnownWeakAESKeyBytes(rawKey, keyBytes) {
+			errs = append(errs, "AESMasterKey 正使用模板默认弱密钥或低熵重复字节密钥（含 base64 编码形式）")
 		}
 	} else {
-		if len(keyBytes) != 32 {
+		if !validLen {
 			log.Printf("[Security WARNING (Demo Mode)] AES 主密钥长度为 %d 字节，已在内存中平滑适配为 32 字节", len(rawKey))
 		}
-		if isKnownWeakAESKey(rawKey) {
+		if isKnownWeakAESKeyBytes(rawKey, keyBytes) {
 			log.Printf("[Security WARNING (Demo Mode)] AESMasterKey 正使用模板默认弱密钥，生产环境请通过 AES_MASTER_KEY 环境变量注入 32 字节强随机密钥")
+		}
+	}
+
+	rawPrevKey := strings.TrimSpace(c.Security.AESPreviousMasterKey)
+	if rawPrevKey != "" {
+		if _, prevOK := parseStrictAES32Key(rawPrevKey); !prevOK {
+			msg := fmt.Sprintf("AESPreviousMasterKey 解码后必须恰好为 32 字节或有效 base64: 32字节编码 (当前输入长度: %d)", len(rawPrevKey))
+			if isStrictCrypto {
+				errs = append(errs, msg)
+			} else {
+				log.Printf("[Security WARNING (Demo Mode)] %s", msg)
+			}
+		}
+	}
+
+	// 2.5 风控阈值合法性校验（防止配置错误导致风控阈值失效或倒挂）
+	if c.Risk.LowThreshold < 0 || c.Risk.HighThreshold < 0 {
+		errs = append(errs, fmt.Sprintf("风控阈值不得为负数 (low=%d, high=%d)", c.Risk.LowThreshold, c.Risk.HighThreshold))
+	} else if c.Risk.LowThreshold != 0 || c.Risk.HighThreshold != 0 {
+		if c.Risk.LowThreshold <= 0 || c.Risk.HighThreshold <= c.Risk.LowThreshold || c.Risk.HighThreshold > 100 {
+			msg := fmt.Sprintf("风控阈值配置非法，须满足 0 < low_threshold < high_threshold <= 100 (当前: low=%d, high=%d)", c.Risk.LowThreshold, c.Risk.HighThreshold)
+			if isStrictCrypto {
+				errs = append(errs, msg)
+			} else {
+				log.Printf("[Security WARNING (Demo Mode)] %s", msg)
+			}
 		}
 	}
 
@@ -216,6 +267,7 @@ func isKnownWeakSecret(s string) bool {
 func isKnownWeakAESKey(s string) bool {
 	weak := []string{
 		"MedTrustMasterKeyAES256GCM2026!",
+		"MedTrust_System_Master_Key_AES256_GCM_2026",
 		"12345678901234567890123456789012",
 	}
 	for _, w := range weak {
@@ -226,11 +278,29 @@ func isKnownWeakAESKey(s string) bool {
 	return false
 }
 
+func isKnownWeakAESKeyBytes(raw string, decoded []byte) bool {
+	if isKnownWeakAESKey(raw) {
+		return true
+	}
+	if len(decoded) == 0 {
+		return false
+	}
+	if isKnownWeakAESKey(string(decoded)) {
+		return true
+	}
+	// 低熵检测：32 字节强密钥至少应包含 8 种不同字节值（拒绝全零或单字符重复串）
+	distinct := make(map[byte]struct{}, len(decoded))
+	for _, b := range decoded {
+		distinct[b] = struct{}{}
+	}
+	return len(distinct) < 8
+}
+
 var AppConfig Config
 
 func loadDotEnv() {
 	// 测试也需加载 .env：密钥与 DB_DSN 已从 config.yaml 外置，否则 go test 会因缺少 DSN/密钥失败。
-	paths := []string{".env", "../.env", "../../.env"}
+	paths := []string{".env", "../.env", "../../.env", "../../../.env"}
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
 		if err == nil {
@@ -281,6 +351,12 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if v := os.Getenv("MEDTRUST_CRYPTO_MASTER_KEY"); v != "" {
 		AppConfig.Security.AESMasterKey = v
+	}
+	if v := os.Getenv("AES_PREVIOUS_MASTER_KEY"); v != "" {
+		AppConfig.Security.AESPreviousMasterKey = v
+	}
+	if v := os.Getenv("MEDTRUST_CRYPTO_PREVIOUS_MASTER_KEY"); v != "" {
+		AppConfig.Security.AESPreviousMasterKey = v
 	}
 	if v := os.Getenv("CORS_ALLOWED_ORIGINS"); v != "" {
 		AppConfig.Security.CORSAllowedOrigins = v

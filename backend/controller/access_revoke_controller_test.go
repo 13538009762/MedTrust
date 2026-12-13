@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,6 +23,28 @@ import (
 	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
+
+var simRevokeDBFailure atomic.Bool
+
+func TestMain(m *testing.M) {
+	// 在任意后台审计协程启动前提前初始化 DB 并注册可原子开关的测试故障注入回调，
+	// 避免运行期动态 Register/Remove GORM Callback 与后台 UpdateFabricTxID 发生竞态。
+	if _, err := config.LoadConfig("../config/config.yaml"); err == nil {
+		if db, dbErr := repository.InitDB(); dbErr == nil && db != nil {
+			_ = db.Callback().Update().Before("gorm:update").Register("sim_db_failure_revoked_state", func(tx *gorm.DB) {
+				if !simRevokeDBFailure.Load() || tx.Statement == nil {
+					return
+				}
+				if m, ok := tx.Statement.Dest.(map[string]interface{}); ok {
+					if m["status"] == "REVOKED" {
+						_ = tx.AddError(errors.New("simulated disk I/O failure on updating status to REVOKED"))
+					}
+				}
+			})
+		}
+	}
+	os.Exit(m.Run())
+}
 
 func setupTestRouter(userID uint64, role string) (*gin.Engine, *controller.AccessController) {
 	gin.SetMode(gin.TestMode)
@@ -408,24 +431,15 @@ func TestRevocation_FabricSuccessDbFailure_Reconciliation(t *testing.T) {
 	repository.DB.Create(&auth)
 	defer repository.DB.Delete(&auth)
 
-	// 注入 GORM Callback 模拟：在 Fabric 存证成功后，更新 status 为 REVOKED 时发生数据库故障
-	callbackName := "sim_db_failure_revoked_state"
-	repository.DB.Callback().Update().Before("gorm:update").Register(callbackName, func(tx *gorm.DB) {
-		if tx.Statement != nil {
-			if m, ok := tx.Statement.Dest.(map[string]interface{}); ok {
-				if m["status"] == "REVOKED" {
-					_ = tx.AddError(errors.New("simulated disk I/O failure on updating status to REVOKED"))
-				}
-			}
-		}
-	})
+	// 通过 TestMain 预先注册的原子开关注入故障：在 Fabric 存证成功后，更新 status 为 REVOKED 时发生数据库故障（无 GORM 回调竞态）
+	simRevokeDBFailure.Store(true)
 
 	req := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/authorizations/%d", auth.ID), nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	// 移除故障模拟回调
-	repository.DB.Callback().Update().Remove(callbackName)
+	// 关闭故障模拟开关
+	simRevokeDBFailure.Store(false)
 
 	// 断言：严禁假装成功返回 200！必须返回 500
 	if w.Code != http.StatusInternalServerError {

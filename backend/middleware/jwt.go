@@ -15,7 +15,7 @@ import (
 	"medtrust-backend/repository"
 )
 
-// TicketPayload 一次性接入票据序列化载荷（JSON 结构化存储，杜绝分隔符注入）
+// TicketPayload 一次性接入票据序列化载荷（JSON 结构化存储，杜绝分隔符注入，含签发时间戳支持改密即时吊销）
 type TicketPayload struct {
 	UserID       uint64 `json:"user_id"`
 	UserNo       string `json:"user_no"`
@@ -23,6 +23,7 @@ type TicketPayload struct {
 	Username     string `json:"username"`
 	HospitalID   uint64 `json:"hospital_id"`
 	DepartmentID uint64 `json:"department_id"`
+	IssuedAtNano int64  `json:"iat_ns,omitempty"`
 }
 
 var (
@@ -100,15 +101,15 @@ type CustomClaims struct {
 	jwt.RegisteredClaims
 }
 
-func isTokenRevokedByPasswordChange(userID uint64, claims *CustomClaims) bool {
-	if userID == 0 || claims == nil {
+func isIssuedAtRevokedByPasswordChange(userID uint64, issuedAtNs int64) bool {
+	if userID == 0 {
 		return false
 	}
 	pwdChangedNs, ok := repository.GetPasswordChangedAtNs(userID)
 	if !ok && repository.DB != nil {
 		var u model.User
 		if err := repository.DB.Select("id, password_changed_at_ns").First(&u, userID).Error; err != nil {
-			// 安全兜底（Fail-Closed）：用户已注销或数据库核验异常时视为令牌失效
+			// 安全兜底（Fail-Closed）：用户已注销或数据库核验异常时视为凭证失效
 			return true
 		}
 		pwdChangedNs = u.PasswordChangedAtNs
@@ -117,11 +118,18 @@ func isTokenRevokedByPasswordChange(userID uint64, claims *CustomClaims) bool {
 	if pwdChangedNs <= 0 {
 		return false
 	}
+	return issuedAtNs < pwdChangedNs
+}
+
+func isTokenRevokedByPasswordChange(userID uint64, claims *CustomClaims) bool {
+	if userID == 0 || claims == nil {
+		return false
+	}
 	tokenIatNs := claims.IssuedAtNano
 	if tokenIatNs == 0 && claims.IssuedAt != nil {
 		tokenIatNs = claims.IssuedAt.Time.UnixNano()
 	}
-	return tokenIatNs < pwdChangedNs
+	return isIssuedAtRevokedByPasswordChange(userID, tokenIatNs)
 }
 
 func GenerateToken(u *model.User) (string, error) {
@@ -160,6 +168,14 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 			if data, ok := repository.ConsumeSSETicket(ticket); ok {
 				var tp TicketPayload
 				if err := json.Unmarshal([]byte(data), &tp); err == nil && tp.UserID > 0 && tp.Role != "" {
+					// 校验改密/重置密码后的票据吊销（改密前签发的 Ticket 立即失效）
+					if isIssuedAtRevokedByPasswordChange(tp.UserID, tp.IssuedAtNano) {
+						c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
+							Code:    401,
+							Message: "密码已修改或重置，原接入票据已失效，请重新登录",
+						})
+						return
+					}
 					// 检查用户封禁状态 (含缓存未命中时回源 MySQL 兜底)
 					if isUserDisabled(tp.UserID) {
 						c.AbortWithStatusJSON(http.StatusForbidden, model.Response{

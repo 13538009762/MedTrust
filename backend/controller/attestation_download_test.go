@@ -108,4 +108,19 @@ func TestServeRecordAttestationPDF_UsesPrimaryFileAndForcesPDFExtension(t *testi
 	if !strings.Contains(strings.ToLower(decodedCD), ".pdf") {
 		t.Fatalf("serveRecordAttestationPDF must enforce .pdf filename extension: Content-Disposition=%q", decodedCD)
 	}
+
+	// 验证所有 ViewMedicalFile 内联响应（含 PDF 与图片）均设置 Content-Security-Policy: sandbox
+	for _, fileID := range []uint64{f0.ID, f1.ID} {
+		viewReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/medical-files/%d/view", fileID), nil)
+		viewReq.Header.Set("Authorization", authHeader(t, patZhang))
+		viewW := httptest.NewRecorder()
+		r.ServeHTTP(viewW, viewReq)
+		if viewW.Code != http.StatusOK {
+			t.Fatalf("ViewMedicalFile(%d) failed: status=%d body=%s", fileID, viewW.Code, viewW.Body.String())
+		}
+		csp := strings.ToLower(viewW.Header().Get("Content-Security-Policy"))
+		if !strings.Contains(csp, "sandbox") {
+			t.Fatalf("【安全漏洞】ViewMedicalFile(%d) 内联预览未设置 Content-Security-Policy: sandbox，实际 CSP=%q", fileID, csp)
+		}
+	}
 }

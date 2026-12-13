@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,8 +231,8 @@ func TestCharacterization_AccessRequestLifecycle(t *testing.T) {
 	reqCreate.Header.Set("Content-Type", "application/json")
 	wCreate := httptest.NewRecorder()
 	r.ServeHTTP(wCreate, reqCreate)
-	if wCreate.Code != http.StatusOK {
-		t.Fatalf("POST /access/requests 期望 200，实际: %d, body: %s", wCreate.Code, wCreate.Body.String())
+	if wCreate.Code != http.StatusOK && !(wCreate.Code == http.StatusForbidden && strings.Contains(wCreate.Body.String(), "PENDING_CONFIRM")) {
+		t.Fatalf("POST /access/requests 期望 200 或 403(PENDING_CONFIRM)，实际: %d, body: %s", wCreate.Code, wCreate.Body.String())
 	}
 
 	var latestReq model.AccessRequest

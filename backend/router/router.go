@@ -27,7 +27,7 @@ func SetupRouter() *gin.Engine {
 		})
 
 		// 认证模块 (公开，挂载防爆破限流保护)
-		v1.GET("/auth/captcha", controller.DefaultAuthController.GetCaptcha)
+		v1.GET("/auth/captcha", middleware.RateLimitMiddleware(60, time.Minute), controller.DefaultAuthController.GetCaptcha)
 		v1.POST("/auth/login", middleware.RateLimitMiddleware(30, time.Minute), controller.DefaultAuthController.Login)
 		v1.POST("/auth/register", middleware.RateLimitMiddleware(10, time.Minute), controller.DefaultAuthController.Register)
 
@@ -40,13 +40,13 @@ func SetupRouter() *gin.Engine {
 		authGroup.Use(middleware.JWTAuthMiddleware())
 		{
 			authGroup.POST("/auth/logout", controller.DefaultAuthController.Logout)
-			authGroup.POST("/auth/ticket", controller.DefaultAuthController.CreateSSETicket)
+			authGroup.POST("/auth/ticket", middleware.RateLimitMiddleware(60, time.Minute), controller.DefaultAuthController.CreateSSETicket)
 			authGroup.GET("/auth/profile", controller.DefaultAuthController.Profile)
 			authGroup.PUT("/auth/profile", controller.DefaultAuthController.UpdateProfile)
 			authGroup.PUT("/auth/avatar", controller.DefaultAuthController.UpdateAvatar)
 			authGroup.POST("/auth/avatar/upload", controller.DefaultAuthController.UploadAvatar)
-			authGroup.PUT("/auth/password", controller.DefaultAuthController.ChangePassword)
-			authGroup.PUT("/auth/medical-key", controller.DefaultAuthController.ChangeMedicalKey)
+			authGroup.PUT("/auth/password", middleware.RateLimitMiddleware(10, time.Minute), controller.DefaultAuthController.ChangePassword)
+			authGroup.PUT("/auth/medical-key", middleware.RateLimitMiddleware(10, time.Minute), controller.DefaultAuthController.ChangeMedicalKey)
 
 			// 附件与影像查阅/下载 (受 JWT 登录鉴权与访问控制引擎保护)
 			authGroup.GET("/medical-files/:id/view", controller.DefaultMedicalController.ViewMedicalFile)

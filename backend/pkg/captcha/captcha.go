@@ -5,16 +5,19 @@ import (
 	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"medtrust-backend/config"
+	"medtrust-backend/repository"
 )
 
 var (
@@ -22,10 +25,13 @@ var (
 	fallbackSecretOnce sync.Once
 	fallbackSecret     []byte
 
-	// Set of already-consumed captcha tokens to prevent replay / brute-force attacks
+	// Set of already-consumed captcha token hashes to prevent replay / brute-force attacks (local fallback)
 	usedTokensLock sync.Mutex
 	usedTokens     = make(map[string]int64)
 	maxUsedTokens  = 10000
+
+	// 分布式防重放钩子：默认使用 Redis SETNX (repository.ConsumeCaptchaTokenNX)，测试可注入替身
+	distributedConsumeNX = repository.ConsumeCaptchaTokenNX
 )
 
 // resolveCaptchaSecret 动态解析验证码 HMAC 密钥：
@@ -85,8 +91,102 @@ type CaptchaResult struct {
 	CaptchaToken string `json:"captcha_token"`
 }
 
-// GenerateCaptcha creates a random math problem and renders it as an SVG image (base64 data URI).
+type glyphPt struct {
+	x float64
+	y float64
+}
+
+// vectorGlyphPolylines 定义 0~9、+、-、=、? 在 10x16 归一化画布上的多段折线轮廓，
+// 渲染时再注入微幅随机控制点扰动、旋转与缩放，以纯 <path d="..."/> 矢量路径输出（彻底消除 <text> 明文节点）。
+var vectorGlyphPolylines = map[rune][][]glyphPt{
+	'0': {
+		{{5, 1}, {8.5, 2.5}, {9.5, 8}, {8.5, 13.5}, {5, 15}, {1.5, 13.5}, {0.5, 8}, {1.5, 2.5}, {5, 1}},
+	},
+	'1': {
+		{{2.2, 4}, {5.2, 1}, {5.2, 15}},
+		{{2.2, 15}, {8.2, 15}},
+	},
+	'2': {
+		{{1.2, 4.2}, {3, 1.4}, {6.8, 1.2}, {8.8, 3.8}, {8.4, 6.8}, {1.2, 14.8}, {9.0, 14.8}},
+	},
+	'3': {
+		{{1.5, 3.0}, {4.5, 1.0}, {8.2, 2.5}, {8.2, 6.2}, {4.8, 7.8}},
+		{{4.8, 7.8}, {8.8, 9.5}, {8.5, 13.6}, {4.8, 15.0}, {1.4, 13.2}},
+	},
+	'4': {
+		{{7.2, 15.0}, {7.2, 1.2}, {1.0, 10.6}, {9.4, 10.6}},
+	},
+	'5': {
+		{{8.6, 1.4}, {2.0, 1.4}, {1.5, 7.2}, {5.4, 6.6}, {8.8, 8.6}, {8.6, 13.4}, {5.0, 15.0}, {1.4, 13.6}},
+	},
+	'6': {
+		{{8.2, 2.4}, {5.2, 1.0}, {1.8, 3.8}, {1.2, 9.8}, {2.2, 14.0}, {5.6, 15.0}, {8.8, 13.0}, {8.6, 9.0}, {5.4, 7.4}, {1.6, 9.2}},
+	},
+	'7': {
+		{{1.2, 1.5}, {9.0, 1.5}, {3.6, 15.0}},
+	},
+	'8': {
+		{{5.0, 7.8}, {2.0, 6.2}, {1.8, 2.8}, {5.0, 1.0}, {8.2, 2.8}, {8.0, 6.2}, {5.0, 7.8}, {1.4, 9.8}, {1.6, 13.6}, {5.0, 15.0}, {8.4, 13.6}, {8.6, 9.8}, {5.0, 7.8}},
+	},
+	'9': {
+		{{8.6, 6.6}, {5.2, 8.2}, {1.8, 6.6}, {1.6, 2.8}, {5.0, 1.0}, {8.4, 2.8}, {8.8, 8.8}, {7.4, 13.8}, {4.4, 15.0}, {1.8, 13.8}},
+	},
+	'+': {
+		{{5.0, 4.0}, {5.0, 12.0}},
+		{{1.0, 8.0}, {9.0, 8.0}},
+	},
+	'-': {
+		{{1.2, 8.0}, {8.8, 8.0}},
+	},
+	'=': {
+		{{1.2, 5.8}, {8.8, 5.8}},
+		{{1.2, 10.4}, {8.8, 10.4}},
+	},
+	'?': {
+		{{1.8, 4.2}, {3.6, 1.4}, {7.2, 1.4}, {8.8, 3.8}, {8.0, 6.8}, {5.0, 8.8}, {5.0, 11.4}},
+		{{5.0, 14.2}, {5.0, 15.2}},
+	},
+}
+
+func renderVectorGlyphPaths(ch rune, originX, originY float64) string {
+	strokes, ok := vectorGlyphPolylines[ch]
+	if !ok {
+		return ""
+	}
+	rot := float64(cryptoIntn(27) - 13)            // -13° ~ +13°
+	scaleX := 0.90 + float64(cryptoIntn(22))/100.0 // 0.90 ~ 1.11
+	scaleY := 0.92 + float64(cryptoIntn(20))/100.0 // 0.92 ~ 1.11
+	hue := 142 + cryptoIntn(76)                    // Emerald to teal
+	light := 28 + cryptoIntn(12)
+	strokeWidth := 1.9 + float64(cryptoIntn(7))/10.0
+
+	var d strings.Builder
+	for _, stroke := range strokes {
+		for idx, pt := range stroke {
+			// 为每个顶点添加细微随机几何扰动，阻止静态路径模板哈希反查
+			jx := pt.x + (float64(cryptoIntn(11))-5.0)*0.08
+			jy := pt.y + (float64(cryptoIntn(11))-5.0)*0.08
+			if idx == 0 {
+				d.WriteString(fmt.Sprintf("M%.2f %.2f ", jx, jy))
+			} else {
+				d.WriteString(fmt.Sprintf("L%.2f %.2f ", jx, jy))
+			}
+		}
+	}
+
+	return fmt.Sprintf(
+		`<path d="%s" fill="none" stroke="hsl(%d, 82%%, %d%%)" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round" transform="translate(%.1f %.1f) rotate(%.1f 5 8) scale(%.2f %.2f)" />`,
+		strings.TrimSpace(d.String()), hue, light, strokeWidth, originX, originY, rot, scaleX, scaleY,
+	)
+}
+
+// GenerateCaptcha creates a random math problem and renders it as a vector-path SVG image (base64 data URI).
 func GenerateCaptcha() (*CaptchaResult, error) {
+	res, _, err := generateCaptchaWithAnswer()
+	return res, err
+}
+
+func generateCaptchaWithAnswer() (*CaptchaResult, string, error) {
 	// 运算数 0~99：单 token 错答即作废（见 VerifyCaptcha），扩大范围以压低猜测命中率
 	num1 := cryptoIntn(100)
 	num2 := cryptoIntn(100)
@@ -105,51 +205,55 @@ func GenerateCaptcha() (*CaptchaResult, error) {
 	}
 
 	challenge := fmt.Sprintf("%d %s %d = ?", num1, op, num2)
+	answerStr := strconv.Itoa(answer)
 
-	// Generate SVG
-	width, height := 120, 38
+	width, height := 148, 40
 
-	// Noise lines
-	var noiseLines strings.Builder
-	for i := 0; i < 3; i++ {
-		x1 := cryptoIntn(width)
+	// 贝塞尔干扰曲线（同样使用 <path>）
+	var noisePaths strings.Builder
+	for i := 0; i < 4; i++ {
+		x1 := cryptoIntn(width / 3)
 		y1 := cryptoIntn(height)
-		x2 := cryptoIntn(width)
+		cx := width/4 + cryptoIntn(width/2)
+		cy := cryptoIntn(height)
+		x2 := width*2/3 + cryptoIntn(width/3)
 		y2 := cryptoIntn(height)
 		hue := cryptoIntn(360)
-		color := fmt.Sprintf("hsl(%d, 70%%, 50%%)", hue)
-		noiseLines.WriteString(fmt.Sprintf(`<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-width="1.5" opacity="0.6" />`, x1, y1, x2, y2, color))
+		noisePaths.WriteString(fmt.Sprintf(
+			`<path d="M%d %d Q%d %d %d %d" fill="none" stroke="hsl(%d, 65%%, 55%%)" stroke-width="1.2" opacity="0.45" />`,
+			x1, y1, cx, cy, x2, y2, hue,
+		))
 	}
 
-	// Noise dots
+	// 随机干扰噪点
 	var noiseDots strings.Builder
-	for i := 0; i < 28; i++ {
+	for i := 0; i < 30; i++ {
 		cx := cryptoIntn(width)
 		cy := cryptoIntn(height)
-		radius := 1.0 + float64(cryptoIntn(15))/10.0
+		radius := 0.8 + float64(cryptoIntn(14))/10.0
 		hue := cryptoIntn(360)
-		color := fmt.Sprintf("hsl(%d, 60%%, 60%%)", hue)
-		noiseDots.WriteString(fmt.Sprintf(`<circle cx="%d" cy="%d" r="%.1f" fill="%s" opacity="0.5" />`, cx, cy, radius, color))
+		noiseDots.WriteString(fmt.Sprintf(
+			`<circle cx="%d" cy="%d" r="%.1f" fill="hsl(%d, 60%%, 60%%)" opacity="0.45" />`,
+			cx, cy, radius, hue,
+		))
 	}
 
-	// Characters with rotation and emerald/teal/slate hues matching MedTrust theme
-	var textContent strings.Builder
-	chars := []rune(challenge)
-	for i, char := range chars {
-		x := 10 + i*13 + (cryptoIntn(3) - 1)
-		y := 26 + (cryptoIntn(5) - 2)
-		rot := cryptoIntn(24) - 12
-		hue := 140 + cryptoIntn(80) // Emerald to teal range
-		color := fmt.Sprintf("hsl(%d, 85%%, 35%%)", hue)
-		fontSize := 17 + cryptoIntn(4)
-		textContent.WriteString(fmt.Sprintf(`<text x="%d" y="%d" font-family="monospace, Courier, sans-serif" font-weight="bold" font-size="%d" fill="%s" transform="rotate(%d %d %d)">%c</text>`, x, y, fontSize, color, rot, x, y, char))
+	// 纯矢量路径轮廓渲染每个字符（彻底移除 <text> 标签，阻断 DOM/正则明文提取）
+	var glyphContent strings.Builder
+	cursorX := 8.0
+	for _, ch := range challenge {
+		if ch == ' ' {
+			cursorX += 6.0
+			continue
+		}
+		yJitter := 10.0 + float64(cryptoIntn(7))
+		xJitter := cursorX + float64(cryptoIntn(3)-1)
+		glyphContent.WriteString(renderVectorGlyphPaths(ch, xJitter, yJitter))
+		cursorX += 13.0
 	}
 
-	svg := fmt.Sprintf(`<svg width="%d" height="%d" xmlns="http://www.w3.org/2000/svg" style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; user-select: none;">
-		%s
-		%s
-		%s
-	</svg>`, width, height, noiseLines.String(), noiseDots.String(), textContent.String())
+	svg := fmt.Sprintf(`<svg width="%d" height="%d" viewBox="0 0 %d %d" xmlns="http://www.w3.org/2000/svg" style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; user-select: none;">%s%s%s</svg>`,
+		width, height, width, height, noisePaths.String(), noiseDots.String(), glyphContent.String())
 
 	encodedSVG := base64.StdEncoding.EncodeToString([]byte(svg))
 	imgDataURI := "data:image/svg+xml;base64," + encodedSVG
@@ -159,14 +263,14 @@ func GenerateCaptcha() (*CaptchaResult, error) {
 	expiresAt := time.Now().Add(5 * time.Minute).Unix()
 	nonce := cryptoInt63()
 	payload := CaptchaPayload{
-		AnswerMAC: computeAnswerMAC(secret, nonce, expiresAt, strconv.Itoa(answer)),
+		AnswerMAC: computeAnswerMAC(secret, nonce, expiresAt, answerStr),
 		ExpiresAt: expiresAt,
 		Nonce:     nonce,
 	}
 
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	payloadB64 := base64.RawURLEncoding.EncodeToString(payloadBytes)
 
@@ -179,7 +283,7 @@ func GenerateCaptcha() (*CaptchaResult, error) {
 	return &CaptchaResult{
 		CaptchaImg:   imgDataURI,
 		CaptchaToken: token,
-	}, nil
+	}, answerStr, nil
 }
 
 // VerifyCaptcha validates that the token is authentic, unexpired, matches the answer, and has not been replayed.
@@ -224,7 +328,7 @@ func VerifyCaptcha(token string, answer string) (bool, string) {
 		return false, "验证码已过期，请刷新"
 	}
 
-	// 原子检查并立即消费 token（防并发重放竞态 TOCTOU，且错答即作废杜绝穷举）
+	// 原子检查并立即消费 token（Redis SETNX 优先实现跨节点防重放，离线降级本地互斥表，且错答即作废杜绝穷举）
 	if !consumeTokenAtomic(token, payload.ExpiresAt) {
 		return false, "验证码已被使用，请刷新后重试"
 	}
@@ -239,35 +343,55 @@ func VerifyCaptcha(token string, answer string) (bool, string) {
 	return true, ""
 }
 
-// consumeTokenAtomic 在同一互斥锁内原子校验并标记 token 已消费，消除检查与写入之间的并发重放窗口。
+// consumeTokenAtomic 优先通过 Redis SETNX 实现跨实例原子单次消费，Redis 离线时平滑降级至本地互斥表。
 func consumeTokenAtomic(token string, expiresAt int64) bool {
+	sum := sha256.Sum256([]byte(token))
+	tokenHash := hex.EncodeToString(sum[:])
+
+	now := time.Now().Unix()
+	ttlSeconds := expiresAt - now + 10
+	if ttlSeconds < 30 {
+		ttlSeconds = 30
+	}
+	if distributedConsumeNX != nil {
+		if usedRedis, acquired := distributedConsumeNX(tokenHash, time.Duration(ttlSeconds)*time.Second); usedRedis {
+			return acquired
+		}
+	}
+
 	usedTokensLock.Lock()
 	defer usedTokensLock.Unlock()
 
-	if _, used := usedTokens[token]; used {
+	if _, used := usedTokens[tokenHash]; used {
 		return false
 	}
 
 	if len(usedTokens) >= maxUsedTokens {
-		// Clean up expired ones
-		now := time.Now().Unix()
 		for k, exp := range usedTokens {
 			if exp < now {
 				delete(usedTokens, k)
 			}
 		}
 		if len(usedTokens) >= maxUsedTokens {
-			// Clear half if still full
-			count := 0
-			for k := range usedTokens {
-				delete(usedTokens, k)
-				count++
-				if count >= maxUsedTokens/2 {
-					break
-				}
+			// 按最早过期顺序淘汰 10%，尽量保护较新未过期防重放记录
+			type kv struct {
+				k   string
+				exp int64
+			}
+			items := make([]kv, 0, len(usedTokens))
+			for k, exp := range usedTokens {
+				items = append(items, kv{k: k, exp: exp})
+			}
+			sort.Slice(items, func(i, j int) bool { return items[i].exp < items[j].exp })
+			evict := maxUsedTokens / 10
+			if evict < 1 {
+				evict = 1
+			}
+			for i := 0; i < evict && i < len(items); i++ {
+				delete(usedTokens, items[i].k)
 			}
 		}
 	}
-	usedTokens[token] = expiresAt
+	usedTokens[tokenHash] = expiresAt
 	return true
 }

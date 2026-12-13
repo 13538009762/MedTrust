@@ -15,6 +15,7 @@ import (
 	"medtrust-backend/middleware"
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/security"
+	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
 )
 
@@ -193,12 +194,20 @@ func (s *AuthService) LoginWithContext(username, password, clientIP, userAgent s
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
 		newFailed, incErr := repository.DefaultUserRepository.IncrementFailedLogin(user.ID, 5, 15*time.Minute)
 		if incErr != nil {
-			newFailed = user.FailedLoginCount + 1
+			baseCount := user.FailedLoginCount
+			clearExpiredLock := false
+			if user.LockedUntil != nil && !user.LockedUntil.After(now) {
+				baseCount = 0
+				clearExpiredLock = true
+			}
+			newFailed = baseCount + 1
 			updates := map[string]interface{}{
 				"failed_login_count": newFailed,
 			}
 			if newFailed >= 5 {
 				updates["locked_until"] = now.Add(15 * time.Minute)
+			} else if clearExpiredLock {
+				updates["locked_until"] = nil
 			}
 			_ = repository.DefaultUserRepository.UpdateUserFields(user.ID, updates)
 		}
@@ -250,9 +259,12 @@ func (s *AuthService) LoginWithContext(username, password, clientIP, userAgent s
 		user.LockedUntil = nil
 	}
 
-	// 存量明文医疗密钥自动静默升级为加盐安全哈希存储
+	// 存量明文医疗密钥自动静默升级为 Bcrypt 慢哈希存储（抗脱库离线爆破）
 	if user.MedicalKey != "" && user.MedicalKeyHash == "" {
-		newHash := HashMedicalKey(user.MedicalKey, user.UserNo)
+		newHash, hErr := HashMedicalKeyBcrypt(user.MedicalKey)
+		if hErr != nil {
+			newHash = HashMedicalKey(user.MedicalKey, user.UserNo)
+		}
 		_ = repository.DefaultUserRepository.UpdateMedicalKeyMigration(user.ID, newHash)
 		user.MedicalKeyHash = newHash
 		user.MedicalKey = ""
@@ -566,6 +578,12 @@ func (s *AuthService) ChangePasswordWithContext(userID uint64, oldPassword, newP
 		return errors.New("原登录密码校验错误，请输入正确的当前密码")
 	}
 
+	// 禁止新密码与当前密码相同（防止通过提交相同密码清空 MustChangePwd 强制改密标记）
+	if newPassword == oldPassword || strings.TrimSpace(newPassword) == strings.TrimSpace(oldPassword) ||
+		bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(newPassword)) == nil {
+		return errors.New("新密码不能与原密码相同，请设置新的强密码")
+	}
+
 	newHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return err
@@ -583,6 +601,8 @@ func (s *AuthService) ChangePasswordWithContext(userID uint64, oldPassword, newP
 	}
 	repository.CachePasswordChangedAtNs(userID, nowNs, 24*time.Hour)
 	repository.CacheUserMustChangePwd(userID, false, 24*time.Hour)
+	// 改密后立即主动断开该用户所有活跃 SSE 长连接，阻断旧会话继续接收实时敏感推送
+	sse.Default.DisconnectUser(userID)
 
 	DefaultAuditService.LogDetailed(AuditEntry{
 		UserID:        u.ID,

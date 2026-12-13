@@ -85,3 +85,56 @@ func TestGetAESMasterKey_ProductionWithoutKeyReturnsNil(t *testing.T) {
 		t.Fatalf("生产模式未配置主密钥时应返回 nil，实际长度: %d", len(k))
 	}
 }
+
+func TestConfigValidate_FabricMode_EnforcesStrongDecodedKeyAndThresholds(t *testing.T) {
+	// 1. fabric 模式下即使 app_env=demo，也必须校验强 32 字节主密钥（包括拦截 base64 编码的弱密钥）
+	cfgWeak := &Config{AppEnv: "demo"}
+	cfgWeak.Blockchain.Mode = "fabric"
+	// base64("MedTrustMasterKeyAES256GCM2026!") -> 弱密钥经过 base64 伪装也必须被拦截
+	cfgWeak.Security.AESMasterKey = "base64:TWVkVHJ1c3RNYXN0ZXJLZXlBRVMyNTZHQ00yMDI2IQ=="
+	if err := cfgWeak.Validate(); err == nil {
+		t.Fatalf("fabric 模式下使用 base64 伪装的已知弱主密钥应被拒绝")
+	}
+
+	// 2. 低熵重复字节密钥（全 0x41）应被拒绝
+	cfgLowEntropy := &Config{AppEnv: "demo"}
+	cfgLowEntropy.Blockchain.Mode = "fabric"
+	cfgLowEntropy.Security.AESMasterKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	if err := cfgLowEntropy.Validate(); err == nil {
+		t.Fatalf("fabric 模式下低熵重复字节主密钥应被拒绝")
+	}
+
+	// 3. 错误风险阈值 (Low >= High 或 >100 或负数) 必须拦截
+	cfgBadThreshold := &Config{AppEnv: "demo"}
+	cfgBadThreshold.Blockchain.Mode = "fabric"
+	cfgBadThreshold.Security.AESMasterKey = "k7R9vX2mL4pQ8sY1wZ3bN5cE7tH9uI0j"
+	cfgBadThreshold.Risk.LowThreshold = 70
+	cfgBadThreshold.Risk.HighThreshold = 60
+	if err := cfgBadThreshold.Validate(); err == nil {
+		t.Fatalf("LowThreshold >= HighThreshold 应被 Validate() 拦截")
+	}
+
+	// 4. 非法 AESPreviousMasterKey 长度应被拦截
+	cfgBadPrev := &Config{AppEnv: "production"}
+	cfgBadPrev.Server.JWTSecret = "c3VwZXJfc2VjdXJlX2p3dF9zZWNyZXRfa2V5XzIwMjZfcHJvZA=="
+	cfgBadPrev.Security.AESMasterKey = "k7R9vX2mL4pQ8sY1wZ3bN5cE7tH9uI0j"
+	cfgBadPrev.Security.AESPreviousMasterKey = "too-short-prev-key"
+	cfgBadPrev.Database.DSN = "medtrust_app:StrongP@ssw0rd2026!@tcp(10.0.0.5:3306)/medtrust_prod"
+	if err := cfgBadPrev.Validate(); err == nil {
+		t.Fatalf("非 32 字节的 AESPreviousMasterKey 应被 Validate() 拦截")
+	}
+
+	// 5. 合法强主密钥 + 合法旧主密钥 + 合法阈值 -> 通过且可解析 GetAESPreviousMasterKey
+	cfgGood := &Config{AppEnv: "demo"}
+	cfgGood.Blockchain.Mode = "fabric"
+	cfgGood.Security.AESMasterKey = "k7R9vX2mL4pQ8sY1wZ3bN5cE7tH9uI0j"
+	cfgGood.Security.AESPreviousMasterKey = "p9M3qT6xR2wV8yC4zB1nH5kJ7dF0gL2s"
+	cfgGood.Risk.LowThreshold = 30
+	cfgGood.Risk.HighThreshold = 60
+	if err := cfgGood.Validate(); err != nil {
+		t.Fatalf("合法 fabric 加密配置应校验通过，实际报错: %v", err)
+	}
+	if prev := cfgGood.GetAESPreviousMasterKey(); string(prev) != "p9M3qT6xR2wV8yC4zB1nH5kJ7dF0gL2s" {
+		t.Fatalf("GetAESPreviousMasterKey 返回值异常: %q", string(prev))
+	}
+}

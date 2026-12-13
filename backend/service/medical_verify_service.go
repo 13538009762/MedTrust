@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -254,6 +255,16 @@ func (s *MedicalService) VerifyRecordDetailed(r *model.MedicalRecord) *VerifyRec
 			if f.IPFSCID != "" {
 				_, decHash, decErr := s.DecryptFileAndComputeHashVerified(r, f, true)
 				if decErr != nil {
+					if errors.Is(decErr, crypto.ErrKEKMismatch) {
+						r.CurrentHash = ComputeRecordHashV2(r)
+						r.IsTampered = false
+						r.Verified = false
+						detail.FileStagePassed = false
+						detail.LocalFileHash = "KEK_MISMATCH"
+						detail.FileStageDetail = fmt.Sprintf("【密钥轮转提示】附件 %s 的信封 KEK 标识与当前配置主密钥不匹配，请配置 AES_PREVIOUS_MASTER_KEY 或执行 rekey 轮转（非数据篡改）", f.FileName)
+						r.TamperReason = ""
+						return detail
+					}
 					r.CurrentHash = ComputeRecordHashV2(r)
 					r.IsTampered = true
 					r.Verified = false

@@ -719,3 +719,134 @@ func TestUploadRecord_TransactionalOutboxPreservesIPFSOnChainFailure(t *testing.
 		t.Fatalf("expected durable Outbox ConsistencyTask to exist in DB: %v", err)
 	}
 }
+
+func TestVerifyRecord_KEKMismatchNotLabeledTamperedAndRolloverPasses(t *testing.T) {
+	cfg, err := config.LoadConfig("../config/config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	_, err = repository.InitDB()
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	service.InitMedicalService("mock", cfg.IPFS.APIURL, t.TempDir())
+	origBC := blockchain.DefaultService
+	blockchain.InitBlockchainService(t.TempDir(), blockchain.FabricGatewayConfig{Mode: "local"})
+	t.Cleanup(func() {
+		blockchain.DefaultService = origBC
+	})
+
+	origKey := config.AppConfig.Security.AESMasterKey
+	origPrev := config.AppConfig.Security.AESPreviousMasterKey
+	t.Cleanup(func() {
+		config.AppConfig.Security.AESMasterKey = origKey
+		config.AppConfig.Security.AESPreviousMasterKey = origPrev
+	})
+
+	keyOld := "k7R9vX2mL4pQ8sY1wZ3bN5cE7tH9uI0j"
+	keyNew := "p9M3qT6xR2wV8yC4zB1nH5kJ7dF0gL2s"
+	config.AppConfig.Security.AESMasterKey = keyOld
+	config.AppConfig.Security.AESPreviousMasterKey = ""
+
+	recNo := fmt.Sprintf("REC_KEK_MISMATCH_%d", time.Now().UnixNano())
+	plain := []byte("%PDF-1.4 KEK rollover test document")
+	cipherData, encDEK, ivNonce, fileHash, err := crypto.EncryptMedicalFile(plain, 4, recNo, []byte(keyOld))
+	if err != nil {
+		t.Fatalf("EncryptMedicalFile failed: %v", err)
+	}
+	cid, err := service.DefaultMedicalService.GetIPFSService().Add(cipherData)
+	if err != nil {
+		t.Fatalf("IPFS Add failed: %v", err)
+	}
+
+	rec := model.MedicalRecord{
+		RecordNo:       recNo,
+		PatientID:      4,
+		DoctorID:       2,
+		HospitalID:     1,
+		DataType:       "EMR",
+		EncounterType:  "OUTPATIENT",
+		DepartmentName: "心内科",
+		Diagnosis:      "主密钥轮转不误标篡改测试",
+		Status:         "COMPLETED",
+		SyncStatus:     service.SyncStatusCompleted,
+		IntegrityStatus: "VERIFIED",
+		CreatedAt:      time.Now().Truncate(time.Second),
+	}
+	if err := repository.DB.Create(&rec).Error; err != nil {
+		t.Fatalf("create record failed: %v", err)
+	}
+	f := model.MedicalFile{
+		RecordID: rec.ID, FileName: "kek_test.pdf", FileType: "pdf",
+		IPFSCID: cid, FileHash: fileHash, EncryptedDEK: encDEK, IVNonce: ivNonce,
+	}
+	repository.DB.Create(&f)
+	t.Cleanup(func() {
+		repository.DB.Unscoped().Where("record_id = ?", rec.ID).Delete(&model.MedicalFile{})
+		repository.DB.Unscoped().Delete(&model.MedicalRecord{}, rec.ID)
+	})
+
+	rec.Files = []model.MedicalFile{f}
+	clinicalHash := service.ComputeRecordHash(&rec)
+	txID, h, err := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", recNo, map[string]interface{}{
+		"record_no":     recNo,
+		"patient_id":    rec.PatientID,
+		"doctor_id":     rec.DoctorID,
+		"hospital_id":   rec.HospitalID,
+		"cid":           cid,
+		"file_hash":     fileHash,
+		"clinical_hash": clinicalHash,
+	})
+	if err != nil {
+		t.Fatalf("CommitAsset failed: %v", err)
+	}
+	repository.DB.Model(&rec).Updates(map[string]interface{}{"fabric_tx_id": txID, "block_height": h})
+
+	// 1. 切换主密钥为 keyNew，但未配置 AESPreviousMasterKey -> KEK 失配不得误标为 TAMPERED
+	config.AppConfig.Security.AESMasterKey = keyNew
+	config.AppConfig.Security.AESPreviousMasterKey = ""
+
+	res, err := service.DefaultVerificationService.Verify(rec.ID)
+	if err != nil {
+		t.Fatalf("Verify returned error: %v", err)
+	}
+	if res.Verified {
+		t.Fatalf("expected Verified=false when KEK mismatches")
+	}
+	if len(res.Stages) == 0 || res.Stages[0].LocalVal != "KEK_MISMATCH" {
+		t.Fatalf("expected stage1 LocalVal=KEK_MISMATCH, got %+v", res.Stages)
+	}
+	var dbCheck model.MedicalRecord
+	repository.DB.First(&dbCheck, rec.ID)
+	if dbCheck.IntegrityStatus == "TAMPERED" {
+		t.Fatalf("【严重误报】KEK 失配将病历误标为 IntegrityStatus=TAMPERED")
+	}
+
+	// 2. 配置 AESPreviousMasterKey=keyOld 后平滑回退验真 100% 通过
+	config.AppConfig.Security.AESPreviousMasterKey = keyOld
+	resOK, err := service.DefaultVerificationService.Verify(rec.ID)
+	if err != nil || !resOK.Verified {
+		t.Fatalf("配置 AESPreviousMasterKey 后预期验真通过，实际 verified=%v msg=%s err=%v", resOK.Verified, resOK.Message, err)
+	}
+}
+
+func TestDecryptFile_RejectsEmptyRecordNoWeakDerivationFallback(t *testing.T) {
+	cfg, _ := config.LoadConfig("../config/config.yaml")
+	service.InitMedicalService("mock", cfg.IPFS.APIURL, t.TempDir())
+	recNo := fmt.Sprintf("REC_NO_EMPTY_FALLBACK_%d", time.Now().UnixNano())
+	// 用空 recordNo 弱派生的遗留密文不得被真实病历 recNo 误解密放行
+	weakPack, _, err := crypto.EncryptRecordFile([]byte("WEAK_EMPTY_RECORD_NO_CIPHER"), 4, "")
+	if err != nil {
+		t.Fatalf("EncryptRecordFile failed: %v", err)
+	}
+	cid, err := service.DefaultMedicalService.GetIPFSService().Add(weakPack)
+	if err != nil {
+		t.Fatalf("IPFS Add failed: %v", err)
+	}
+	rec := &model.MedicalRecord{PatientID: 4, RecordNo: recNo}
+	f := &model.MedicalFile{IPFSCID: cid, FileName: "weak.bin"}
+	if _, _, decErr := service.DefaultMedicalService.DecryptFileAndComputeHash(rec, f); decErr == nil {
+		t.Fatalf("【安全漏洞】DecryptFileAndComputeHash 仍回退至 recordNo=\"\" 弱派生解密")
+	}
+}

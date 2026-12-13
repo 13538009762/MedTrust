@@ -7,7 +7,11 @@ import (
 	"time"
 )
 
-const defaultMaxCacheEntries = 20000
+const (
+	defaultMaxCacheEntries         = 20000
+	defaultMaxSecurityCacheEntries = 50000
+	defaultMaxTicketCacheEntries   = 20000
+)
 
 type memoryCacheItem struct {
 	val      interface{}
@@ -73,7 +77,22 @@ func NewMemoryCacheWithCap(cleanInterval time.Duration, maxEntries int) *MemoryC
 	return c
 }
 
-var DefaultCache = NewMemoryCache(1 * time.Minute)
+var (
+	// DefaultCache 保留用于通用低敏感缓存及向后兼容
+	DefaultCache = NewMemoryCache(1 * time.Minute)
+	// SecurityCache 专用高安全域内存池：仅存放 JWT 黑名单、用户封禁状态、改密时间戳、密钥锁定记录，
+	// 与一次性票据池严格物理隔离，防止高并发刷 Ticket 挤出黑名单或锁号状态。
+	SecurityCache = NewMemoryCacheWithCap(1*time.Minute, defaultMaxSecurityCacheEntries)
+	// TicketCache 专用普通一次性票据池：仅存放短时 SSE/附件接入票据。
+	TicketCache = NewMemoryCacheWithCap(1*time.Minute, defaultMaxTicketCacheEntries)
+)
+
+// CloseAllCaches 优雅关闭所有全局内存缓存清理协程
+func CloseAllCaches() {
+	DefaultCache.Close()
+	SecurityCache.Close()
+	TicketCache.Close()
+}
 
 func (c *MemoryCache) Len() int {
 	c.mu.RLock()

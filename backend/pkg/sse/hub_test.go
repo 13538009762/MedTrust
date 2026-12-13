@@ -37,3 +37,45 @@ func TestHub_CloseAllClosesChannelsAndAllowsSafeUnsubscribe(t *testing.T) {
 		t.Fatalf("expected Subscribe to return nil after CloseAll")
 	}
 }
+
+func TestHub_DisconnectUserClosesOnlyTargetUserConnections(t *testing.T) {
+	hub := &Hub{
+		clients: make(map[uint64]map[chan NotifyEvent]bool),
+	}
+
+	chA1 := hub.Subscribe(201)
+	chA2 := hub.Subscribe(201)
+	chB := hub.Subscribe(202)
+	if chA1 == nil || chA2 == nil || chB == nil {
+		t.Fatalf("expected non-nil channels")
+	}
+
+	closed := hub.DisconnectUser(201)
+	if closed != 2 {
+		t.Fatalf("expected 2 connections closed for user 201, got %d", closed)
+	}
+	if hub.OnlineCount() != 1 {
+		t.Fatalf("expected OnlineCount=1 remaining, got %d", hub.OnlineCount())
+	}
+	if _, ok := <-chA1; ok {
+		t.Fatalf("expected chA1 closed")
+	}
+	if _, ok := <-chA2; ok {
+		t.Fatalf("expected chA2 closed")
+	}
+	// Unsubscribe after DisconnectUser must be safe (no double-close panic)
+	hub.Unsubscribe(201, chA1)
+	hub.Unsubscribe(201, chA2)
+
+	// Other user's connection must still receive events
+	hub.Publish(202, NotifyEvent{Type: "ping", Title: "still-alive"})
+	select {
+	case ev, ok := <-chB:
+		if !ok || ev.Type != "ping" {
+			t.Fatalf("expected user 202 channel to stay open and receive event, got ok=%v ev=%+v", ok, ev)
+		}
+	default:
+		t.Fatalf("expected event on user 202 channel")
+	}
+	hub.Unsubscribe(202, chB)
+}

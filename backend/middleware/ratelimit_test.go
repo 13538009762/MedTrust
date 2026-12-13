@@ -81,3 +81,50 @@ func TestMemoryRateLimiter_BoundedBucketsAndStop(t *testing.T) {
 		t.Fatalf("rate limiter bucket map exceeded cap %d: got %d", maxRateLimitBuckets, bucketLen)
 	}
 }
+
+func TestMemoryRateLimiter_EvictsLowestCountPreservesHotBucket(t *testing.T) {
+	limiter := NewMemoryRateLimiter(3, time.Minute)
+	defer limiter.Stop()
+
+	attackerIP := "203.0.113.99"
+	// 攻击者先触发限流 (count=3)，且其 resetTime 比后续喷洒的假 IP 更早
+	for i := 0; i < 3; i++ {
+		if ok, _, _ := limiter.Allow(attackerIP); !ok {
+			t.Fatalf("initial request %d should be allowed", i+1)
+		}
+	}
+	if ok, _, _ := limiter.Allow(attackerIP); ok {
+		t.Fatalf("4th request from attacker should be blocked")
+	}
+
+	// 喷洒超过 maxRateLimitBuckets 个低频(count=1)假 IP 试图通过淘汰最早过期桶洗白自身限流状态
+	for i := 0; i < maxRateLimitBuckets+100; i++ {
+		decoyIP := fmt.Sprintf("198.%d.%d.%d", (i>>16)&0xff, (i>>8)&0xff, i&0xff)
+		limiter.Allow(decoyIP)
+	}
+
+	// 高频已封禁攻击者桶不得被低频新桶淘汰
+	if ok, _, _ := limiter.Allow(attackerIP); ok {
+		t.Fatalf("【安全漏洞】高频受限 IP 桶被大量低频假 IP 驱逐，导致限流被绕过")
+	}
+}
+
+func TestMemoryRateLimiter_IPv6Prefix64Normalization(t *testing.T) {
+	limiter := NewMemoryRateLimiter(2, time.Minute)
+	defer limiter.Stop()
+
+	if ok, _, _ := limiter.Allow("2001:db8:abcd:0012::1"); !ok {
+		t.Fatalf("IPv6 #1 should pass")
+	}
+	if ok, _, _ := limiter.Allow("2001:db8:abcd:0012::2"); !ok {
+		t.Fatalf("IPv6 #2 should pass")
+	}
+	// 同一个 /64 子网下更换低 64 位主机地址仍应共享限流桶并被 429 拦截
+	if ok, _, _ := limiter.Allow("2001:db8:abcd:0012:ffff:ffff:ffff:9999"); ok {
+		t.Fatalf("【安全漏洞】同一 IPv6 /64 子网切换主机后缀绕过了限流器")
+	}
+	// 不同 /64 子网不受影响
+	if ok, _, _ := limiter.Allow("2001:db8:abcd:0013::1"); !ok {
+		t.Fatalf("不同 IPv6 /64 子网应独立计数并放行")
+	}
+}

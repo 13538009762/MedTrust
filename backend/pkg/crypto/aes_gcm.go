@@ -173,12 +173,128 @@ func DecryptRecordFileWithSecret(ciphertextPack []byte, patientID uint64, record
 	return DecryptAES256GCM(key, iv, ciphertext, aad)
 }
 
+// ErrKEKMismatch 表示信封 DEK 标注的主密钥标识 (kek_id) 与当前配置的任何主密钥均不匹配
+// （通常发生在主密钥轮转期间尚未配置 AES_PREVIOUS_MASTER_KEY 或未执行 rekey，而非密文被篡改）。
+var ErrKEKMismatch = errors.New("envelope KEK mismatch")
+
+// ComputeKEKID 基于域分离 SHA-256 计算 32 字节主密钥的 8 位十六进制稳定标识（不泄露密钥明文）
+func ComputeKEKID(masterKey []byte) string {
+	h := sha256.New()
+	h.Write([]byte("MedTrust:KEKID:v2:"))
+	h.Write(masterKey)
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:4])
+}
+
+// ExtractDEKKeyID 解析 v2:<kek_id>:<base64> 格式的加密 DEK，返回 kek_id 及是否为 v2 格式
+func ExtractDEKKeyID(encryptedDEK string) (string, bool) {
+	if !strings.HasPrefix(encryptedDEK, "v2:") {
+		return "", false
+	}
+	parts := strings.SplitN(encryptedDEK, ":", 3)
+	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+		return "", false
+	}
+	return parts[1], true
+}
+
 // BuildAAD 构造绑定患者ID与病历编号的附加认证数据 (防密文替换重放攻击)
 func BuildAAD(patientID uint64, recordNo string) []byte {
 	return []byte(fmt.Sprintf("patient:%d|record:%s", patientID, recordNo))
 }
 
-// EncryptMedicalFile 生成随机 256-bit DEK 与 96-bit IV，执行带 AAD 的 AES-256-GCM 信封加密模式 (大论文 4.2.1 节核心算法)
+func sealDEKWithAAD(dek, aad, masterKey []byte) (string, error) {
+	if len(masterKey) != 32 {
+		return "", errors.New("masterKey must be 32 bytes for AES-256")
+	}
+	masterBlock, err := aes.NewCipher(masterKey)
+	if err != nil {
+		return "", err
+	}
+	masterGCM, err := cipher.NewGCM(masterBlock)
+	if err != nil {
+		return "", err
+	}
+	dekNonce := make([]byte, 12)
+	if _, err = io.ReadFull(rand.Reader, dekNonce); err != nil {
+		return "", err
+	}
+	sealedDEK := masterGCM.Seal(dekNonce, dekNonce, dek, aad) // 前12字节存dekNonce，绑定患者/病历AAD防跨病历DEK替换
+	return fmt.Sprintf("v2:%s:%s", ComputeKEKID(masterKey), base64.StdEncoding.EncodeToString(sealedDEK)), nil
+}
+
+func unsealDEKWithKeys(encryptedDEK string, aad []byte, masterKey, previousMasterKey []byte) ([]byte, error) {
+	if len(masterKey) != 32 {
+		return nil, errors.New("masterKey must be 32 bytes for AES-256")
+	}
+
+	if strings.HasPrefix(encryptedDEK, "v2:") {
+		parts := strings.SplitN(encryptedDEK, ":", 3)
+		if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+			return nil, errors.New("invalid v2 encrypted DEK format")
+		}
+		kekID := parts[1]
+		sealedDEK, err := base64.StdEncoding.DecodeString(parts[2])
+		if err != nil || len(sealedDEK) < 12+16 {
+			return nil, errors.New("invalid v2 encrypted DEK payload")
+		}
+
+		var selectedKey []byte
+		primaryID := ComputeKEKID(masterKey)
+		if kekID == primaryID {
+			selectedKey = masterKey
+		} else if len(previousMasterKey) == 32 && kekID == ComputeKEKID(previousMasterKey) {
+			selectedKey = previousMasterKey
+		} else {
+			return nil, fmt.Errorf("%w: encrypted DEK requires kek_id=%s, active kek_id=%s", ErrKEKMismatch, kekID, primaryID)
+		}
+
+		masterBlock, err := aes.NewCipher(selectedKey)
+		if err != nil {
+			return nil, err
+		}
+		masterGCM, err := cipher.NewGCM(masterBlock)
+		if err != nil {
+			return nil, err
+		}
+		dek, err := masterGCM.Open(nil, sealedDEK[:12], sealedDEK[12:], aad)
+		if err != nil {
+			return nil, fmt.Errorf("failed to unseal v2 DEK (possible cross-record swap or AAD mismatch): %w", err)
+		}
+		return dek, nil
+	}
+
+	// 向下兼容历史 v1 信封 DEK（裸 Base64，无 v2: 前缀，nil AAD），并支持双密钥平滑回退
+	sealedDEK, err := base64.StdEncoding.DecodeString(encryptedDEK)
+	if err != nil || len(sealedDEK) < 12+16 {
+		return nil, errors.New("invalid encrypted DEK")
+	}
+	tryKeys := [][]byte{masterKey}
+	if len(previousMasterKey) == 32 {
+		tryKeys = append(tryKeys, previousMasterKey)
+	}
+	var lastErr error
+	for _, k := range tryKeys {
+		masterBlock, bErr := aes.NewCipher(k)
+		if bErr != nil {
+			lastErr = bErr
+			continue
+		}
+		masterGCM, gErr := cipher.NewGCM(masterBlock)
+		if gErr != nil {
+			lastErr = gErr
+			continue
+		}
+		dek, oErr := masterGCM.Open(nil, sealedDEK[:12], sealedDEK[12:], nil)
+		if oErr == nil {
+			return dek, nil
+		}
+		lastErr = oErr
+	}
+	return nil, fmt.Errorf("failed to unseal DEK: %w", lastErr)
+}
+
+// EncryptMedicalFile 生成随机 256-bit DEK 与 96-bit IV，执行带 AAD 的 AES-256-GCM 信封加密模式 (v2:<kek_id>:<base64> 绑定 DEK AAD)
 func EncryptMedicalFile(plainData []byte, patientID uint64, recordNo string, masterKey []byte) (cipherData []byte, encryptedDEK string, ivBase64 string, fileHash string, err error) {
 	if len(masterKey) != 32 {
 		return nil, "", "", "", errors.New("masterKey must be 32 bytes for AES-256")
@@ -186,8 +302,9 @@ func EncryptMedicalFile(plainData []byte, patientID uint64, recordNo string, mas
 	// 1. 计算原始明文 SHA-256
 	fileHash = ComputeSHA256(plainData)
 
-	// 2. 生成 32 字节随机 DEK 与 12 字节随机 Nonce (IV)
+	// 2. 生成 32 字节随机 DEK 与 12 字节随机 Nonce (IV)，返回前强制清零内存中的明文 DEK
 	dek := make([]byte, 32)
+	defer clear(dek)
 	if _, err = io.ReadFull(rand.Reader, dek); err != nil {
 		return
 	}
@@ -208,54 +325,39 @@ func EncryptMedicalFile(plainData []byte, patientID uint64, recordNo string, mas
 	aad := BuildAAD(patientID, recordNo)
 	cipherData = aesGCM.Seal(nil, iv, plainData, aad)
 
-	// 4. 使用 MasterKey 加密保护 DEK (信封加密)
-	masterBlock, err := aes.NewCipher(masterKey)
+	// 4. 使用 MasterKey + 同源 AAD 封装保护 DEK (v2:<kek_id>:<base64>)
+	encryptedDEK, err = sealDEKWithAAD(dek, aad, masterKey)
 	if err != nil {
-		return
+		return nil, "", "", "", err
 	}
-	masterGCM, err := cipher.NewGCM(masterBlock)
-	if err != nil {
-		return
-	}
-	dekNonce := make([]byte, 12)
-	if _, err = io.ReadFull(rand.Reader, dekNonce); err != nil {
-		return
-	}
-	sealedDEK := masterGCM.Seal(dekNonce, dekNonce, dek, nil) // 前12字节存dekNonce
 
-	encryptedDEK = base64.StdEncoding.EncodeToString(sealedDEK)
 	ivBase64 = base64.StdEncoding.EncodeToString(iv)
 	return cipherData, encryptedDEK, ivBase64, fileHash, nil
 }
 
 // DecryptMedicalFile 解封 DEK 并校验 AAD 与 AuthTag，还原病历明文
 func DecryptMedicalFile(cipherData []byte, encryptedDEK string, ivBase64 string, patientID uint64, recordNo string, masterKey []byte) ([]byte, error) {
+	return DecryptMedicalFileWithKeys(cipherData, encryptedDEK, ivBase64, patientID, recordNo, masterKey, nil)
+}
+
+// DecryptMedicalFileWithKeys 支持双主密钥平滑轮转窗口（主密钥优先，必要时回退 previousMasterKey）并校验 DEK/密文双层 AAD
+func DecryptMedicalFileWithKeys(cipherData []byte, encryptedDEK string, ivBase64 string, patientID uint64, recordNo string, masterKey []byte, previousMasterKey []byte) ([]byte, error) {
 	if len(masterKey) != 32 {
 		return nil, errors.New("masterKey must be 32 bytes for AES-256")
-	}
-	sealedDEK, err := base64.StdEncoding.DecodeString(encryptedDEK)
-	if err != nil || len(sealedDEK) < 12+16 {
-		return nil, errors.New("invalid encrypted DEK")
 	}
 	iv, err := base64.StdEncoding.DecodeString(ivBase64)
 	if err != nil {
 		return nil, errors.New("invalid IV nonce")
 	}
 
-	// 1. 解封 DEK
-	masterBlock, err := aes.NewCipher(masterKey)
+	aad := BuildAAD(patientID, recordNo)
+
+	// 1. 解封 DEK（v2 强校验 kek_id 与 BuildAAD；v1 兼容历史存量密文），离开作用域后立即清零明文 DEK
+	dek, err := unsealDEKWithKeys(encryptedDEK, aad, masterKey, previousMasterKey)
 	if err != nil {
 		return nil, err
 	}
-	masterGCM, err := cipher.NewGCM(masterBlock)
-	if err != nil {
-		return nil, err
-	}
-	dekNonce := sealedDEK[:12]
-	dek, err := masterGCM.Open(nil, dekNonce, sealedDEK[12:], nil)
-	if err != nil {
-		return nil, errors.New("failed to unseal DEK: " + err.Error())
-	}
+	defer clear(dek)
 
 	// 2. 使用 DEK + IV + AAD 解密密文并验证 GCM AuthTag
 	block, err := aes.NewCipher(dek)
@@ -269,7 +371,6 @@ func DecryptMedicalFile(cipherData []byte, encryptedDEK string, ivBase64 string,
 	if len(iv) != aesGCM.NonceSize() {
 		return nil, fmt.Errorf("invalid IV nonce length: got %d, want %d", len(iv), aesGCM.NonceSize())
 	}
-	aad := BuildAAD(patientID, recordNo)
 	plainData, err := aesGCM.Open(nil, iv, cipherData, aad)
 	if err != nil {
 		return nil, errors.New("ciphertext authentication failed (possible tampering or AAD mismatch)")
@@ -277,14 +378,45 @@ func DecryptMedicalFile(cipherData []byte, encryptedDEK string, ivBase64 string,
 	return plainData, nil
 }
 
-// RewrapDEK 用新主密钥重新封装旧主密钥加密的 DEK (信封加密密匙轮转，零密文搬运热轮换)
+// VerifyDEKWithAAD 校验给定加密 DEK 能否使用指定主密钥与病历 AAD 正确解封（用于 rekey 落库前自检与幂等校验）
+func VerifyDEKWithAAD(encryptedDEK string, patientID uint64, recordNo string, masterKey []byte) error {
+	dek, err := unsealDEKWithKeys(encryptedDEK, BuildAAD(patientID, recordNo), masterKey, nil)
+	if err != nil {
+		return err
+	}
+	defer clear(dek)
+	if len(dek) != 32 {
+		return fmt.Errorf("unsealed DEK length invalid: %d", len(dek))
+	}
+	return nil
+}
+
+// RewrapDEKWithAAD 使用新主密钥将历史 v1 或旧 v2 DEK 重封装为绑定 BuildAAD(patientID, recordNo) 的 v2:<kek_id>:<base64> 信封
+func RewrapDEKWithAAD(oldEncryptedDEK string, patientID uint64, recordNo string, oldMasterKey, newMasterKey []byte) (string, error) {
+	if len(oldMasterKey) != 32 || len(newMasterKey) != 32 {
+		return "", errors.New("master keys must be exactly 32 bytes for AES-256")
+	}
+	aad := BuildAAD(patientID, recordNo)
+	dek, err := unsealDEKWithKeys(oldEncryptedDEK, aad, oldMasterKey, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to unseal DEK with old master key: %w", err)
+	}
+	defer clear(dek)
+
+	return sealDEKWithAAD(dek, aad, newMasterKey)
+}
+
+// RewrapDEK 用新主密钥重新封装历史 v1 DEK (信封加密密匙轮转；v2 AAD 信封请改用 RewrapDEKWithAAD)
 func RewrapDEK(oldEncryptedDEK string, oldMasterKey, newMasterKey []byte) (string, error) {
+	if strings.HasPrefix(oldEncryptedDEK, "v2:") {
+		return "", errors.New("v2 AAD-bound DEK requires RewrapDEKWithAAD(oldEncryptedDEK, patientID, recordNo, oldKey, newKey)")
+	}
 	if len(oldMasterKey) != 32 || len(newMasterKey) != 32 {
 		return "", errors.New("master keys must be exactly 32 bytes for AES-256")
 	}
 	sealedDEK, err := base64.StdEncoding.DecodeString(oldEncryptedDEK)
-	if err != nil || len(sealedDEK) < 12 {
-		return "", errors.New("invalid encrypted DEK: decode failed or length < 12")
+	if err != nil || len(sealedDEK) < 12+16 {
+		return "", errors.New("invalid encrypted DEK: decode failed or length < 28")
 	}
 
 	// 1. 使用旧主密钥解开 DEK
@@ -301,6 +433,7 @@ func RewrapDEK(oldEncryptedDEK string, oldMasterKey, newMasterKey []byte) (strin
 	if err != nil {
 		return "", fmt.Errorf("failed to unseal DEK with old master key: %w", err)
 	}
+	defer clear(dek)
 
 	// 2. 生成全新 12 字节 Nonce 并用新主密钥重新封装 DEK
 	newBlock, err := aes.NewCipher(newMasterKey)

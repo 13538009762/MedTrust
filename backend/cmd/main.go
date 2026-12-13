@@ -144,7 +144,7 @@ func main() {
 		_ = closer.Close()
 	}
 	repository.CloseRedis()
-	repository.DefaultCache.Close()
+	repository.CloseAllCaches()
 	if repository.DB != nil {
 		if sqlDB, err := repository.DB.DB(); err == nil {
 			_ = sqlDB.Close()

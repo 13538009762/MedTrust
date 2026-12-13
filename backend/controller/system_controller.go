@@ -14,6 +14,7 @@ import (
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/pkg/security"
+	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
@@ -137,6 +138,9 @@ func (ctrl *SystemController) UpdateUserStatus(c *gin.Context) {
 
 	u.Status = status
 	_ = repository.DefaultUserRepository.UpdateStatus(u.ID, status)
+	if status == "DISABLED" {
+		sse.Default.DisconnectUser(u.ID)
+	}
 
 	if service.DefaultAuditService != nil {
 		service.DefaultAuditService.Log(c.GetUint64("user_id"), "UPDATE_USER_STATUS", "USER", u.UserNo, u.HospitalID, "SUCCESS", "LOW", c.ClientIP())
@@ -188,6 +192,7 @@ func (ctrl *SystemController) ResetUserPassword(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "重置密码失败: " + err.Error()})
 		return
 	}
+	sse.Default.DisconnectUser(u.ID)
 
 	if service.DefaultAuditService != nil {
 		service.DefaultAuditService.Log(c.GetUint64("user_id"), "RESET_PASSWORD", "USER", u.UserNo, u.HospitalID, "SUCCESS", "MEDIUM", c.ClientIP())

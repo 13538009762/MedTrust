@@ -3,14 +3,43 @@ package middleware
 import (
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"medtrust-backend/model"
 )
+
+// normalizeRateLimitIP 归一化限流客户端 IP：
+// - IPv4 归一化为标准点分十进制；
+// - IPv6 归一化至 /64 前缀子网，防止攻击者在单段 IPv6 /64 分配内轮换低 64 位主机后缀绕过限流。
+func normalizeRateLimitIP(rawIP string) string {
+	s := strings.TrimSpace(rawIP)
+	if s == "" {
+		return "unknown"
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+		s = host
+	}
+	s = strings.TrimPrefix(strings.TrimSuffix(s, "]"), "[")
+	parsed := net.ParseIP(s)
+	if parsed == nil {
+		return s
+	}
+	if ip4 := parsed.To4(); ip4 != nil {
+		return ip4.String()
+	}
+	ip6 := parsed.To16()
+	if ip6 != nil {
+		masked := ip6.Mask(net.CIDRMask(64, 128))
+		return masked.String() + "/64"
+	}
+	return s
+}
 
 const maxRateLimitBuckets = 10000
 
@@ -94,6 +123,8 @@ func (limiter *MemoryRateLimiter) Stop() {
 }
 
 func (limiter *MemoryRateLimiter) Allow(ip string) (bool, int, time.Duration) {
+	ip = normalizeRateLimitIP(ip)
+
 	limiter.mu.Lock()
 	defer limiter.mu.Unlock()
 
@@ -102,7 +133,7 @@ func (limiter *MemoryRateLimiter) Allow(ip string) (bool, int, time.Duration) {
 
 	if !exists || now.After(b.resetTime) {
 		if !exists && len(limiter.buckets) >= maxRateLimitBuckets {
-			// 先清扫已过期条目；仍满时单次批量淘汰 5% 最早过期的桶，避免 O(N^2) 退化并防止内存膨胀
+			// 先清扫已过期条目；仍满时优先淘汰低频桶（保护高频/已触顶限流桶不被假 IP 洪水驱逐洗白）
 			for k, item := range limiter.buckets {
 				if now.After(item.resetTime) {
 					delete(limiter.buckets, k)
@@ -111,13 +142,17 @@ func (limiter *MemoryRateLimiter) Allow(ip string) (bool, int, time.Duration) {
 			if len(limiter.buckets) >= maxRateLimitBuckets {
 				type kv struct {
 					ip    string
+					count int
 					reset time.Time
 				}
 				items := make([]kv, 0, len(limiter.buckets))
 				for k, item := range limiter.buckets {
-					items = append(items, kv{ip: k, reset: item.resetTime})
+					items = append(items, kv{ip: k, count: item.count, reset: item.resetTime})
 				}
 				sort.Slice(items, func(i, j int) bool {
+					if items[i].count != items[j].count {
+						return items[i].count < items[j].count
+					}
 					return items[i].reset.Before(items[j].reset)
 				})
 				evictBatch := maxRateLimitBuckets / 20

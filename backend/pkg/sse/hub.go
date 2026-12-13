@@ -113,6 +113,29 @@ func (h *Hub) OnlineCount() int {
 	return h.totalConns
 }
 
+// DisconnectUser 主动断开指定用户的全部活跃 SSE 长连接（用于封号、改密、重置密码、登出等会话吊销场景）
+func (h *Hub) DisconnectUser(userID uint64) int {
+	if userID == 0 {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	userClients, ok := h.clients[userID]
+	if !ok {
+		return 0
+	}
+	disconnected := 0
+	for ch := range userClients {
+		delete(userClients, ch)
+		h.totalConns--
+		close(ch)
+		disconnected++
+	}
+	delete(h.clients, userID)
+	return disconnected
+}
+
 // CloseAll 优雅关闭全部活跃 SSE 连接（在停机时先唤醒并断开长连接处理器，防止 http.Server.Shutdown 阻塞超时）
 func (h *Hub) CloseAll() {
 	h.mu.Lock()
