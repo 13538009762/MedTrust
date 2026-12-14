@@ -3,6 +3,7 @@ package repository
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"medtrust-backend/model"
@@ -339,20 +340,82 @@ func IsAuthorizationNewerThan(a, priv model.Authorization) bool {
 	return a.ID > priv.ID
 }
 
+// ListActiveAuthorizationsForDoctorAtTime 医生视角（按时间点过滤有效授权，可选患者下推）
+func (r *AuthPolicyRepository) ListActiveAuthorizationsForDoctorAtTime(doctorID, hospitalID, patientID uint64, atTime time.Time) ([]model.Authorization, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	query := DB.Model(&model.Authorization{}).
+		Where("status = 'ACTIVE' AND start_time <= ? AND end_time > ?", atTime, atTime).
+		Where("(auth_target_type = 'DOCTOR' AND auth_target_id = ?) OR (auth_target_type = 'HOSPITAL' AND auth_target_id = ?) OR auth_target_type = 'ALL_DOCTORS'",
+			doctorID, hospitalID)
+	if patientID > 0 {
+		query = query.Where("patient_id = ?", patientID)
+	}
+	var list []model.Authorization
+	err := query.Order("created_at DESC, id DESC").Find(&list).Error
+	return list, err
+}
+
+// ListActiveAuthorizationsForDoctorByPatients 医生视角按当前页患者集合 SQL 下推 (patient_id IN (?)) 精准加载活跃授权，避免全表扫描
+func (r *AuthPolicyRepository) ListActiveAuthorizationsForDoctorByPatients(doctorID, hospitalID uint64, patientIDs []uint64, atTime time.Time) ([]model.Authorization, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	if len(patientIDs) == 0 {
+		return []model.Authorization{}, nil
+	}
+	var list []model.Authorization
+	err := DB.Model(&model.Authorization{}).
+		Where("patient_id IN ? AND status = 'ACTIVE' AND start_time <= ? AND end_time > ?", patientIDs, atTime, atTime).
+		Where("(auth_target_type = 'DOCTOR' AND auth_target_id = ?) OR (auth_target_type = 'HOSPITAL' AND auth_target_id = ?) OR auth_target_type = 'ALL_DOCTORS'",
+			doctorID, hospitalID).
+		Order("created_at DESC, id DESC").
+		Find(&list).Error
+	return list, err
+}
+
+// isOnSitePatientKeyFullUnlock 判定授权是否为患者现场凭个人医疗密钥签发的全档定向解锁（AUTH-KEY-ALL-*）
+func isOnSitePatientKeyFullUnlock(a model.Authorization) bool {
+	return a.ScopeType == "ALL" && a.AuthTargetType == "DOCTOR" && strings.HasPrefix(a.AuthNo, "AUTH-KEY-ALL-")
+}
+
+// matchesAuthorizationTarget 判断单条授权记录的目标主体是否命中指定医生或其所属医院
+func matchesAuthorizationTarget(a model.Authorization, doctorID, hospitalID uint64) bool {
+	switch a.AuthTargetType {
+	case "ALL_DOCTORS":
+		return true
+	case "DOCTOR":
+		return a.AuthTargetID == doctorID
+	case "HOSPITAL":
+		return hospitalID > 0 && a.AuthTargetID == hospitalID
+	default:
+		return false
+	}
+}
+
+// HasActivePrivateLockInAuthorizations 统一检查授权列表中是否存在覆盖指定 recordID 的活跃 SINGLE PRIVATE 隐私锁
+func HasActivePrivateLockInAuthorizations(auths []model.Authorization, recordID uint64, now time.Time) bool {
+	for _, a := range auths {
+		if a.ScopeType == "SINGLE" && a.RecordID == recordID && a.AuthTargetType == "PRIVATE" && a.IsActiveAt(now) {
+			return true
+		}
+	}
+	return false
+}
+
 // EvaluateConsentInAuthorizations 统一判定患者活跃授权列表在 now 时刻是否对指定 (doctorID, hospitalID, recordID) 授予有效同意。
-// 规则：
-//   1. 仅统计处于有效期 (!StartTime.After(now) && EndTime.After(now)) 的 ACTIVE 记录；
-//   2. 若该病历存在有效 PRIVATE 锁定记录，只有比最新 PRIVATE 记录更晚授予的显式同意（如患者审批或密钥解锁）才有效；
-//   3. SINGLE 范围匹配优先于 ALL 全局范围。
+// 规则（与 DoctorConsentIndex 严格同构）：
+//   1. 统一使用 Authorization.IsActiveAt(now) 过滤有效期内的 ACTIVE 记录；
+//   2. SINGLE PRIVATE 隐私锁恒优先于常规 ALL 全局策略（即使后续新设 ALL_DOCTORS / HOSPITAL / DOCTOR 全局策略，亦不得击穿单病历 PRIVATE 锁）；
+//   3. 仅当存在比最新 PRIVATE 锁更晚授予的单病历显式同意（SINGLE DOCTOR / HOSPITAL / ALL_DOCTORS）或现场患者密钥定向全档解锁（AUTH-KEY-ALL-*）时，方对受权医生放行；
+//   4. SINGLE 范围匹配优先于 ALL 全局范围。
 func EvaluateConsentInAuthorizations(auths []model.Authorization, doctorID, hospitalID, recordID uint64, now time.Time) (hasConsent bool, isAllDoctors bool) {
 	var active []model.Authorization
 	var latestPriv *model.Authorization
 
 	for _, a := range auths {
-		if a.Status != "" && a.Status != "ACTIVE" {
-			continue
-		}
-		if a.StartTime.After(now) || !a.EndTime.After(now) {
+		if !a.IsActiveAt(now) {
 			continue
 		}
 		active = append(active, a)
@@ -364,19 +427,6 @@ func EvaluateConsentInAuthorizations(auths []model.Authorization, doctorID, hosp
 		}
 	}
 
-	matchesTarget := func(a model.Authorization) bool {
-		switch a.AuthTargetType {
-		case "ALL_DOCTORS":
-			return true
-		case "DOCTOR":
-			return a.AuthTargetID == doctorID
-		case "HOSPITAL":
-			return hospitalID > 0 && a.AuthTargetID == hospitalID
-		default:
-			return false
-		}
-	}
-
 	// 1. 优先检查单份病历显式授权 (ScopeType == SINGLE)
 	for _, a := range active {
 		if a.ScopeType != "SINGLE" || a.RecordID != recordID || a.AuthTargetType == "PRIVATE" {
@@ -385,7 +435,7 @@ func EvaluateConsentInAuthorizations(auths []model.Authorization, doctorID, hosp
 		if latestPriv != nil && !IsAuthorizationNewerThan(a, *latestPriv) {
 			continue
 		}
-		if matchesTarget(a) {
+		if matchesAuthorizationTarget(a, doctorID, hospitalID) {
 			hasConsent = true
 			if a.AuthTargetType == "ALL_DOCTORS" {
 				isAllDoctors = true
@@ -396,15 +446,19 @@ func EvaluateConsentInAuthorizations(auths []model.Authorization, doctorID, hosp
 		return true, isAllDoctors
 	}
 
-	// 2. 再检查全局范围授权 (ScopeType == ALL)，同样受更新时刻的 PRIVATE 标记约束
+	// 2. 再检查全局范围授权 (ScopeType == ALL)：
+	//    若存在有效 SINGLE PRIVATE 锁，常规全局策略一律被拦截（SINGLE PRIVATE 恒优先于 ALL）；
+	//    仅允许比该 PRIVATE 锁更晚签发的现场患者密钥定向解锁 (AUTH-KEY-ALL-*) 放行该定向医生。
 	for _, a := range active {
 		if a.ScopeType != "ALL" {
 			continue
 		}
-		if latestPriv != nil && !IsAuthorizationNewerThan(a, *latestPriv) {
-			continue
+		if latestPriv != nil {
+			if !isOnSitePatientKeyFullUnlock(a) || !IsAuthorizationNewerThan(a, *latestPriv) {
+				continue
+			}
 		}
-		if matchesTarget(a) {
+		if matchesAuthorizationTarget(a, doctorID, hospitalID) {
 			hasConsent = true
 			if a.AuthTargetType == "ALL_DOCTORS" {
 				isAllDoctors = true
@@ -412,6 +466,142 @@ func EvaluateConsentInAuthorizations(auths []model.Authorization, doctorID, hosp
 		}
 	}
 	return hasConsent, isAllDoctors
+}
+
+// DoctorConsentIndex 针对单次列表查询构建的内存哈希索引，将列表页鉴权复杂度由 O(R×A) 降至 O(R)。
+type DoctorConsentIndex struct {
+	doctorID       uint64
+	hospitalID     uint64
+	privByRecord   map[uint64]model.Authorization
+	singleByRecord map[uint64][]model.Authorization
+	allByPatient   map[uint64][]model.Authorization
+}
+
+// NewDoctorConsentIndex 基于当前页患者集合下推加载的 docAuths 与 privAuths 构建 O(1) 查询索引
+func NewDoctorConsentIndex(docAuths, privAuths []model.Authorization, doctorID, hospitalID uint64, now time.Time) *DoctorConsentIndex {
+	idx := &DoctorConsentIndex{
+		doctorID:       doctorID,
+		hospitalID:     hospitalID,
+		privByRecord:   make(map[uint64]model.Authorization, len(privAuths)),
+		singleByRecord: make(map[uint64][]model.Authorization),
+		allByPatient:   make(map[uint64][]model.Authorization),
+	}
+	addPriv := func(pa model.Authorization) {
+		if pa.ScopeType == "SINGLE" && pa.RecordID > 0 && pa.AuthTargetType == "PRIVATE" && pa.IsActiveAt(now) {
+			if existing, ok := idx.privByRecord[pa.RecordID]; !ok || IsAuthorizationNewerThan(pa, existing) {
+				idx.privByRecord[pa.RecordID] = pa
+			}
+		}
+	}
+	for _, pa := range privAuths {
+		addPriv(pa)
+	}
+	for _, a := range docAuths {
+		if !a.IsActiveAt(now) {
+			continue
+		}
+		if a.AuthTargetType == "PRIVATE" {
+			addPriv(a)
+			continue
+		}
+		if !matchesAuthorizationTarget(a, doctorID, hospitalID) {
+			continue
+		}
+		switch a.ScopeType {
+		case "SINGLE":
+			if a.RecordID > 0 {
+				idx.singleByRecord[a.RecordID] = append(idx.singleByRecord[a.RecordID], a)
+			}
+		case "ALL":
+			if a.PatientID > 0 {
+				idx.allByPatient[a.PatientID] = append(idx.allByPatient[a.PatientID], a)
+			}
+		}
+	}
+	return idx
+}
+
+// HasPrivateLock O(1) 判断目标病历是否存在活跃 SINGLE PRIVATE 隐私锁
+func (idx *DoctorConsentIndex) HasPrivateLock(recordID uint64) bool {
+	if idx == nil {
+		return false
+	}
+	_, ok := idx.privByRecord[recordID]
+	return ok
+}
+
+// Evaluate O(1) 评估当前医生对指定 (patientID, recordID) 是否具备有效患者同意（与 EvaluateConsentInAuthorizations 语义完全一致）
+func (idx *DoctorConsentIndex) Evaluate(patientID, recordID uint64) (hasConsent bool, isAllDoctors bool) {
+	if idx == nil {
+		return false, false
+	}
+	priv, hasPriv := idx.privByRecord[recordID]
+	for _, a := range idx.singleByRecord[recordID] {
+		if a.PatientID != patientID {
+			continue
+		}
+		if hasPriv && !IsAuthorizationNewerThan(a, priv) {
+			continue
+		}
+		hasConsent = true
+		if a.AuthTargetType == "ALL_DOCTORS" {
+			isAllDoctors = true
+		}
+	}
+	if hasConsent {
+		return true, isAllDoctors
+	}
+	for _, a := range idx.allByPatient[patientID] {
+		if hasPriv {
+			if !isOnSitePatientKeyFullUnlock(a) || !IsAuthorizationNewerThan(a, priv) {
+				continue
+			}
+		}
+		hasConsent = true
+		if a.AuthTargetType == "ALL_DOCTORS" {
+			isAllDoctors = true
+		}
+	}
+	return hasConsent, isAllDoctors
+}
+
+// HasRecentExplicitDoctorConfirm O(1) 检查患者是否在 30 分钟内刚对当前医生完成显式定向授权或密钥解锁
+func (idx *DoctorConsentIndex) HasRecentExplicitDoctorConfirm(patientID, recordID uint64, now time.Time) bool {
+	if idx == nil {
+		return false
+	}
+	const confirmWindow = 30 * time.Minute
+	priv, hasPriv := idx.privByRecord[recordID]
+	check := func(a model.Authorization, isAll bool) bool {
+		if a.PatientID != patientID || a.AuthTargetType != "DOCTOR" || a.AuthTargetID != idx.doctorID {
+			return false
+		}
+		if hasPriv {
+			if isAll {
+				if !isOnSitePatientKeyFullUnlock(a) || !IsAuthorizationNewerThan(a, priv) {
+					return false
+				}
+			} else if !IsAuthorizationNewerThan(a, priv) {
+				return false
+			}
+		}
+		if a.CreatedAt.IsZero() {
+			return false
+		}
+		age := now.Sub(a.CreatedAt)
+		return age >= -1*time.Minute && age <= confirmWindow
+	}
+	for _, a := range idx.singleByRecord[recordID] {
+		if check(a, false) {
+			return true
+		}
+	}
+	for _, a := range idx.allByPatient[patientID] {
+		if check(a, true) {
+			return true
+		}
+	}
+	return false
 }
 
 // CountActiveConsentAuthorizations WP-15: 统计患者在指定时间点对 (医生/医院/全体医生) 且覆盖指定病历的有效授权数（严格遵循 PRIVATE 优先级）

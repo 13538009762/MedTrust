@@ -4,50 +4,52 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
 )
 
-// KeyUnlockService WP-14: 患者密钥解锁领域服务
-// 承载原 key_unlock_controller.go 中的密钥核验、防暴锁定、
-// 链上授权存证与授权落库逻辑，控制器退化为薄 HTTP 适配层。
+// KeyUnlockService WP-14 / Task 6: 患者密钥解锁领域服务
+// 承载密钥核验、单医生分片串行防爆破锁定（移除跨医生全局 pat:<id> DoS 误锁）、
+// HIGH 风险拦截、30天上限约束、链上授权存证与患者实时 SSE 告警通知。
 type KeyUnlockService struct{}
 
 var DefaultKeyUnlockService = &KeyUnlockService{}
 
-// --- 防暴锁定（Redis + 本地 TTL 内存双写，消除 sync.Map 内存泄漏并增加患者全局上限） ---
+// --- 防暴锁定（按 (doctorID, patientID) 分片串行锁 + Redis Lua 原子计数 + 本地安全域容灾） ---
 
 const (
 	keyUnlockDoctorLimit  = 5
-	keyUnlockPatientLimit = 10
 	keyUnlockLockDuration = 15 * time.Minute
+	numKeyUnlockShards    = 64
 )
+
+var keyUnlockLockShards [numKeyUnlockShards]sync.Mutex
+
+func keyUnlockMutex(doctorID, patientID uint64) *sync.Mutex {
+	idx := (doctorID*31 + patientID) % numKeyUnlockShards
+	return &keyUnlockLockShards[idx]
+}
 
 func keyUnlockDoctorScope(doctorID, patientID uint64) string {
 	return fmt.Sprintf("doc:%d:pat:%d", doctorID, patientID)
 }
 
-func keyUnlockPatientScope(patientID uint64) string {
-	return fmt.Sprintf("pat:%d", patientID)
-}
-
-// IsKeyUnlockLocked 检查 (doctorID, patientID) 或 patientID 全局通道是否处于防暴锁定，返回剩余分钟数
+// IsKeyUnlockLocked 检查单医生对目标患者 (doctorID, patientID) 是否处于防暴锁定，返回剩余分钟数
+// Task 6: 已移除跨医生全局 pat:<id> 封锁，杜绝恶意账号借失败次数 DoS 阻断合法接诊医生。
 func IsKeyUnlockLocked(doctorID, patientID uint64) (bool, int) {
 	if locked, rem := repository.GetKeyUnlockLockRemaining(keyUnlockDoctorScope(doctorID, patientID)); locked {
-		return true, rem
-	}
-	if locked, rem := repository.GetKeyUnlockLockRemaining(keyUnlockPatientScope(patientID)); locked {
 		return true, rem
 	}
 	return false, 0
 }
 
-// RecordKeyUnlockResult 记录一次核验结果；单医生失败累计 5 次或跨医生对同一患者累计 10 次后锁定 15 分钟
+// RecordKeyUnlockResult 记录一次核验结果；单医生针对同一患者连续失败累计 5 次后锁定该医生通道 15 分钟
 func RecordKeyUnlockResult(doctorID, patientID uint64, success bool) int {
 	docScope := keyUnlockDoctorScope(doctorID, patientID)
-	patScope := keyUnlockPatientScope(patientID)
 	if success {
 		repository.ClearKeyUnlockFailure(docScope)
 		return 0
@@ -56,12 +58,32 @@ func RecordKeyUnlockResult(doctorID, patientID uint64, success bool) int {
 	if docCnt >= keyUnlockDoctorLimit {
 		repository.SetKeyUnlockLock(docScope, keyUnlockLockDuration)
 	}
-	patCnt := repository.IncrementKeyUnlockFailure(patScope, keyUnlockLockDuration)
-	if patCnt >= keyUnlockPatientLimit {
-		repository.SetKeyUnlockLock(patScope, keyUnlockLockDuration)
-		return keyUnlockDoctorLimit // 触发统一 429 锁定上限响应
-	}
 	return docCnt
+}
+
+// checkKeyUnlockRiskBlocked 在密钥解锁前调用统一风控引擎拦截 HIGH 风险医生
+func checkKeyUnlockRiskBlocked(doctor model.User, patientID uint64, isCrossHospital bool, targetType, targetID, clientIP string) error {
+	if DefaultAccessEngine == nil || DefaultAccessEngine.GetRiskEngine() == nil {
+		return nil
+	}
+	eval := DefaultAccessEngine.GetRiskEngine().Evaluate(doctor.ID, patientID, isCrossHospital, true, false)
+	if eval.Level == "HIGH" {
+		DefaultAuditService.LogDetailed(AuditEntry{
+			UserID:        doctor.ID,
+			OperationType: "KEY_UNLOCK_BLOCKED_HIGH_RISK",
+			TargetType:    targetType,
+			TargetID:      targetID,
+			HospitalID:    doctor.HospitalID,
+			Result:        "INTERCEPTED",
+			RiskLevel:     "HIGH",
+			RiskScore:     eval.TotalScore,
+			Source:        "KEY_UNLOCK",
+			Reason:        fmt.Sprintf("密钥解锁被风控拦截: score=%d rules=%s", eval.TotalScore, strings.Join(eval.RulesFired, "; ")),
+			IPAddress:     clientIP,
+		})
+		return ErrKeyUnlockHighRisk
+	}
+	return nil
 }
 
 // validateKeyUnlockDoctorEligibility 校验发起密钥解锁的医生账号与医疗机构是否正常执业（防 RESTRICTED/DISABLED/停用医院绕过）
@@ -104,9 +126,9 @@ func (s *KeyUnlockService) UnlockPatientByKey(ctx context.Context, doctorID uint
 	}
 	doctor := *docPtr
 
-	if locked, rem := IsKeyUnlockLocked(doctorID, input.PatientID); locked {
-		_ = rem // 锁定剩余分钟数由控制器组装文案
-		return nil, nil, ErrKeyUnlockLocked
+	days, clampErr := ClampKeyUnlockDays(input.Days, 7)
+	if clampErr != nil {
+		return nil, nil, clampErr
 	}
 
 	patientPtr, err := repository.DefaultUserRepository.FindByID(input.PatientID)
@@ -115,22 +137,38 @@ func (s *KeyUnlockService) UnlockPatientByKey(ctx context.Context, doctorID uint
 	}
 	patient := *patientPtr
 
+	if err := checkKeyUnlockRiskBlocked(doctor, patient.ID, true, "PATIENT", patient.UserNo, clientIPFromContext(ctx)); err != nil {
+		return nil, nil, err
+	}
+
+	// 单医生分片串行锁：确保高并发暴力试探严格在第 5 次失败时即刻锁定
+	mu := keyUnlockMutex(doctorID, patient.ID)
+	mu.Lock()
+	if locked, _ := IsKeyUnlockLocked(doctorID, patient.ID); locked {
+		mu.Unlock()
+		return nil, nil, ErrKeyUnlockLocked
+	}
 	inputKey := strings.TrimSpace(input.MedicalKey)
 	if !VerifyMedicalKey(inputKey, patient.UserNo, patient.MedicalKeyHash, patient.MedicalKey) {
 		failCnt := RecordKeyUnlockResult(doctorID, patient.ID, false)
+		mu.Unlock()
 		DefaultAuditService.Log(doctorID, "KEY_UNLOCK_FAILED", "PATIENT", patient.UserNo, doctor.HospitalID, "INTERCEPTED", "HIGH", clientIPFromContext(ctx))
 		if failCnt >= keyUnlockDoctorLimit {
+			docName := doctorDisplayName(doctor)
+			hospName := hospitalDisplayName(doctor.HospitalID)
+			sse.Default.Publish(patient.ID, sse.NotifyEvent{
+				Type:    "key_unlock_alert",
+				Title:   "异常密钥核验防暴锁定告警",
+				Message: fmt.Sprintf("%s（%s）针对您的个人密钥连续 5 次核验失败，系统已自动锁定该医生 15 分钟", docName, hospName),
+				Payload: map[string]interface{}{"doctor_id": doctorID, "doctor_name": docName, "hospital": hospName},
+			})
 			return nil, nil, ErrKeyUnlockLimit
 		}
 		return nil, nil, ErrKeyVerifyFailed
 	}
 	RecordKeyUnlockResult(doctorID, patient.ID, true)
+	mu.Unlock()
 
-	// 密钥核验通过：生成对该患者全部档案全局生效的授权凭证
-	days, clampErr := ClampAuthDays(input.Days, 7)
-	if clampErr != nil {
-		return nil, nil, clampErr
-	}
 	startTime := time.Now()
 	endTime := startTime.Add(time.Duration(days) * 24 * time.Hour)
 
@@ -141,6 +179,22 @@ func (s *KeyUnlockService) UnlockPatientByKey(ctx context.Context, doctorID uint
 	}
 
 	DefaultAuditService.Log(doctorID, "KEY_UNLOCK_SUCCESS", "PATIENT", patient.UserNo, doctor.HospitalID, "SUCCESS", "LOW", clientIPFromContext(ctx))
+
+	docName := doctorDisplayName(doctor)
+	hospName := hospitalDisplayName(doctor.HospitalID)
+	sse.Default.Publish(patient.ID, sse.NotifyEvent{
+		Type:    "key_unlock",
+		Title:   "个人密钥已解锁全部健康档案",
+		Message: fmt.Sprintf("%s（%s）已通过您的现场个人密钥解锁全套健康档案（有效期 %d 天），如非本人授权请立即在隐私中心撤销", docName, hospName, days),
+		Payload: map[string]interface{}{
+			"auth_no":     authNo,
+			"doctor_id":   doctorID,
+			"doctor_name": docName,
+			"hospital":    hospName,
+			"scope_type":  "ALL",
+			"days":        days,
+		},
+	})
 	return auth, &patient, nil
 }
 
@@ -171,8 +225,9 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 	}
 	doctor := *docPtr
 
-	if locked, _ := IsKeyUnlockLocked(doctorID, rec.PatientID); locked {
-		return nil, ErrKeyUnlockLocked
+	days, clampErr := ClampKeyUnlockDays(input.Days, 7)
+	if clampErr != nil {
+		return nil, clampErr
 	}
 
 	patientPtr, err := repository.DefaultUserRepository.FindByID(rec.PatientID)
@@ -181,22 +236,39 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 	}
 	patient := *patientPtr
 
+	if err := checkKeyUnlockRiskBlocked(doctor, patient.ID, rec.HospitalID != doctor.HospitalID, "RECORD", rec.RecordNo, clientIPFromContext(ctx)); err != nil {
+		return nil, err
+	}
+
+	// 单医生分片串行锁：确保高并发暴力试探严格在第 5 次失败时即刻锁定
+	mu := keyUnlockMutex(doctorID, patient.ID)
+	mu.Lock()
+	if locked, _ := IsKeyUnlockLocked(doctorID, patient.ID); locked {
+		mu.Unlock()
+		return nil, ErrKeyUnlockLocked
+	}
 	inputKey := strings.TrimSpace(input.MedicalKey)
 	if !VerifyMedicalKey(inputKey, patient.UserNo, patient.MedicalKeyHash, patient.MedicalKey) {
 		failCnt := RecordKeyUnlockResult(doctorID, patient.ID, false)
+		mu.Unlock()
 		DefaultAuditService.Log(doctorID, "KEY_UNLOCK_FAILED", "RECORD", rec.RecordNo, doctor.HospitalID, "INTERCEPTED", "HIGH", clientIPFromContext(ctx))
 		if failCnt >= keyUnlockDoctorLimit {
+			docName := doctorDisplayName(doctor)
+			hospName := hospitalDisplayName(doctor.HospitalID)
+			sse.Default.Publish(patient.ID, sse.NotifyEvent{
+				Type:    "key_unlock_alert",
+				Title:   "异常密钥核验防暴锁定告警",
+				Message: fmt.Sprintf("%s（%s）尝试解锁病历（%s）连续 5 次密钥错误，已自动锁定 15 分钟", docName, hospName, rec.RecordNo),
+				Payload: map[string]interface{}{"doctor_id": doctorID, "doctor_name": docName, "hospital": hospName, "record_no": rec.RecordNo},
+			})
 			return nil, ErrKeyUnlockLimit
 		}
 		return nil, ErrKeyVerifyFailed
 	}
 	RecordKeyUnlockResult(doctorID, patient.ID, true)
+	mu.Unlock()
 
 	// 密钥核验通过：生成即时生效的授权凭证
-	days, clampErr := ClampAuthDays(input.Days, 7)
-	if clampErr != nil {
-		return nil, clampErr
-	}
 	startTime := time.Now()
 	endTime := startTime.Add(time.Duration(days) * 24 * time.Hour)
 
@@ -212,6 +284,24 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 	}
 
 	DefaultAuditService.Log(doctorID, "KEY_UNLOCK_SUCCESS", "RECORD", rec.RecordNo, doctor.HospitalID, "SUCCESS", "LOW", clientIPFromContext(ctx))
+
+	docName := doctorDisplayName(doctor)
+	hospName := hospitalDisplayName(doctor.HospitalID)
+	sse.Default.Publish(patient.ID, sse.NotifyEvent{
+		Type:    "key_unlock",
+		Title:   "个人密钥已解锁单份病历",
+		Message: fmt.Sprintf("%s（%s）已通过您的现场个人密钥解锁病历 %s（有效期 %d 天），如非本人授权请立即撤销", docName, hospName, rec.RecordNo, days),
+		Payload: map[string]interface{}{
+			"auth_no":     authNo,
+			"record_id":   rec.ID,
+			"record_no":   rec.RecordNo,
+			"doctor_id":   doctorID,
+			"doctor_name": docName,
+			"hospital":    hospName,
+			"scope_type":  "SINGLE",
+			"days":        days,
+		},
+	})
 
 	// 加载完整解锁病历
 	fullRecord, err := DefaultMedicalService.GetRecordByID(input.RecordID)

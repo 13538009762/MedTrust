@@ -236,12 +236,17 @@ func TestVuln_V07_ScopedIdempotencyKey_KeyUnlockGuard_BcryptKey(t *testing.T) {
 		t.Fatalf("【V-07 漏洞】RESTRICTED 受限医生通过密钥解锁绕过跨院限制: status=%d body=%s", wResUnlock.Code, wResUnlock.Body.String())
 	}
 
-	// 4. 按 patientID 全局防爆破限流：多个不同医生累计针对同一患者连续输错 10 次后，新医生也必须被 429 锁定
-	for i := 0; i < 10; i++ {
-		service.RecordKeyUnlockResult(uint64(900000+i), patKeyUser.ID, false)
+	// 4. 按 (doctorID, patientID) 单医生精准防爆破锁定（Task 6 移除跨医生全局 pat:<id> 封锁，防恶意账号 DoS 误锁合法医生）
+	attackerDocID := uint64(900001)
+	innocentDocID := uint64(999999)
+	for i := 0; i < 5; i++ {
+		service.RecordKeyUnlockResult(attackerDocID, patKeyUser.ID, false)
 	}
-	if locked, _ := service.IsKeyUnlockLocked(uint64(999999), patKeyUser.ID); !locked {
-		t.Fatalf("【V-07 漏洞】针对同一患者跨医生累计 10 次失败后未触发患者全局防爆破锁定")
+	if locked, _ := service.IsKeyUnlockLocked(attackerDocID, patKeyUser.ID); !locked {
+		t.Fatalf("【V-07/Task 6 漏洞】单医生连续 5 次失败后未触发该医生防爆破锁定")
+	}
+	if locked, _ := service.IsKeyUnlockLocked(innocentDocID, patKeyUser.ID); locked {
+		t.Fatalf("【Task 6 DoS 漏洞】恶意医生触发锁定不应跨医生封锁合法医生对同一患者的解锁通道")
 	}
 }
 

@@ -31,19 +31,22 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 		}
 	}
 
-	// 预加载当前医生的活跃授权与破窗记录 (仅当前调用者为医生角色时)
+	// 预加载当前医生的活跃授权与破窗记录 (仅当需要跨院预筛选时提前查库；常规分页查询在取完本页后按 patient_id IN (?) SQL 下推)
 	now := time.Now()
+	if DefaultAccessEngine != nil {
+		now = DefaultAccessEngine.currentTime()
+	}
 	var docAuths []model.Authorization
+	var preloadedPrivAuths []model.Authorization
 	var docEmgRecordIDs = make(map[uint64]bool)
-	var privAuthMap = make(map[uint64]model.Authorization)
 	var authRecordIDs []uint64
 	var authPatientIDs []uint64
 	var patientAuths []model.Authorization
 
-	if currentUserID > 0 && currentUser.Role == "doctor" {
-		rawDocAuths, _ := repository.DefaultAuthPolicyRepository.ListAuthorizationsForDoctor(currentUserID, currentUser.HospitalID, "ACTIVE")
+	if currentUserID > 0 && currentUser.Role == "doctor" && onlyCrossAccessed {
+		rawDocAuths, _ := repository.DefaultAuthPolicyRepository.ListActiveAuthorizationsForDoctorAtTime(currentUserID, currentUser.HospitalID, patientID, now)
 		for _, a := range rawDocAuths {
-			if !a.StartTime.After(now) && a.EndTime.After(now) {
+			if a.IsActiveAt(now) {
 				docAuths = append(docAuths, a)
 			}
 		}
@@ -59,18 +62,13 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 			if privErr != nil {
 				return nil, fmt.Errorf("查询患者隐私锁策略失败: %w", privErr)
 			}
-			for _, pa := range privAuths {
-				if pa.RecordID > 0 {
-					if existing, ok := privAuthMap[pa.RecordID]; !ok || repository.IsAuthorizationNewerThan(pa, existing) {
-						privAuthMap[pa.RecordID] = pa
-					}
-				}
-			}
+			preloadedPrivAuths = privAuths
 		}
 
+		preIdx := repository.NewDoctorConsentIndex(docAuths, preloadedPrivAuths, currentUserID, currentUser.HospitalID, now)
 		for _, a := range docAuths {
 			if a.ScopeType == "SINGLE" && a.RecordID > 0 {
-				if priv, hasPriv := privAuthMap[a.RecordID]; !hasPriv || repository.IsAuthorizationNewerThan(a, priv) {
+				if ok, _ := preIdx.Evaluate(a.PatientID, a.RecordID); ok {
 					authRecordIDs = append(authRecordIDs, a.RecordID)
 				}
 			} else if a.ScopeType == "ALL" {
@@ -203,22 +201,48 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 		}
 	}
 
-	// 按本页涉及患者集合精准加载 PRIVATE 隐私锁，避免全库扫描 authorizations 表
+	// 按本页涉及患者集合 SQL 下推 (patient_id IN (?)) 精准加载医生授权与 PRIVATE 隐私锁，并构建 O(1) 内存索引，将列表鉴权降至 O(R)
+	var consentIdx *repository.DoctorConsentIndex
 	if currentUserID > 0 && currentUser.Role == "doctor" && len(patIDMap) > 0 {
 		pagePatIDs := make([]uint64, 0, len(patIDMap))
 		for id := range patIDMap {
 			pagePatIDs = append(pagePatIDs, id)
 		}
+		if !onlyCrossAccessed {
+			pageDocAuths, docAuthErr := repository.DefaultAuthPolicyRepository.ListActiveAuthorizationsForDoctorByPatients(currentUserID, currentUser.HospitalID, pagePatIDs, now)
+			if docAuthErr != nil {
+				return nil, fmt.Errorf("查询本页患者授权策略失败: %w", docAuthErr)
+			}
+			docAuths = pageDocAuths
+			emgs, _ := repository.DefaultEmergencyRepository.ListRecentActiveEmgs(currentUserID, now.Add(-24*time.Hour))
+			for _, e := range emgs {
+				docEmgRecordIDs[e.RecordID] = true
+			}
+		}
 		pagePrivAuths, privErr := repository.DefaultAuthPolicyRepository.ListPrivAuthsByPatients(pagePatIDs, now)
 		if privErr != nil {
 			return nil, fmt.Errorf("查询本页患者隐私锁策略失败: %w", privErr)
 		}
-		for _, pa := range pagePrivAuths {
-			if pa.RecordID > 0 {
-				if existing, ok := privAuthMap[pa.RecordID]; !ok || repository.IsAuthorizationNewerThan(pa, existing) {
-					privAuthMap[pa.RecordID] = pa
-				}
+		allPrivAuths := make([]model.Authorization, 0, len(preloadedPrivAuths)+len(pagePrivAuths))
+		allPrivAuths = append(allPrivAuths, preloadedPrivAuths...)
+		allPrivAuths = append(allPrivAuths, pagePrivAuths...)
+		consentIdx = repository.NewDoctorConsentIndex(docAuths, allPrivAuths, currentUserID, currentUser.HospitalID, now)
+	}
+
+	// 患者视角预建 O(1) 单病历与全局授权索引（patientAuths 已按 created_at DESC, id DESC 排序）
+	patientSingleAuthByRecord := make(map[uint64]model.Authorization)
+	var patientGlobalAuth *model.Authorization
+	for _, a := range patientAuths {
+		if !a.IsActiveAt(now) {
+			continue
+		}
+		if a.ScopeType == "SINGLE" && a.RecordID > 0 {
+			if _, exists := patientSingleAuthByRecord[a.RecordID]; !exists {
+				patientSingleAuthByRecord[a.RecordID] = a
 			}
+		} else if a.ScopeType == "ALL" && patientGlobalAuth == nil {
+			copyA := a
+			patientGlobalAuth = &copyA
 		}
 	}
 
@@ -272,14 +296,11 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 				var targetID uint64 = 0
 				targetName := ""
 
-				// 1) 优先检查针对本单病历的显式独立授权 (SINGLE 优先级高于全局 ALL 广播)
+				// 1) O(1) 检查针对本单病历的显式独立授权 (SINGLE 优先级高于全局 ALL 广播)
 				var singleAuth *model.Authorization
-				for _, a := range patientAuths {
-					if a.ScopeType == "SINGLE" && a.RecordID == list[i].ID {
-						copyA := a
-						singleAuth = &copyA
-						break
-					}
+				if sa, ok := patientSingleAuthByRecord[list[i].ID]; ok {
+					copyA := sa
+					singleAuth = &copyA
 				}
 
 				if singleAuth != nil {
@@ -315,15 +336,8 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 						summary = "私密受控 (仅经治医生)"
 					}
 				} else {
-					// 2) 若无本单病历专属授权，继承全局授权策略 (ScopeType == ALL)
-					var globalAuth *model.Authorization
-					for _, a := range patientAuths {
-						if a.ScopeType == "ALL" {
-							copyA := a
-							globalAuth = &copyA
-							break
-						}
-					}
+					// 2) 若无本单病历专属授权，O(1) 继承全局授权策略 (ScopeType == ALL)
+					globalAuth := patientGlobalAuth
 
 					if globalAuth != nil {
 						activeID = globalAuth.ID
@@ -374,24 +388,10 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 					list[i].HasAccess = true
 					list[i].AccessType = "OWNER"
 				} else if list[i].HospitalID == currentUser.HospitalID {
-					// 3. 院内机构：严格尊重患者 PRIVATE 隐私锁，无隐私锁时才允许同科室或高级职称专家协同
-					hasAuth := false
-					isAllDocAuth := false
-					priv, hasPriv := privAuthMap[list[i].ID]
-					for _, a := range docAuths {
-						if a.PatientID == list[i].PatientID && (a.ScopeType == "ALL" || (a.ScopeType == "SINGLE" && a.RecordID == list[i].ID)) {
-							if hasPriv && !repository.IsAuthorizationNewerThan(a, priv) {
-								continue
-							}
-							hasAuth = true
-							if a.AuthTargetType == "ALL_DOCTORS" {
-								isAllDocAuth = true
-								break
-							}
-						}
-					}
-					isSameDept := currentUser.DepartmentID == 0 || list[i].DepartmentName == "" ||
-						list[i].DepartmentName == "综合门诊" || (currentUserDeptName != "" && currentUserDeptName == list[i].DepartmentName)
+					// 3. 院内机构：严格尊重患者 SINGLE PRIVATE 隐私锁，无隐私锁时按 DD-02 同科室协同或高级职称专家协同放行
+					hasPriv := consentIdx.HasPrivateLock(list[i].ID)
+					hasAuth, isAllDocAuth := consentIdx.Evaluate(list[i].PatientID, list[i].ID)
+					isSameDept := IsSameDepartmentCollab(currentUser, currentUserDeptName, list[i])
 					isSenior := currentUser.Title == "主任医师" || currentUser.Title == "副主任医师"
 
 					if currentUser.Status != "RESTRICTED" && docEmgRecordIDs[list[i].ID] {
@@ -417,21 +417,7 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 						list[i].HasAccess = false
 						list[i].AccessType = "UNAUTHORIZED"
 					} else {
-						hasAuth := false
-						isAllDocAuth := false
-						priv, hasPriv := privAuthMap[list[i].ID]
-						for _, a := range docAuths {
-							if a.PatientID == list[i].PatientID && (a.ScopeType == "ALL" || (a.ScopeType == "SINGLE" && a.RecordID == list[i].ID)) {
-								if hasPriv && !repository.IsAuthorizationNewerThan(a, priv) {
-									continue
-								}
-								hasAuth = true
-								if a.AuthTargetType == "ALL_DOCTORS" {
-									isAllDocAuth = true
-									break
-								}
-							}
-						}
+						hasAuth, isAllDocAuth := consentIdx.Evaluate(list[i].PatientID, list[i].ID)
 						if docEmgRecordIDs[list[i].ID] {
 							list[i].HasAccess = true
 							list[i].AccessType = "BREAK_GLASS"
@@ -449,7 +435,7 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 					}
 				}
 
-				// 对齐 AccessEngine 动态多因子风控：非经治本人且非破窗通道达到 HIGH 风险时阻断明文展示
+				// 对齐 AccessEngine 动态多因子风控：非经治本人且非破窗通道达到 HIGH/MEDIUM 风险时按同构策略阻断与脱敏明文
 				if list[i].HasAccess && list[i].DoctorID != currentUserID && list[i].AccessType != "BREAK_GLASS" {
 					if DefaultAccessEngine != nil && DefaultAccessEngine.GetRiskEngine() != nil {
 						isCross := list[i].HospitalID != currentUser.HospitalID
@@ -462,6 +448,12 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 						if eval.Level == "HIGH" {
 							list[i].HasAccess = false
 							list[i].AccessType = "UNAUTHORIZED"
+						} else if eval.Level == "MEDIUM" {
+							recentConfirm := consentIdx != nil && consentIdx.HasRecentExplicitDoctorConfirm(list[i].PatientID, list[i].ID, now)
+							if !(hasOnlyBaselineCrossOrTimeRisk(eval) && recentConfirm) {
+								list[i].HasAccess = false
+								list[i].AccessType = "PENDING_CONFIRM"
+							}
 						}
 					}
 				}

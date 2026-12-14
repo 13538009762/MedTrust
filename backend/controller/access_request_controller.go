@@ -140,6 +140,10 @@ func (ctrl *AccessController) ApproveRequest(c *gin.Context) {
 
 	auth, err := service.DefaultAccessRequestService.ApproveRequest(serviceCtx(c), patientID, reqPtr)
 	if err != nil {
+		if errors.Is(err, service.ErrRequestAlreadyHandled) || errors.Is(err, service.ErrRequestExpired) {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "核准失败：授权建立异常 " + err.Error()})
 		return
 	}
@@ -165,7 +169,14 @@ func (ctrl *AccessController) RejectRequest(c *gin.Context) {
 		return
 	}
 
-	_ = service.DefaultAccessRequestService.RejectRequest(serviceCtx(c), patientID, reqPtr)
+	if err := service.DefaultAccessRequestService.RejectRequest(serviceCtx(c), patientID, reqPtr); err != nil {
+		if errors.Is(err, service.ErrRequestAlreadyHandled) {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "已驳回该调阅申请"})
 }
 

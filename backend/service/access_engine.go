@@ -44,27 +44,63 @@ type AccessDecision struct {
 type DBAccessHistoryProvider struct{}
 
 func (p *DBAccessHistoryProvider) GetRecentAccessCount(doctorID, patientID uint64, duration time.Duration) int {
-	if !isRepoInit() {
-		return 0
+	cnt, err := p.GetRecentAccessCountErr(doctorID, patientID, duration)
+	if err != nil {
+		return -1
 	}
-	count := repository.DefaultAuditRepository.RecentAuditAccessCount(doctorID, patientID, duration)
-	return int(count)
+	return cnt
+}
+
+func (p *DBAccessHistoryProvider) GetRecentAccessCountErr(doctorID, patientID uint64, duration time.Duration) (int, error) {
+	if !isRepoInit() {
+		return 0, errors.New("database not initialized")
+	}
+	count, err := repository.DefaultAuditRepository.RecentAuditAccessCountWithErr(doctorID, patientID, duration)
+	if err != nil {
+		log.Printf("[AccessEngine] ⚠️ 查询近窗口访问频次失败 (fail-safe 保守加分) doctor_id=%d patient_id=%d err=%v", doctorID, patientID, err)
+		return 0, err
+	}
+	return int(count), nil
 }
 
 func (p *DBAccessHistoryProvider) GetDistinctPatientsAccessed(doctorID uint64, duration time.Duration) int {
-	if !isRepoInit() {
-		return 0
+	cnt, err := p.GetDistinctPatientsAccessedErr(doctorID, duration)
+	if err != nil {
+		return -1
 	}
-	count := repository.DefaultAuditRepository.DistinctPatientsAccessedByDoctor(doctorID, duration)
-	return int(count)
+	return cnt
+}
+
+func (p *DBAccessHistoryProvider) GetDistinctPatientsAccessedErr(doctorID uint64, duration time.Duration) (int, error) {
+	if !isRepoInit() {
+		return 0, errors.New("database not initialized")
+	}
+	count, err := repository.DefaultAuditRepository.DistinctPatientsAccessedByDoctorWithErr(doctorID, duration)
+	if err != nil {
+		log.Printf("[AccessEngine] ⚠️ 查询批量跨患者数失败 (fail-safe 保守加分) doctor_id=%d err=%v", doctorID, err)
+		return 0, err
+	}
+	return int(count), nil
 }
 
 func (p *DBAccessHistoryProvider) GetHistoricalViolationCount(doctorID uint64, days int) int {
-	if !isRepoInit() {
-		return 0
+	cnt, err := p.GetHistoricalViolationCountErr(doctorID, days)
+	if err != nil {
+		return -1
 	}
-	count := repository.DefaultEmergencyRepository.CountHistoricalViolations(doctorID, days)
-	return int(count)
+	return cnt
+}
+
+func (p *DBAccessHistoryProvider) GetHistoricalViolationCountErr(doctorID uint64, days int) (int, error) {
+	if !isRepoInit() {
+		return 0, errors.New("database not initialized")
+	}
+	count, err := repository.DefaultEmergencyRepository.CountHistoricalViolationsWithErr(doctorID, days)
+	if err != nil {
+		log.Printf("[AccessEngine] ⚠️ 查询历史违规次数失败 (fail-safe 保守加分) doctor_id=%d err=%v", doctorID, err)
+		return 0, err
+	}
+	return int(count), nil
 }
 
 func (p *DBAccessHistoryProvider) GetDoctorStatus(doctorID uint64) string {
@@ -393,33 +429,20 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 	}
 	hasConsent, isAllDoctorsConsent := repository.EvaluateConsentInAuthorizations(auths, user.ID, user.HospitalID, req.RecordID, now)
 
-	// 检查是否存在比当前显式授权更晚的 PRIVATE 隐私锁（存在且未获后续单独同意时，同院协同亦不得越过隐私锁）
-	hasActivePrivateLock := false
-	for _, a := range auths {
-		if a.ScopeType == "SINGLE" && a.RecordID == req.RecordID && a.AuthTargetType == "PRIVATE" {
-			if (a.StartTime.IsZero() || !now.Before(a.StartTime)) && (a.EndTime.IsZero() || a.EndTime.After(now)) {
-				hasActivePrivateLock = true
-				break
-			}
-		}
-	}
+	// 检查是否存在活跃的 SINGLE PRIVATE 隐私锁（存在且未获后续单独同意时，同院协同亦不得越过隐私锁）
+	hasActivePrivateLock := repository.HasActivePrivateLockInAuthorizations(auths, req.RecordID, now)
 
 	// 规则 2: 本院科室协同与专家会诊 (ABAC 细粒度判定，统一纳入动态多因子风控评估防绕过；尊重 PRIVATE 隐私锁)
 	if !isCrossHospital && (!hasActivePrivateLock || hasConsent) {
 		if user.DepartmentID > 0 {
 			docDept, deptErr := repository.DefaultUserRepository.FindDepartmentByID(user.DepartmentID)
-			if deptErr == nil {
-				isSameDept := user.DepartmentID == 0 || record.DepartmentName == "" ||
-					record.DepartmentName == "综合门诊" || docDept.Name == record.DepartmentName
-
-				if isSameDept {
-					eval := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, req.IsEmergency)
-					if req.IsEmergency {
-						b := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, false)
-						baselineEval = &b
-					}
-					return buildConsentedDecision(eval, "病历归属当前医生所属医院同科室诊疗协同，经动态风控核验放行"), nil
+			if deptErr == nil && docDept != nil && IsSameDepartmentCollab(user, docDept.Name, record) {
+				eval := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, req.IsEmergency)
+				if req.IsEmergency {
+					b := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, false)
+					baselineEval = &b
 				}
+				return buildConsentedDecision(eval, "病历归属当前医生所属医院同科室诊疗协同，经动态风控核验放行"), nil
 			}
 		}
 
@@ -501,7 +524,31 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		}, nil
 	}
 
-	// 分支 C: 触发 Break-Glass 抢救放行
+	// 分支 C: 触发 Break-Glass 抢救放行前，强制核查 24h 内是否已被患者异议 (OBJECTED) 或监管裁定违规 (CLOSED_VIOLATION)
+	if blocked, blkErr := repository.DefaultEmergencyRepository.HasRecentObjectedOrViolationEvent(user.ID, record.PatientID, req.RecordID, now.Add(-24*time.Hour)); blkErr != nil {
+		return &AccessDecision{
+			Allowed:        false,
+			IsEmergency:    true,
+			Decision:       "REJECTED",
+			Reason:         "紧急破窗历史合规核验异常，为保障隐私安全已拒绝访问",
+			RiskScore:      eval.TotalScore,
+			RiskLevel:      eval.Level,
+			RiskFactors:    eval.Factors,
+			RiskEvaluation: eval,
+		}, fmt.Errorf("核查 24h 破窗异议/违规记录失败: %w", blkErr)
+	} else if blocked {
+		return &AccessDecision{
+			Allowed:        false,
+			IsEmergency:    true,
+			Decision:       "REJECTED",
+			Reason:         ErrBreakGlassBlockedByObjection.Error(),
+			RiskScore:      eval.TotalScore,
+			RiskLevel:      eval.Level,
+			RiskFactors:    eval.Factors,
+			RiskEvaluation: eval,
+		}, nil
+	}
+
 	return &AccessDecision{
 		Allowed:         true,
 		IsEmergency:     true,
@@ -609,7 +656,7 @@ func hasOnlyBaselineCrossOrTimeRisk(eval risk.RiskEvaluation) bool {
 func hasRecentExplicitDoctorConfirm(auths []model.Authorization, doctorID, recordID uint64, now time.Time) bool {
 	const confirmWindow = 30 * time.Minute
 	for _, a := range auths {
-		if a.Status != "" && a.Status != "ACTIVE" {
+		if !a.IsActiveAt(now) {
 			continue
 		}
 		if a.AuthTargetType != "DOCTOR" || a.AuthTargetID != doctorID {
@@ -621,9 +668,6 @@ func hasRecentExplicitDoctorConfirm(auths []model.Authorization, doctorID, recor
 		if a.ScopeType != "ALL" && a.ScopeType != "SINGLE" {
 			continue
 		}
-		if (!a.StartTime.IsZero() && a.StartTime.After(now)) || (!a.EndTime.IsZero() && !a.EndTime.After(now)) {
-			continue
-		}
 		if a.CreatedAt.IsZero() {
 			continue
 		}
@@ -633,4 +677,44 @@ func hasRecentExplicitDoctorConfirm(auths []model.Authorization, doctorID, recor
 		}
 	}
 	return false
+}
+
+// IsSameDepartmentCollab DD-02 公共同科室协同判定（收敛 access_engine / medical_query / ai_diagnostic 三处）：
+//   1. 必须归属同一医疗机构 (doctor.HospitalID > 0 && doctor.HospitalID == record.HospitalID)；
+//   2. 医生必须归属明确专科 (doctor.DepartmentID > 0)，彻底取消 DepartmentID == 0 通配；
+//   3. 严禁默认兜底科室 "综合门诊" 或空字符串 "" 免授权协同（无论 DepartmentID 是否填充，均须患者授权）；
+//   4. 若病历已可靠持久化 record.DepartmentID > 0，则严格按 ID 精确比对，禁止仅凭科室名称字符串授权；
+//   5. 兼容未回填 DepartmentID 的存量明确专科病历（record.DepartmentID == 0）：仅当双方均为非空、非"综合门诊"的明确专科且名称一致时协同放行。
+func IsSameDepartmentCollab(doctor model.User, doctorDeptName string, record model.MedicalRecord) bool {
+	if doctor.HospitalID == 0 || doctor.HospitalID != record.HospitalID {
+		return false
+	}
+	if doctor.DepartmentID == 0 {
+		return false
+	}
+	recDeptName := strings.TrimSpace(record.DepartmentName)
+	docDeptName := strings.TrimSpace(doctorDeptName)
+	if recDeptName == "综合门诊" || docDeptName == "综合门诊" {
+		return false
+	}
+	if record.DepartmentID > 0 {
+		return doctor.DepartmentID == record.DepartmentID
+	}
+	if recDeptName == "" || docDeptName == "" {
+		return false
+	}
+	return docDeptName == recDeptName
+}
+
+// resolveRecordDepartmentID 在新写入病历时按 DD-02 顺带回填可靠的 record.DepartmentID（不改表结构，不将默认 "综合门诊" 映射为专科 ID）
+func resolveRecordDepartmentID(doctor model.User, departmentName string) uint64 {
+	name := strings.TrimSpace(departmentName)
+	if name == "" || name == "综合门诊" || doctor.DepartmentID == 0 {
+		return 0
+	}
+	dept, err := repository.DefaultUserRepository.FindDepartmentByID(doctor.DepartmentID)
+	if err == nil && dept != nil && strings.TrimSpace(dept.Name) == name {
+		return doctor.DepartmentID
+	}
+	return 0
 }

@@ -202,15 +202,46 @@ func (r *EmergencyRepository) CountRecentBreakGlassBursts(doctorID uint64, event
 
 // CountHistoricalViolations 统计某医生近期被裁定违规的破窗历史次数（WP-15 风控引擎数据源收口）
 func (r *EmergencyRepository) CountHistoricalViolations(doctorID uint64, days int) int64 {
+	count, _ := r.CountHistoricalViolationsWithErr(doctorID, days)
+	return count
+}
+
+// CountHistoricalViolationsWithErr 统计某医生近期被裁定违规的破窗历史次数并显式返回 DB 错误
+func (r *EmergencyRepository) CountHistoricalViolationsWithErr(doctorID uint64, days int) (int64, error) {
 	if DB == nil {
-		return 0
+		return 0, errors.New("database not initialized")
 	}
 	var count int64
 	since := time.Now().AddDate(0, 0, -days)
-	DB.Model(&model.EmergencyAccessEvent{}).
+	err := DB.Model(&model.EmergencyAccessEvent{}).
 		Where("doctor_id = ? AND audit_status = 'CLOSED_VIOLATION' AND created_at >= ?", doctorID, since).
-		Count(&count)
-	return count
+		Count(&count).Error
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// HasRecentObjectedOrViolationEvent 检查同一医生在近窗口期内（如 24h）是否对目标患者/病历存在已异议 (OBJECTED) 或违规结案 (CLOSED_VIOLATION) 的破窗记录
+func (r *EmergencyRepository) HasRecentObjectedOrViolationEvent(doctorID, patientID, recordID uint64, windowStart time.Time) (bool, error) {
+	if DB == nil {
+		return false, errors.New("database not initialized")
+	}
+	q := DB.Model(&model.EmergencyAccessEvent{}).
+		Where("doctor_id = ? AND (created_at >= ? OR updated_at >= ?) AND (patient_feedback = 'OBJECTED' OR audit_status = 'CLOSED_VIOLATION')",
+			doctorID, windowStart, windowStart)
+	if recordID > 0 && patientID > 0 {
+		q = q.Where("(record_id = ? OR patient_id = ?)", recordID, patientID)
+	} else if recordID > 0 {
+		q = q.Where("record_id = ?", recordID)
+	} else if patientID > 0 {
+		q = q.Where("patient_id = ?", patientID)
+	}
+	var count int64
+	if err := q.Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 // ListRecentActiveEmgs 查询某用户在窗口期内全部有效的紧急破窗事件（跨院调阅绿色通道判定，WP-15 收口）

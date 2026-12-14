@@ -144,6 +144,7 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 		PatientID:        p.PatientID,
 		DoctorID:         p.DoctorID,
 		HospitalID:       doc.HospitalID,
+		DepartmentID:     resolveRecordDepartmentID(*doc, p.DepartmentName),
 		DataType:         p.DataType,
 		OnsetTime:        p.OnsetTime,
 		Duration:         p.Duration,

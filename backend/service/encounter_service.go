@@ -73,6 +73,7 @@ func (s *MedicalService) CreateEncounterInitial(p CreateEncounterInitialParams) 
 		PatientID:        p.PatientID,
 		DoctorID:         p.DoctorID,
 		HospitalID:       doc.HospitalID,
+		DepartmentID:     resolveRecordDepartmentID(doc, p.DepartmentName),
 		DataType:         "EMR",
 		EncounterType:    p.EncounterType,
 		DepartmentName:   p.DepartmentName,

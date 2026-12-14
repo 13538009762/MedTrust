@@ -36,6 +36,24 @@ func (Authorization) TableName() string {
 	return "authorizations"
 }
 
+// IsActiveAt 统一判定授权策略在 now 时刻是否处于有效激活状态：
+//   - Status 为 "ACTIVE"（或内存构造未显式填充时为空串）；
+//   - 若设置 StartTime，须满足 StartTime <= now；
+//   - 若设置 EndTime，须满足 EndTime > now；
+//   - 对非 PRIVATE 授权，EndTime 为零值一律视为无效/过期，避免缺失截止时间造成永久放行。
+func (a Authorization) IsActiveAt(now time.Time) bool {
+	if a.Status != "" && a.Status != "ACTIVE" {
+		return false
+	}
+	if !a.StartTime.IsZero() && a.StartTime.After(now) {
+		return false
+	}
+	if a.EndTime.IsZero() {
+		return a.AuthTargetType == "PRIVATE"
+	}
+	return a.EndTime.After(now)
+}
+
 // AccessRequest 7. 跨机构常规访问申请与风险决策表 (access_requests)
 type AccessRequest struct {
 	ID               uint64    `gorm:"primaryKey;autoIncrement" json:"id"`

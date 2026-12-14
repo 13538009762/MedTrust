@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"medtrust-backend/model"
@@ -91,6 +92,22 @@ type ApplyConsentInput struct {
 	Days      int
 }
 
+// evaluateConsentRequestRisk 调取统一 RiskEngine 计算调阅申请的真实风控评分与规则摘要（杜绝硬编码 15/LOW）
+func evaluateConsentRequestRisk(doctorID, patientID uint64, isCrossHospital bool) (int, string, string) {
+	if DefaultAccessEngine == nil || DefaultAccessEngine.GetRiskEngine() == nil {
+		if isCrossHospital {
+			return 45, "MEDIUM", "RULE-D1; RULE-A1"
+		}
+		return 30, "MEDIUM", "RULE-A1"
+	}
+	eval := DefaultAccessEngine.GetRiskEngine().Evaluate(doctorID, patientID, isCrossHospital, false, false)
+	detail := strings.Join(eval.RulesFired, "; ")
+	if runes := []rune(detail); len(runes) > 500 {
+		detail = string(runes[:500])
+	}
+	return eval.TotalScore, eval.Level, detail
+}
+
 // ApplyConsent 医生发起知情授权申请（通知患者在线核准）
 func (s *AccessRequestService) ApplyConsent(ctx context.Context, doctorID uint64, input ApplyConsentInput) (*model.AccessRequest, error) {
 	var targetPatientID uint64
@@ -100,8 +117,13 @@ func (s *AccessRequestService) ApplyConsent(ctx context.Context, doctorID uint64
 		if err != nil || rec == nil {
 			return nil, ErrRecordNotFound
 		}
+		if input.PatientID > 0 && rec.PatientID != input.PatientID {
+			return nil, fmt.Errorf("越权拦截：病历记录(ID:%d)不属于指定患者(ID:%d)", rec.ID, input.PatientID)
+		}
 		targetPatientID = rec.PatientID
 		targetHospitalID = rec.HospitalID
+		// 安全铁律：指定了具体 RecordID 时强制 ScopeType = SINGLE，严防前端展示单条却静默扩权全档
+		input.ScopeType = "SINGLE"
 	} else if input.PatientID > 0 {
 		pat, err := repository.DefaultUserRepository.FindByID(input.PatientID)
 		if err != nil || pat == nil {
@@ -113,22 +135,24 @@ func (s *AccessRequestService) ApplyConsent(ctx context.Context, doctorID uint64
 		return nil, ErrMissingTarget
 	}
 
-	var doctor model.User
-	if d, err := repository.DefaultUserRepository.FindByID(doctorID); err == nil && d != nil {
-		doctor = *d
+	// 禁 RESTRICTED/DISABLED 及停用医院医生发起调阅申请
+	docPtr, eligErr := validateKeyUnlockDoctorEligibility(doctorID, targetHospitalID)
+	if eligErr != nil {
+		return nil, eligErr
 	}
+	doctor := *docPtr
 
 	if input.Purpose == "" {
 		input.Purpose = "门诊专科联合随访评估与既往慢病复核，需调阅外院历史健康档案"
-	}
-	if input.ScopeType == "" {
-		input.ScopeType = "SINGLE"
 	}
 	days, clampErr := ClampAuthDays(input.Days, 7)
 	if clampErr != nil {
 		return nil, clampErr
 	}
 	input.Days = days
+
+	isCross := targetHospitalID == 0 || doctor.HospitalID != targetHospitalID
+	riskScore, riskLevel, riskDetail := evaluateConsentRequestRisk(doctorID, targetPatientID, isCross)
 
 	reqNo := generateRequestNo("REQ-CONSENT")
 	accessRec := model.AccessRequest{
@@ -139,8 +163,9 @@ func (s *AccessRequestService) ApplyConsent(ctx context.Context, doctorID uint64
 		SourceHospitalID: doctor.HospitalID,
 		TargetHospitalID: targetHospitalID,
 		Purpose:          input.Purpose,
-		RiskScore:        15,
-		RiskLevel:        "LOW",
+		RiskScore:        riskScore,
+		RiskLevel:        riskLevel,
+		RiskDetail:       riskDetail,
 		Decision:         "PENDING_CONFIRM",
 		Status:           "PENDING",
 		ScopeType:        input.ScopeType,
@@ -148,9 +173,11 @@ func (s *AccessRequestService) ApplyConsent(ctx context.Context, doctorID uint64
 		ExpireAt:         time.Now().AddDate(0, 0, input.Days),
 		CreatedAt:        time.Now(),
 	}
-	_ = repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec)
+	if err := repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec); err != nil {
+		return nil, fmt.Errorf("创建知情同意申请失败: %w", err)
+	}
 
-	DefaultAuditService.Log(doctorID, "CONSENT_APPLY", "REQUEST", reqNo, doctor.HospitalID, "PENDING", "LOW", clientIPFromContext(ctx))
+	DefaultAuditService.Log(doctorID, "CONSENT_APPLY", "REQUEST", reqNo, doctor.HospitalID, "PENDING", riskLevel, clientIPFromContext(ctx))
 
 	// 通过 SSE 实时推送通知患者
 	docName := doctorDisplayName(doctor)
@@ -184,10 +211,11 @@ func (s *AccessRequestService) BatchApplyConsent(ctx context.Context, doctorID u
 		return nil, ErrEmptyRecordList
 	}
 
-	var doctor model.User
-	if d, err := repository.DefaultUserRepository.FindByID(doctorID); err == nil && d != nil {
-		doctor = *d
+	docPtr, eligErr := validateKeyUnlockDoctorEligibility(doctorID, 0)
+	if eligErr != nil {
+		return nil, eligErr
 	}
+	doctor := *docPtr
 
 	if input.Purpose == "" {
 		input.Purpose = "急救临床协同诊疗，批量申请调阅患者既往受控病历档案"
@@ -206,13 +234,22 @@ func (s *AccessRequestService) BatchApplyConsent(ctx context.Context, doctorID u
 		if rec.PatientID != input.PatientID {
 			return nil, fmt.Errorf("越权拦截：病历记录(ID:%d)不属于患者(ID:%d)，禁止跨患者批量申请", rec.ID, input.PatientID)
 		}
+		if _, hErr := validateKeyUnlockDoctorEligibility(doctorID, rec.HospitalID); hErr != nil {
+			return nil, hErr
+		}
 	}
 
 	var createdRequests []model.AccessRequest
 	now := time.Now()
 	expireAt := now.AddDate(0, 0, input.Days)
+	highestRiskLevel := "LOW"
 
 	for _, rec := range records {
+		isCross := doctor.HospitalID != rec.HospitalID
+		riskScore, riskLevel, riskDetail := evaluateConsentRequestRisk(doctorID, input.PatientID, isCross)
+		if riskLevel == "HIGH" || (riskLevel == "MEDIUM" && highestRiskLevel == "LOW") {
+			highestRiskLevel = riskLevel
+		}
 		accessRec := model.AccessRequest{
 			RequestNo:        generateRequestNo("REQ-CONSENT"),
 			DoctorID:         doctorID,
@@ -221,8 +258,9 @@ func (s *AccessRequestService) BatchApplyConsent(ctx context.Context, doctorID u
 			SourceHospitalID: doctor.HospitalID,
 			TargetHospitalID: rec.HospitalID,
 			Purpose:          input.Purpose,
-			RiskScore:        15,
-			RiskLevel:        "LOW",
+			RiskScore:        riskScore,
+			RiskLevel:        riskLevel,
+			RiskDetail:       riskDetail,
 			Decision:         "PENDING_CONFIRM",
 			Status:           "PENDING",
 			ScopeType:        "SINGLE",
@@ -230,11 +268,13 @@ func (s *AccessRequestService) BatchApplyConsent(ctx context.Context, doctorID u
 			ExpireAt:         expireAt,
 			CreatedAt:        now,
 		}
-		_ = repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec)
+		if err := repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec); err != nil {
+			return nil, fmt.Errorf("创建批量知情同意申请失败: %w", err)
+		}
 		createdRequests = append(createdRequests, accessRec)
 	}
 
-	DefaultAuditService.Log(doctorID, "BATCH_CONSENT_APPLY", "REQUEST_BATCH", fmt.Sprintf("PATIENT_%d", input.PatientID), doctor.HospitalID, "PENDING", "LOW", clientIPFromContext(ctx))
+	DefaultAuditService.Log(doctorID, "BATCH_CONSENT_APPLY", "REQUEST_BATCH", fmt.Sprintf("PATIENT_%d", input.PatientID), doctor.HospitalID, "PENDING", highestRiskLevel, clientIPFromContext(ctx))
 
 	if len(createdRequests) > 0 {
 		docName := doctorDisplayName(doctor)
@@ -307,56 +347,97 @@ func (s *AccessRequestService) ListPendingRequests(ctx context.Context, patientI
 	return list, nil
 }
 
-// ApproveRequest 患者核准同意调阅申请：链上存证 + 事务化建立授权 + SSE 通知医生
+// ApproveRequest 患者核准同意调阅申请：过期校验 + 事务 CAS 防重占坑 + 建立授权 + 链上存证 + SSE 通知医生
 func (s *AccessRequestService) ApproveRequest(ctx context.Context, patientID uint64, req *model.AccessRequest) (*model.Authorization, error) {
-	days := req.Days
-	if days <= 0 {
+	if req == nil || req.ID == 0 {
+		return nil, ErrMissingTarget
+	}
+	if req.Status != "PENDING" {
+		return nil, ErrRequestAlreadyHandled
+	}
+	now := time.Now()
+	if !req.ExpireAt.IsZero() && !req.ExpireAt.After(now) {
+		_ = repository.Transaction(func(tx *repository.TxRunner) error {
+			_, err := tx.Model(&model.AccessRequest{}).
+				Where("id = ? AND patient_id = ? AND status = 'PENDING'", req.ID, patientID).
+				UpdatesRows(map[string]interface{}{"status": "EXPIRED", "decision": "EXPIRED"})
+			return err
+		})
+		return nil, ErrRequestExpired
+	}
+
+	days, clampErr := ClampAuthDays(req.Days, 7)
+	if clampErr != nil {
 		days = 7
 	}
-	startTime := time.Now()
-	endTime := startTime.Add(time.Duration(days) * 24 * time.Hour)
-
-	authNo := fmt.Sprintf("AUTH%s%s", time.Now().Format("20060102"), randomHex3())
-
-	txID, _, cErr := CommitAssetWithCompensation("AUTHORIZATION", authNo, map[string]interface{}{
-		"auth_no":     authNo,
-		"patient_id":  patientID,
-		"target_type": "DOCTOR",
-		"target_id":   req.DoctorID,
-		"scope":       req.ScopeType,
-		"record_id":   req.RecordID,
-		"status":      "ACTIVE",
-		"timestamp":   time.Now().Format(time.RFC3339),
-	})
-	if cErr != nil {
-		// 修复 5：知情同意授权存证失败不得静默，落显式审计（授权仍按 DB 生效，补偿队列负责重放）
-		AuditChainAnchoringPending(patientID, "APPROVE_CONSENT_ANCHOR_PENDING", "AUTH", authNo, 0, cErr)
+	scopeType := req.ScopeType
+	if req.RecordID > 0 {
+		scopeType = "SINGLE"
+	} else if scopeType == "" {
+		scopeType = "ALL"
 	}
+
+	startTime := now
+	endTime := startTime.Add(time.Duration(days) * 24 * time.Hour)
+	authNo := fmt.Sprintf("AUTH%s%s", now.Format("20060102"), randomHex3())
 
 	auth := model.Authorization{
 		AuthNo:         authNo,
 		PatientID:      patientID,
 		AuthTargetType: "DOCTOR",
 		AuthTargetID:   req.DoctorID,
-		ScopeType:      req.ScopeType,
+		ScopeType:      scopeType,
 		RecordID:       req.RecordID,
 		StartTime:      startTime,
 		EndTime:        endTime,
 		Status:         "ACTIVE",
-		FabricTxID:     txID,
-		CreatedAt:      time.Now(),
+		CreatedAt:      now,
 	}
 
-	// WP-10: 申请单状态更新与授权建立必须原子生效，杜绝"已批准但授权缺失"的中间态
-	req.Status = "APPROVED"
-	req.Decision = "ALLOWED"
+	// WP-10 / Task 6: 先在本地事务内执行条件 CAS 占坑（status='PENDING' -> 'APPROVED'）并原子建权，
+	// 彻底阻断并发双点审批产生重复授权或孤儿链上交易
 	if err := repository.Transaction(func(tx *repository.TxRunner) error {
-		if err := tx.Create(&auth); err != nil {
+		rows, err := tx.Model(&model.AccessRequest{}).
+			Where("id = ? AND patient_id = ? AND status = 'PENDING'", req.ID, patientID).
+			UpdatesRows(map[string]interface{}{
+				"status":     "APPROVED",
+				"decision":   "ALLOWED",
+				"scope_type": scopeType,
+			})
+		if err != nil {
 			return err
 		}
-		return tx.Save(req)
+		if rows == 0 {
+			return ErrRequestAlreadyHandled
+		}
+		return tx.Create(&auth)
 	}); err != nil {
 		return nil, err
+	}
+
+	req.Status = "APPROVED"
+	req.Decision = "ALLOWED"
+	req.ScopeType = scopeType
+
+	txID, _, cErr := CommitAssetWithCompensation("AUTHORIZATION", authNo, map[string]interface{}{
+		"auth_no":     authNo,
+		"patient_id":  patientID,
+		"target_type": "DOCTOR",
+		"target_id":   req.DoctorID,
+		"scope":       scopeType,
+		"record_id":   req.RecordID,
+		"status":      "ACTIVE",
+		"timestamp":   now.Format(time.RFC3339),
+	})
+	if cErr != nil {
+		// 修复 5：知情同意授权存证失败不得静默，落显式审计（授权仍按 DB 生效，补偿队列负责重放）
+		AuditChainAnchoringPending(patientID, "APPROVE_CONSENT_ANCHOR_PENDING", "AUTH", authNo, 0, cErr)
+	} else if txID != "" {
+		auth.FabricTxID = txID
+		_ = repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(auth.ID, map[string]interface{}{
+			"fabric_tx_id": txID,
+			"updated_at":   time.Now(),
+		})
 	}
 
 	DefaultAuditService.Log(patientID, "APPROVE_CONSENT", "AUTH", authNo, 0, "SUCCESS", "LOW", clientIPFromContext(ctx))
@@ -376,13 +457,30 @@ func (s *AccessRequestService) ApproveRequest(ctx context.Context, patientID uin
 	return &auth, nil
 }
 
-// RejectRequest 患者驳回调阅申请
+// RejectRequest 患者驳回调阅申请（条件 CAS 防并发重复处理）
 func (s *AccessRequestService) RejectRequest(ctx context.Context, patientID uint64, req *model.AccessRequest) error {
+	if req == nil || req.ID == 0 {
+		return ErrMissingTarget
+	}
+	if err := repository.Transaction(func(tx *repository.TxRunner) error {
+		rows, err := tx.Model(&model.AccessRequest{}).
+			Where("id = ? AND patient_id = ? AND status = 'PENDING'", req.ID, patientID).
+			UpdatesRows(map[string]interface{}{
+				"status":   "REJECTED",
+				"decision": "REJECTED",
+			})
+		if err != nil {
+			return fmt.Errorf("更新调阅申请驳回状态失败: %w", err)
+		}
+		if rows == 0 {
+			return ErrRequestAlreadyHandled
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	req.Status = "REJECTED"
 	req.Decision = "REJECTED"
-	if err := repository.DefaultAuthPolicyRepository.SaveAccessRequest(req); err != nil {
-		return fmt.Errorf("更新调阅申请驳回状态失败: %w", err)
-	}
 
 	DefaultAuditService.Log(patientID, "REJECT_CONSENT", "REQUEST", req.RequestNo, 0, "SUCCESS", "LOW", clientIPFromContext(ctx))
 

@@ -20,13 +20,37 @@ type AccessHistoryProvider interface {
 	GetDoctorStatus(doctorID uint64) string
 }
 
+// ErrorAwareAccessHistoryProvider 可选扩展接口：当底层数据库查询异常时显式返回 error，
+// 触发风控引擎 Fail-Safe 保守加分（RULE-DB1），杜绝故障期间静默放行。
+type ErrorAwareAccessHistoryProvider interface {
+	GetRecentAccessCountErr(doctorID, patientID uint64, duration time.Duration) (int, error)
+	GetDistinctPatientsAccessedErr(doctorID uint64, duration time.Duration) (int, error)
+	GetHistoricalViolationCountErr(doctorID uint64, days int) (int, error)
+}
+
+const (
+	numDoctorShards        = 64
+	maxHitsPerDoctor       = 512
+	subResourceDedupWindow = 30 * time.Second
+)
+
+type patientAccessHit struct {
+	PatientID uint64
+	Time      time.Time
+}
+
+type doctorWindowShard struct {
+	mu      sync.Mutex
+	windows map[uint64][]patientAccessHit
+}
+
 type RiskEngine struct {
 	lowThreshold    int
 	highThreshold   int
-	accessWindow    []AccessRecordItem
 	historyProvider AccessHistoryProvider
 	nowFunc         func() time.Time
-	mu              sync.Mutex
+	cfgMu           sync.RWMutex
+	shards          [numDoctorShards]doctorWindowShard
 }
 
 var (
@@ -52,23 +76,36 @@ func NewRiskEngine(low, high int) *RiskEngine {
 	if high <= 0 {
 		high = 60
 	}
-	return &RiskEngine{
+	eng := &RiskEngine{
 		lowThreshold:  low,
 		highThreshold: high,
-		accessWindow:  make([]AccessRecordItem, 0),
 	}
+	for i := range eng.shards {
+		eng.shards[i].windows = make(map[uint64][]patientAccessHit)
+	}
+	return eng
 }
 
 func (e *RiskEngine) SetClock(fn func() time.Time) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
 	e.nowFunc = fn
 }
 
 func (e *RiskEngine) SetHistoryProvider(p AccessHistoryProvider) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
 	e.historyProvider = p
+}
+
+func (e *RiskEngine) currentTime() time.Time {
+	e.cfgMu.RLock()
+	fn := e.nowFunc
+	e.cfgMu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
 }
 
 // RiskFactorItem 结构化风控评估规则因子细分
@@ -92,40 +129,29 @@ type RiskEvaluation struct {
 	Factors         []RiskFactorItem `json:"factors"`
 }
 
-// maxAccessWindowItems 内存滑动窗口最大保留条数，防止极端高频并发下内存无限增长
-const maxAccessWindowItems = 10000
-
-func (e *RiskEngine) pruneAccessWindowLocked(now time.Time) {
-	cutoff := now.Add(-10 * time.Minute)
+func pruneDoctorHitsLocked(hits []patientAccessHit, cutoff time.Time) []patientAccessHit {
 	n := 0
-	for _, item := range e.accessWindow {
+	for _, item := range hits {
 		if item.Time.After(cutoff) {
-			e.accessWindow[n] = item
+			hits[n] = item
 			n++
 		}
 	}
-	e.accessWindow = e.accessWindow[:n]
-	if len(e.accessWindow) > maxAccessWindowItems {
-		excess := len(e.accessWindow) - maxAccessWindowItems
-		copy(e.accessWindow, e.accessWindow[excess:])
-		e.accessWindow = e.accessWindow[:maxAccessWindowItems]
+	hits = hits[:n]
+	if len(hits) > maxHitsPerDoctor {
+		excess := len(hits) - maxHitsPerDoctor
+		copy(hits, hits[excess:])
+		hits = hits[:maxHitsPerDoctor]
 	}
+	return hits
 }
 
 // Evaluate 多因子动态风险评估引擎
-// 核心原则：严格依据访问上下文及链上/数据库历史凭证动态计算风险分，返回完整规则因子明细
+// 核心原则：按 doctorID 分片窗口无锁跨医生隔离；严格依据访问上下文及链上/数据库历史凭证动态计算风险分；
+// 底层持久化查询异常时执行 Fail-Safe 保守加分。
 func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasConsent, isEmergency bool) RiskEvaluation {
-	e.mu.Lock()
-
-	now := time.Now()
-	if e.nowFunc != nil {
-		now = e.nowFunc()
-	}
-	e.pruneAccessWindowLocked(now)
-
 	// 紧急访问（Break-Glass）走专用绿色通道，豁免常规风险拦截阻断
 	if isEmergency {
-		e.mu.Unlock()
 		factors := []RiskFactorItem{
 			{
 				RuleID:      "RULE-E1",
@@ -147,22 +173,36 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 		}
 	}
 
-	// 复制内存窗口统计及配置快照后立即释放互斥锁，避免后续同步数据库查询阻塞其他请求
-	fiveMinCutoff := now.Add(-5 * time.Minute)
-	samePatientCount := 0
-	distinctPatients := make(map[uint64]struct{})
-	for _, item := range e.accessWindow {
-		if item.DoctorID == doctorID {
-			distinctPatients[item.PatientID] = struct{}{}
-			if item.PatientID == patientID && item.Time.After(fiveMinCutoff) {
-				samePatientCount++
-			}
-		}
+	e.cfgMu.RLock()
+	now := time.Now()
+	if e.nowFunc != nil {
+		now = e.nowFunc()
 	}
 	historyProvider := e.historyProvider
 	lowThreshold := e.lowThreshold
 	highThreshold := e.highThreshold
-	e.mu.Unlock()
+	e.cfgMu.RUnlock()
+
+	// 仅锁定当前 doctorID 所属分片并快速提取内存窗口统计，随后立即释放锁，避免跨医生竞争及 DB 阻塞
+	shard := &e.shards[doctorID%numDoctorShards]
+	shard.mu.Lock()
+	tenMinCutoff := now.Add(-10 * time.Minute)
+	fiveMinCutoff := now.Add(-5 * time.Minute)
+	hits := pruneDoctorHitsLocked(shard.windows[doctorID], tenMinCutoff)
+	if len(hits) == 0 {
+		delete(shard.windows, doctorID)
+	} else {
+		shard.windows[doctorID] = hits
+	}
+	samePatientCount := 0
+	distinctPatients := make(map[uint64]struct{}, len(hits))
+	for _, item := range hits {
+		distinctPatients[item.PatientID] = struct{}{}
+		if item.PatientID == patientID && item.Time.After(fiveMinCutoff) {
+			samePatientCount++
+		}
+	}
+	shard.mu.Unlock()
 
 	score := 0
 	rules := make([]string, 0)
@@ -236,9 +276,26 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 		}(),
 	})
 
-	// 4. RULE-F1: 5分钟窗口同患者高频调阅
+	errAware, hasErrAware := historyProvider.(ErrorAwareAccessHistoryProvider)
+	historyQueryFailed := false
+
+	// 4. RULE-F1: 5分钟窗口同患者高频调阅（已做 30s 子资源合并去重）
 	if historyProvider != nil {
-		dbCount := historyProvider.GetRecentAccessCount(doctorID, patientID, 5*time.Minute)
+		var dbCount int
+		if hasErrAware {
+			c, err := errAware.GetRecentAccessCountErr(doctorID, patientID, 5*time.Minute)
+			if err != nil {
+				historyQueryFailed = true
+			} else {
+				dbCount = c
+			}
+		} else {
+			dbCount = historyProvider.GetRecentAccessCount(doctorID, patientID, 5*time.Minute)
+			if dbCount < 0 {
+				historyQueryFailed = true
+				dbCount = 0
+			}
+		}
 		if dbCount > samePatientCount {
 			samePatientCount = dbCount
 		}
@@ -258,7 +315,7 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 		Triggered:  f1Triggered,
 		Description: func() string {
 			if f1Triggered {
-				return fmt.Sprintf("5分钟内针对该患者已发起 %d 次调阅，疑似爬取或脚本异常访问", samePatientCount)
+				return fmt.Sprintf("5分钟内针对该患者已发起 %d 次独立调阅，疑似爬取或脚本异常访问", samePatientCount)
 			}
 			return fmt.Sprintf("5分钟内调阅频次 %d 次，处于正常频率阈值以内", samePatientCount)
 		}(),
@@ -267,7 +324,21 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 	// 5. RULE-F2: 短期批量跨患者调阅
 	distinctCount := len(distinctPatients)
 	if historyProvider != nil {
-		dbDistinct := historyProvider.GetDistinctPatientsAccessed(doctorID, 10*time.Minute)
+		var dbDistinct int
+		if hasErrAware {
+			c, err := errAware.GetDistinctPatientsAccessedErr(doctorID, 10*time.Minute)
+			if err != nil {
+				historyQueryFailed = true
+			} else {
+				dbDistinct = c
+			}
+		} else {
+			dbDistinct = historyProvider.GetDistinctPatientsAccessed(doctorID, 10*time.Minute)
+			if dbDistinct < 0 {
+				historyQueryFailed = true
+				dbDistinct = 0
+			}
+		}
 		if dbDistinct > distinctCount {
 			distinctCount = dbDistinct
 		}
@@ -297,7 +368,21 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 	h1Triggered := false
 	h1Score := 0
 	if historyProvider != nil {
-		violations := historyProvider.GetHistoricalViolationCount(doctorID, 30)
+		var violations int
+		if hasErrAware {
+			v, err := errAware.GetHistoricalViolationCountErr(doctorID, 30)
+			if err != nil {
+				historyQueryFailed = true
+			} else {
+				violations = v
+			}
+		} else {
+			violations = historyProvider.GetHistoricalViolationCount(doctorID, 30)
+			if violations < 0 {
+				historyQueryFailed = true
+				violations = 0
+			}
+		}
 		if violations > 0 {
 			h1Triggered = true
 			h1Score = 35
@@ -345,6 +430,21 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 		}(),
 	})
 
+	// 8. RULE-DB1: 底层持久化风控数据源异常保守加分（Fail-Safe，防数据库抖动导致风控降级放行）
+	if historyQueryFailed {
+		const dbErrScore = 30
+		score += dbErrScore
+		rules = append(rules, "RULE-DB1: 风控历史数据源查询异常，触发保守加分 (+30)")
+		factors = append(factors, RiskFactorItem{
+			RuleID:      "RULE-DB1",
+			FactorName:  "风控数据源可靠性保守降级",
+			Weight:      dbErrScore,
+			Score:       dbErrScore,
+			Triggered:   true,
+			Description: "历史审计或违规记录数据库查询异常，零信任引擎按 Fail-Safe 原则追加保守风险分",
+		})
+	}
+
 	if score > 100 {
 		score = 100
 	}
@@ -374,18 +474,29 @@ func (e *RiskEngine) Evaluate(doctorID, patientID uint64, isCrossHospital, hasCo
 	}
 }
 
-// RecordSuccessfulAccess 仅在病历被真正成功授权调阅并解密呈现后记录，杜绝重复刷新或被拦截请求污染频率窗口
+// RecordSuccessfulAccess 仅在病历被真正成功授权调阅并解密呈现后记录，
+// 按 doctorID 分片写入，并对 30 秒内同一 (doctorID, patientID) 的多子资源加载（详情+院感+影像+验真）合并去重，仅记为 1 次就诊调阅。
 func (e *RiskEngine) RecordSuccessfulAccess(doctorID, patientID uint64) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	now := e.currentTime()
+	shard := &e.shards[doctorID%numDoctorShards]
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
 
-	now := time.Now()
-	if e.nowFunc != nil {
-		now = e.nowFunc()
+	hits := pruneDoctorHitsLocked(shard.windows[doctorID], now.Add(-10*time.Minute))
+	// 30s 同患者子资源合并去重：若同一医生在 30 秒内已记录过该患者的成功访问，则合并为同一次就诊调阅
+	for i := len(hits) - 1; i >= 0; i-- {
+		if hits[i].PatientID == patientID {
+			diff := now.Sub(hits[i].Time)
+			if diff >= 0 && diff < subResourceDedupWindow {
+				shard.windows[doctorID] = hits
+				return
+			}
+			break
+		}
 	}
-	e.pruneAccessWindowLocked(now)
-	e.accessWindow = append(e.accessWindow, AccessRecordItem{DoctorID: doctorID, PatientID: patientID, Time: now})
-	if len(e.accessWindow) > maxAccessWindowItems {
-		e.accessWindow = e.accessWindow[len(e.accessWindow)-maxAccessWindowItems:]
+	hits = append(hits, patientAccessHit{PatientID: patientID, Time: now})
+	if len(hits) > maxHitsPerDoctor {
+		hits = hits[len(hits)-maxHitsPerDoctor:]
 	}
+	shard.windows[doctorID] = hits
 }

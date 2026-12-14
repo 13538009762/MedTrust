@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"medtrust-backend/model"
@@ -71,6 +72,25 @@ func (ctrl *AccessController) EmergencyBatchAccess(c *gin.Context) {
 		return
 	}
 
+	// Task 6: 24h 内已被患者异议 (OBJECTED) 或监管裁定违规 (CLOSED_VIOLATION) 严禁同医生重破窗
+	if blocked, blkErr := repository.DefaultEmergencyRepository.HasRecentObjectedOrViolationEvent(doctorID, req.PatientID, 0, time.Now().Add(-24*time.Hour)); blkErr != nil || blocked {
+		service.DefaultAuditService.LogDetailed(service.AuditEntry{
+			UserID:        doctorID,
+			OperationType: "EMERGENCY_BATCH_ACCESS",
+			TargetType:    "PATIENT",
+			TargetID:      patient.UserNo,
+			HospitalID:    doctor.HospitalID,
+			Result:        "INTERCEPTED",
+			RiskLevel:     "HIGH",
+			Reason:        service.ErrBreakGlassBlockedByObjection.Error(),
+			IPAddress:     c.ClientIP(),
+			UserAgent:     c.Request.UserAgent(),
+			Source:        "BREAK_GLASS",
+		})
+		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: service.ErrBreakGlassBlockedByObjection.Error()})
+		return
+	}
+
 	// WP-01: (doctorID, patientID) 对级 1 小时冷却窗口，防止批量破窗刷单滥用
 	if recent, err := repository.DefaultEmergencyRepository.FindRecentByDoctorAndPatient(doctorID, req.PatientID, time.Now().Add(-1*time.Hour)); err == nil && len(recent) > 0 {
 		c.JSON(http.StatusTooManyRequests, model.Response{
@@ -109,7 +129,13 @@ func (ctrl *AccessController) EmergencyBatchAccess(c *gin.Context) {
 			req.DoctorConfirmed,
 			c.ClientIP(),
 		)
-		if err == nil && ev != nil {
+		if err != nil {
+			if errors.Is(err, service.ErrBreakGlassBlockedByObjection) || errors.Is(err, service.ErrEncounterDoctorDisabled) {
+				interceptedCount++
+			}
+			continue
+		}
+		if ev != nil {
 			events = append(events, *ev)
 			// 与单笔 BreakGlass 保持一致：每份被破窗的病历都实时推送知情通知给患者，
 			// 否则批量通道等于静默越权（审计报告维度 8-①）。
@@ -259,7 +285,14 @@ func (ctrl *AccessController) BreakGlass(c *gin.Context) {
 	// 生成事件单并上链
 	event, err := service.DefaultEmergencyService.SubmitEmergencyAccess(doctorID, req.RecordID, req.EmergencyReason, req.Description, isConfirmed, c.ClientIP())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
+		switch {
+		case errors.Is(err, service.ErrBreakGlassBlockedByObjection), errors.Is(err, service.ErrEncounterDoctorDisabled):
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: err.Error()})
+		case errors.Is(err, service.ErrBreakGlassCooldown):
+			c.JSON(http.StatusTooManyRequests, model.Response{Code: 429, Message: err.Error()})
+		default:
+			c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
+		}
 		return
 	}
 

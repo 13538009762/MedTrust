@@ -799,3 +799,66 @@ func countPendingChainAnchorLogs(t *testing.T, targetID string) int64 {
 	}
 	return n
 }
+
+// TestSecurity_Task5_TechnicianBlockedFromClinicalRoutes 验证 Task 5 后端 RBAC 守卫：
+// 沿用 4 角色枚举（doctor + tech_* 用户名约定，不新增第 5 角色），强制拦截 tech_* 访问临床开单/破窗/申请/密钥解锁/AI 诊断接口，
+// 同时保持 tech_* 正常访问医技检查工作台 (/api/v1/exam-orders)。
+func TestSecurity_Task5_TechnicianBlockedFromClinicalRoutes(t *testing.T) {
+	r := initHighVulnTestEnv(t)
+	ts := time.Now().UnixNano()
+	techUser := model.User{
+		UserNo:     fmt.Sprintf("TECH_T5_%d", ts),
+		Username:   fmt.Sprintf("tech_lab_%d", ts),
+		RealName:   "检验科技师",
+		Role:       "doctor",
+		HospitalID: 1,
+		Status:     "NORMAL",
+	}
+	if err := repository.DB.Create(&techUser).Error; err != nil {
+		t.Fatalf("创建医技测试账号失败: %v", err)
+	}
+	t.Cleanup(func() {
+		repository.DB.Where("doctor_id = ?", techUser.ID).Delete(&model.MedicalRecord{})
+		repository.DB.Unscoped().Delete(&techUser)
+	})
+	techAuth := authHeader(t, &techUser)
+
+	blockedCases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"临床初诊开单", http.MethodPost, "/api/v1/encounters/initial", `{"patient_id":1}`},
+		{"病历上传", http.MethodPost, "/api/v1/medical-records/upload", `{}`},
+		{"单条紧急破窗", http.MethodPost, "/api/v1/access/break-glass", `{"record_id":1}`},
+		{"批量紧急破窗", http.MethodPost, "/api/v1/access/emergency-batch", `{"patient_id":1}`},
+		{"常规调阅申请", http.MethodPost, "/api/v1/access/requests", `{"patient_id":1,"record_id":1}`},
+		{"知情同意申请", http.MethodPost, "/api/v1/access/requests/apply-consent", `{"record_id":1}`},
+		{"批量知情申请", http.MethodPost, "/api/v1/access/batch-consent", `{"patient_id":1,"record_ids":[1]}`},
+		{"全档密钥解锁", http.MethodPost, "/api/v1/access/unlock-patient-key", `{"patient_id":1,"medical_key":"123456"}`},
+		{"单档密钥解锁", http.MethodPost, "/api/v1/access/requests/unlock-by-key", `{"record_id":1,"medical_key":"123456"}`},
+		{"AI诊断辅助", http.MethodPost, "/api/v1/ai/diagnostic-assist", `{"patient_id":1}`},
+	}
+
+	for _, tc := range blockedCases {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", techAuth)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("【Task 5 越权漏洞】医技账号 %s 访问 %s (%s) 未被 403 拦截: status=%d body=%s",
+				techUser.Username, tc.name, tc.path, w.Code, w.Body.String())
+		}
+	}
+
+	// 确认 tech_* 仍可正常访问医技检查单列表
+	reqExam := httptest.NewRequest(http.MethodGet, "/api/v1/exam-orders", nil)
+	reqExam.Header.Set("Authorization", techAuth)
+	wExam := httptest.NewRecorder()
+	r.ServeHTTP(wExam, reqExam)
+	if wExam.Code == http.StatusForbidden {
+		t.Fatalf("医技账号访问医技工作台 /api/v1/exam-orders 不应被 403 误杀: body=%s", wExam.Body.String())
+	}
+}

@@ -384,6 +384,9 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 	}
 
 	now := time.Now()
+	if DefaultAccessEngine != nil {
+		now = DefaultAccessEngine.currentTime()
+	}
 	auths, authsErr := repository.DefaultAuthPolicyRepository.ListAuthorizations(patientID, "ACTIVE")
 	if authsErr != nil {
 		return nil
@@ -456,19 +459,10 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 			continue
 		}
 
-		// 3. 本院非经治医生：必须严格尊重患者 PRIVATE 隐私锁，仅无有效隐私锁时允许同科室或高级职称协同
+		// 3. 本院非经治医生：必须严格尊重患者 SINGLE PRIVATE 隐私锁，仅无有效隐私锁时按 DD-02 同科室或高级职称协同放行
 		if rec.HospitalID == doctor.HospitalID {
-			hasActivePrivateLock := false
-			for _, a := range auths {
-				if a.ScopeType == "SINGLE" && a.RecordID == rid && a.AuthTargetType == "PRIVATE" {
-					if (a.StartTime.IsZero() || !now.Before(a.StartTime)) && (a.EndTime.IsZero() || a.EndTime.After(now)) {
-						hasActivePrivateLock = true
-						break
-					}
-				}
-			}
-			isSameDept := doctor.DepartmentID == 0 || rec.DepartmentName == "" ||
-				rec.DepartmentName == "综合门诊" || (docDeptName != "" && docDeptName == rec.DepartmentName)
+			hasActivePrivateLock := repository.HasActivePrivateLockInAuthorizations(auths, rid, now)
+			isSameDept := IsSameDepartmentCollab(doctor, docDeptName, rec)
 			isSenior := doctor.Title == "主任医师" || doctor.Title == "副主任医师"
 			if (!hasActivePrivateLock && (isSameDept || isSenior)) || hasConsent {
 				validatedIDs = append(validatedIDs, rid)

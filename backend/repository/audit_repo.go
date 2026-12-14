@@ -357,33 +357,62 @@ func (r *AuditRepository) ListAuditLogsWithFilter(opType, riskLevel string, filt
 	return list, err
 }
 
-// RecentAuditAccessCount 查询指定用户在窗口期内的有效访问次数（带患者维度 JOIN，替代服务层直接操作 audit_logs 表）
+// RecentAuditAccessCount 查询指定用户在窗口期内的有效独立就诊访问次数（带 30 秒同患者子资源去重）
 func (r *AuditRepository) RecentAuditAccessCount(doctorID, patientID uint64, duration time.Duration) int64 {
+	count, _ := r.RecentAuditAccessCountWithErr(doctorID, patientID, duration)
+	return count
+}
+
+// RecentAuditAccessCountWithErr 查询指定用户在窗口期内的有效独立访问次数（30s 子资源合并去重，并显式返回 DB 错误供风控引擎 Fail-Safe 保守加分）
+func (r *AuditRepository) RecentAuditAccessCountWithErr(doctorID, patientID uint64, duration time.Duration) (int64, error) {
 	if DB == nil {
-		return 0
+		return 0, errors.New("database not initialized")
 	}
-	var count int64
+	var timestamps []time.Time
 	since := time.Now().Add(-duration)
-	DB.Table("audit_logs").
+	err := DB.Table("audit_logs").
 		Joins("JOIN medical_records ON audit_logs.target_id = medical_records.record_no").
 		Where("audit_logs.user_id = ? AND medical_records.patient_id = ? AND audit_logs.operation_type IN ('ACCESS', 'ACCESS_EVALUATE') AND audit_logs.result IN ('SUCCESS', 'ALLOWED') AND audit_logs.created_at >= ?", doctorID, patientID, since).
-		Count(&count)
-	return count
+		Order("audit_logs.created_at ASC").
+		Limit(500).
+		Pluck("audit_logs.created_at", &timestamps).Error
+	if err != nil {
+		return 0, err
+	}
+	// 30 秒同患者子资源合并去重：打开单病历并发触发详情+院感+多影像+验真仅计 1 次独立就诊调阅
+	var count int64
+	var lastKept time.Time
+	for _, ts := range timestamps {
+		if count == 0 || ts.Sub(lastKept) >= 30*time.Second {
+			count++
+			lastKept = ts
+		}
+	}
+	return count, nil
 }
 
 // DistinctPatientsAccessedByDoctor 查询指定医生在窗口期内访问的不同患者数（替代服务层直接操作 audit_logs 表）
 func (r *AuditRepository) DistinctPatientsAccessedByDoctor(doctorID uint64, duration time.Duration) int64 {
+	count, _ := r.DistinctPatientsAccessedByDoctorWithErr(doctorID, duration)
+	return count
+}
+
+// DistinctPatientsAccessedByDoctorWithErr 查询指定医生在窗口期内访问的不同患者数，显式返回 DB 错误供风控 Fail-Safe 处理
+func (r *AuditRepository) DistinctPatientsAccessedByDoctorWithErr(doctorID uint64, duration time.Duration) (int64, error) {
 	if DB == nil {
-		return 0
+		return 0, errors.New("database not initialized")
 	}
 	var count int64
 	since := time.Now().Add(-duration)
-	DB.Table("audit_logs").
+	err := DB.Table("audit_logs").
 		Joins("JOIN medical_records ON audit_logs.target_id = medical_records.record_no").
 		Where("audit_logs.user_id = ? AND audit_logs.operation_type IN ('ACCESS', 'ACCESS_EVALUATE') AND audit_logs.result IN ('SUCCESS', 'ALLOWED') AND audit_logs.created_at >= ?", doctorID, since).
 		Distinct("medical_records.patient_id").
-		Count(&count)
-	return count
+		Count(&count).Error
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // CreateRiskRecord 创建风控记录 WP-15

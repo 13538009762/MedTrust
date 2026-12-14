@@ -53,9 +53,9 @@ func SetupRouter() *gin.Engine {
 			authGroup.GET("/medical-files/:id/download", controller.DefaultMedicalController.DownloadMedicalFile)
 
 			// 医疗记录与就诊生命周期模块
-			authGroup.POST("/medical-records/upload", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.Upload)
-			authGroup.POST("/encounters/initial", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.CreateEncounterInitial)
-			authGroup.POST("/encounters/:id/complete", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.CompleteEncounterFinal)
+			authGroup.POST("/medical-records/upload", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultMedicalController.Upload)
+			authGroup.POST("/encounters/initial", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultMedicalController.CreateEncounterInitial)
+			authGroup.POST("/encounters/:id/complete", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultMedicalController.CompleteEncounterFinal)
 			authGroup.GET("/medical-records", middleware.RequireRoles("doctor", "patient", "supervisor"), controller.DefaultMedicalController.List)
 			authGroup.GET("/medical-records/:id", controller.DefaultMedicalController.GetByID)
 			authGroup.GET("/medical-records/:id/download", controller.DefaultMedicalController.Download)
@@ -64,8 +64,8 @@ func SetupRouter() *gin.Engine {
 			// 医护职业安全防护与高危传染病预警分析
 			authGroup.GET("/patients/:id/infection-risks", middleware.RequireRoles("doctor", "patient"), controller.DefaultMedicalController.GetPatientInfectionRisks)
 			authGroup.GET("/medical-records/:id/infection-risks", middleware.RequireRoles("doctor", "patient"), controller.DefaultMedicalController.GetRecordInfectionRisks)
-			authGroup.POST("/infection-risks/evaluate-text", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.EvaluateInfectionText)
-			authGroup.POST("/ai/diagnostic-assist", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.DiagnosticAssist)
+			authGroup.POST("/infection-risks/evaluate-text", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultMedicalController.EvaluateInfectionText)
+			authGroup.POST("/ai/diagnostic-assist", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultMedicalController.DiagnosticAssist)
 
 			// 医技检查中心模块 (检验科/放射科/医生)
 			authGroup.GET("/exam-orders", middleware.RequireRoles("doctor", "patient", "supervisor"), controller.DefaultMedicalController.ListExamOrders)
@@ -73,20 +73,20 @@ func SetupRouter() *gin.Engine {
 			authGroup.POST("/exam-orders/:id/complete", middleware.RequireRoles("doctor"), controller.DefaultMedicalController.CompleteExamOrder)
 
 			// 跨院与访问控制模块
-			authGroup.POST("/access/requests", middleware.RequireRoles("doctor"), controller.DefaultAccessController.RequestAccess)
-			authGroup.POST("/access-requests", middleware.RequireRoles("doctor"), controller.DefaultAccessController.RequestAccess)
-			authGroup.POST("/access/requests/apply-consent", middleware.RequireRoles("doctor"), controller.DefaultAccessController.ApplyConsent)
-			authGroup.POST("/access/batch-consent", middleware.RequireRoles("doctor"), controller.DefaultAccessController.BatchApplyConsent)
-			authGroup.POST("/access/unlock-patient-key", middleware.RequireRoles("doctor"), controller.DefaultAccessController.UnlockPatientByKey)
-			authGroup.POST("/access/emergency-batch", middleware.RequireRoles("doctor"), controller.DefaultAccessController.EmergencyBatchAccess)
-			authGroup.POST("/access/requests/unlock-by-key", middleware.RequireRoles("doctor"), controller.DefaultAccessController.UnlockByKey)
+			authGroup.POST("/access/requests", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultAccessController.RequestAccess)
+			authGroup.POST("/access-requests", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultAccessController.RequestAccess)
+			authGroup.POST("/access/requests/apply-consent", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultAccessController.ApplyConsent)
+			authGroup.POST("/access/batch-consent", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultAccessController.BatchApplyConsent)
+			authGroup.POST("/access/unlock-patient-key", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultAccessController.UnlockPatientByKey)
+			authGroup.POST("/access/emergency-batch", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultAccessController.EmergencyBatchAccess)
+			authGroup.POST("/access/requests/unlock-by-key", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultAccessController.UnlockByKey)
 			authGroup.GET("/access/requests/pending", middleware.RequireRoles("patient"), controller.DefaultAccessController.ListPendingRequests)
 			authGroup.POST("/access/requests/:id/approve", middleware.RequireRoles("patient"), controller.DefaultAccessController.ApproveRequest)
 			authGroup.POST("/access-requests/:id/confirm", middleware.RequireRoles("patient"), controller.DefaultAccessController.ApproveRequest)
 			authGroup.POST("/access/requests/:id/reject", middleware.RequireRoles("patient"), controller.DefaultAccessController.RejectRequest)
 			authGroup.POST("/access/requests/batch-approve", middleware.RequireRoles("patient"), controller.DefaultAccessController.BatchApproveRequests)
 			authGroup.POST("/access/requests/batch-reject", middleware.RequireRoles("patient"), controller.DefaultAccessController.BatchRejectRequests)
-			authGroup.POST("/access/break-glass", middleware.RequireRoles("doctor"), controller.DefaultAccessController.BreakGlass)
+			authGroup.POST("/access/break-glass", middleware.RequireRoles("doctor"), middleware.RejectTechnicianClinicalAccess(), controller.DefaultAccessController.BreakGlass)
 			authGroup.POST("/access/break-glass/patient-feedback", middleware.RequireRoles("patient"), controller.DefaultAccessController.PatientFeedback)
 			authGroup.POST("/emergency-events/:event_no/feedback", middleware.RequireRoles("patient"), controller.DefaultAccessController.PatientFeedback)
 

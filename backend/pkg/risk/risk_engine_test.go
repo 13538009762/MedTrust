@@ -1,6 +1,8 @@
 package risk
 
 import (
+	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -84,12 +86,17 @@ func TestEvaluate_CrossHospitalAndNoConsent(t *testing.T) {
 
 func TestEvaluate_HighFrequencyRULE_F1(t *testing.T) {
 	engine := NewRiskEngine(30, 60)
+	base := time.Date(2026, 5, 10, 14, 0, 0, 0, getShanghaiLocation())
+	now := base
+	engine.SetClock(func() time.Time { return now })
 	doctorID := uint64(10)
 	patientID := uint64(20)
 
-	// 模拟 5 分钟内连续 3 次调阅
+	// 模拟 5 分钟内 3 次间隔超过 30s 子资源去重窗口的独立调阅
 	engine.RecordSuccessfulAccess(doctorID, patientID)
+	now = base.Add(40 * time.Second)
 	engine.RecordSuccessfulAccess(doctorID, patientID)
+	now = base.Add(80 * time.Second)
 	engine.RecordSuccessfulAccess(doctorID, patientID)
 
 	eval := engine.Evaluate(doctorID, patientID, false, true, false)
@@ -200,9 +207,11 @@ func TestRecordSuccessfulAccess_RespectsClock(t *testing.T) {
 	now := base
 	engine.SetClock(func() time.Time { return now })
 
-	// 在模拟时钟 14:00 连续记录 3 次成功访问（若未同步 nowFunc 会写入当前系统时间导致窗口错乱）
+	// 在模拟时钟 14:00 起间隔 >30s 连续记录 3 次独立成功访问（若未同步 nowFunc 会写入当前系统时间导致窗口错乱）
 	engine.RecordSuccessfulAccess(99, 1001)
+	now = base.Add(35 * time.Second)
 	engine.RecordSuccessfulAccess(99, 1001)
+	now = base.Add(70 * time.Second)
 	engine.RecordSuccessfulAccess(99, 1001)
 
 	eval1 := engine.Evaluate(99, 1001, false, true, false)
@@ -210,8 +219,8 @@ func TestRecordSuccessfulAccess_RespectsClock(t *testing.T) {
 		t.Fatalf("模拟时钟同窗口内预期触发 RULE-F1 (+25), 实际=%d factors=%+v", eval1.TotalScore, eval1.Factors)
 	}
 
-	// 时钟推进 6 分钟 (>5 分钟窗口)，同患者高频应过期清零
-	now = base.Add(6 * time.Minute)
+	// 时钟推进 7 分钟 (>5 分钟窗口)，同患者高频应过期清零
+	now = base.Add(7 * time.Minute)
 	eval2 := engine.Evaluate(99, 1001, false, true, false)
 	if eval2.TotalScore != 0 {
 		t.Fatalf("模拟时钟推进 6 分钟后 RULE-F1 应过期, 实际=%d", eval2.TotalScore)
@@ -288,5 +297,104 @@ func BenchmarkRiskEvaluate(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = engine.Evaluate(1, 2, true, false, false)
+	}
+}
+
+type failingHistoryProvider struct {
+	err error
+}
+
+func (f *failingHistoryProvider) GetRecentAccessCount(doctorID, patientID uint64, duration time.Duration) int {
+	return 0
+}
+func (f *failingHistoryProvider) GetDistinctPatientsAccessed(doctorID uint64, duration time.Duration) int {
+	return 0
+}
+func (f *failingHistoryProvider) GetHistoricalViolationCount(doctorID uint64, days int) int {
+	return 0
+}
+func (f *failingHistoryProvider) GetDoctorStatus(doctorID uint64) string {
+	return "NORMAL"
+}
+func (f *failingHistoryProvider) GetRecentAccessCountErr(doctorID, patientID uint64, duration time.Duration) (int, error) {
+	return 0, f.err
+}
+func (f *failingHistoryProvider) GetDistinctPatientsAccessedErr(doctorID uint64, duration time.Duration) (int, error) {
+	return 0, f.err
+}
+func (f *failingHistoryProvider) GetHistoricalViolationCountErr(doctorID uint64, days int) (int, error) {
+	return 0, f.err
+}
+
+// TestRisk_Task6_SubResourceDedupWithin30s 验证 30s 内打开单病历+院感+多附件共 5 次子资源加载仅计 1 次就诊调阅，不触发 RULE-F1 自锁；
+// 超过 30s 间隔的 3 次独立就诊则正确触发 RULE-F1。
+func TestRisk_Task6_SubResourceDedupWithin30s(t *testing.T) {
+	engine := NewRiskEngine(30, 60)
+	base := time.Date(2026, 6, 10, 14, 0, 0, 0, getShanghaiLocation())
+	now := base
+	engine.SetClock(func() time.Time { return now })
+
+	doctorID := uint64(101)
+	patientID := uint64(202)
+
+	// 模拟打开 1 份跨院已授权病历并发触发 5 个子资源接口（详情+院感+2张影像+验真），均在 15s 内
+	offsets := []time.Duration{0, 1 * time.Second, 3 * time.Second, 8 * time.Second, 15 * time.Second}
+	for _, off := range offsets {
+		now = base.Add(off)
+		engine.RecordSuccessfulAccess(doctorID, patientID)
+	}
+
+	eval1 := engine.Evaluate(doctorID, patientID, true, true, false)
+	if eval1.Level != "LOW" || eval1.TotalScore != 15 {
+		t.Fatalf("【Task 6 漏洞】30s 内 5 次同患者子资源加载误触发高频自锁: score=%d level=%s rules=%v", eval1.TotalScore, eval1.Level, eval1.RulesFired)
+	}
+
+	// 推进时钟模拟第 2 次、第 3 次独立就诊（间隔 > 30s）
+	now = base.Add(40 * time.Second)
+	engine.RecordSuccessfulAccess(doctorID, patientID)
+	now = base.Add(80 * time.Second)
+	engine.RecordSuccessfulAccess(doctorID, patientID)
+
+	eval3 := engine.Evaluate(doctorID, patientID, true, true, false)
+	if eval3.TotalScore != 40 || eval3.Level != "MEDIUM" {
+		t.Fatalf("3 次间隔 >30s 的独立就诊应触发 RULE-F1 (+25) -> 总分 40 MEDIUM, 实际 score=%d level=%s rules=%v", eval3.TotalScore, eval3.Level, eval3.RulesFired)
+	}
+}
+
+// TestRisk_Task6_DBErrorConservativeScore 验证底层风控历史 DB 查询异常时保守加分（Fail-Safe），绝不静默 0 分放行
+func TestRisk_Task6_DBErrorConservativeScore(t *testing.T) {
+	engine := NewRiskEngine(30, 60)
+	daytime := time.Date(2026, 6, 10, 14, 0, 0, 0, getShanghaiLocation())
+	engine.SetClock(func() time.Time { return daytime })
+	engine.SetHistoryProvider(&failingHistoryProvider{err: errors.New("mysql connection refused")})
+
+	eval := engine.Evaluate(101, 202, false, true, false)
+	if eval.TotalScore < 30 || eval.Level == "LOW" {
+		t.Fatalf("【Task 6 漏洞】DB 异常时风控未保守加分: score=%d level=%s rules=%v", eval.TotalScore, eval.Level, eval.RulesFired)
+	}
+}
+
+// TestRisk_Task6_PerDoctorShardingConcurrency 验证按医生分片窗口在高并发读写下无数据竞争且相互隔离
+func TestRisk_Task6_PerDoctorShardingConcurrency(t *testing.T) {
+	engine := NewRiskEngine(30, 60)
+	base := time.Date(2026, 6, 10, 14, 0, 0, 0, getShanghaiLocation())
+	engine.SetClock(func() time.Time { return base })
+
+	var wg sync.WaitGroup
+	for d := uint64(1); d <= 16; d++ {
+		wg.Add(1)
+		go func(docID uint64) {
+			defer wg.Done()
+			for p := uint64(1); p <= 6; p++ {
+				engine.RecordSuccessfulAccess(docID, p)
+				_ = engine.Evaluate(docID, p, false, true, false)
+			}
+		}(d)
+	}
+	wg.Wait()
+
+	// 医生 1 调阅 6 名患者应触发 RULE-F2；未调阅任何患者的医生 999 仍为 0 分
+	if eval := engine.Evaluate(999, 1, false, true, false); eval.TotalScore != 0 {
+		t.Fatalf("医生分片隔离失效: doctor 999 score=%d", eval.TotalScore)
 	}
 }

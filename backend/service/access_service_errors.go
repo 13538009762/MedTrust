@@ -13,6 +13,8 @@ var (
 	// 知情同意、访问策略）均不得签发超过该窗口的授权，防止客户端传 days=100000 这类
 	// 无界值实现"一次授权、永久有效"。取 365 天：拒绝无界滥用，同时保留一年期授权能力。
 	MaxAuthDays = 365
+	// MaxKeyUnlockDays 现场患者密钥解锁授权有效期上限（天），防止临时现场解锁演化为长周期通行证
+	MaxKeyUnlockDays = 30
 
 	// ErrRecordNotFound 病历记录不存在
 	ErrRecordNotFound = errors.New("病历记录不存在")
@@ -26,12 +28,22 @@ var (
 	ErrRecordListMismatch = errors.New("申请病历列表中存在不存在的病历记录")
 	// ErrRequestAlreadyHandled 申请单已被处理
 	ErrRequestAlreadyHandled = errors.New("该申请已处理过")
+	// ErrRequestExpired 申请单已过期
+	ErrRequestExpired = errors.New("该调阅申请已过期，无法核准，请由医生重新发起申请")
 	// ErrKeyVerifyFailed 患者授权密钥核验失败
 	ErrKeyVerifyFailed = errors.New("患者授权密钥核验失败，密钥不正确！请由患者在个人中心核实或重新设置调阅密钥")
 	// ErrKeyUnlockLocked 密钥解锁防暴锁定中（参数为剩余分钟数）
 	ErrKeyUnlockLocked = errors.New("针对该患者的调阅密钥连续核验失败已达上限，安全防暴锁定中")
 	// ErrKeyUnlockLimit 达到连续失败上限触发防暴锁定
-	ErrKeyUnlockLimit = errors.New("连续密钥错误已达 5 次，已触发防暴安全保护，锁定该患者的密钥解锁通道 15 分钟")
+	ErrKeyUnlockLimit = errors.New("连续密钥错误已达 5 次，已触发防暴安全保护，锁定当前医生对该患者的密钥解锁通道 15 分钟")
+	// ErrKeyUnlockDaysExceeded 密钥解锁授权天数超过 30 天上限
+	ErrKeyUnlockDaysExceeded = fmt.Errorf("现场密钥解锁授权有效天数超过上限（最多 %d 天），请缩短授权窗口", MaxKeyUnlockDays)
+	// ErrKeyUnlockHighRisk 医生当前处于 HIGH 风险等级，禁止密钥解锁
+	ErrKeyUnlockHighRisk = errors.New("零信任风控拦截：当前医生风险等级为高风险 (HIGH)，禁止通过密钥解锁建立授权")
+	// ErrBreakGlassBlockedByObjection 24 小时内已被患者异议或监管裁定违规，严禁同医生重复破窗
+	ErrBreakGlassBlockedByObjection = errors.New("权限拦截：24 小时内您对该患者/病历的紧急破窗已被患者异议或监管裁定违规，禁止重复发起破窗调阅")
+	// ErrBreakGlassCooldown 1 小时内已有有效破窗放行记录，禁止重复刷单破窗
+	ErrBreakGlassCooldown = errors.New("该病历在 1 小时内已处于有效急救破窗授权状态：请勿重复发起破窗，直接通过常规调阅接口 GET /api/v1/medical-records/:id 使用既有紧急授权读取病历")
 	// ErrUnsupportedPolicyType 不支持的访问策略类型
 	ErrUnsupportedPolicyType = errors.New("不支持的策略类型")
 	// ErrHospitalNotFound 指定的医疗机构不存在
@@ -58,6 +70,17 @@ func ClampAuthDays(days int, fallback int) (int, error) {
 	}
 	if days > MaxAuthDays {
 		return 0, ErrAuthDaysExceeded
+	}
+	return days, nil
+}
+
+// ClampKeyUnlockDays 将现场密钥解锁请求的授权天数规范化到 [1, MaxKeyUnlockDays]（上限 30 天）
+func ClampKeyUnlockDays(days int, fallback int) (int, error) {
+	if days <= 0 {
+		days = fallback
+	}
+	if days > MaxKeyUnlockDays {
+		return 0, ErrKeyUnlockDaysExceeded
 	}
 	return days, nil
 }

@@ -5,11 +5,22 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/repository"
 )
+
+const numBreakGlassLockShards = 64
+
+var breakGlassLockShards [numBreakGlassLockShards]sync.Mutex
+
+func breakGlassMutex(doctorID, recordID uint64) *sync.Mutex {
+	idx := (doctorID*31 + recordID) % numBreakGlassLockShards
+	return &breakGlassLockShards[idx]
+}
 
 type EmergencyService struct{}
 
@@ -22,6 +33,11 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 		ip = clientIP[0]
 	}
 
+	// 按 (doctorID, recordID) 分片互斥，关闭并发重复破窗与异议后重破窗 TOCTOU 竞态窗口
+	mu := breakGlassMutex(doctorID, recordID)
+	mu.Lock()
+	defer mu.Unlock()
+
 	doctorPtr, dbErr := repository.DefaultUserRepository.FindByID(doctorID)
 	if dbErr != nil {
 		return nil, fmt.Errorf("医生不存在: %w", dbErr)
@@ -29,6 +45,9 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 	var doctor model.User
 	if doctorPtr != nil {
 		doctor = *doctorPtr
+	}
+	if doctor.Role != "doctor" || doctor.Status == "DISABLED" || doctor.Status == "RESTRICTED" {
+		return nil, ErrEncounterDoctorDisabled
 	}
 
 	recordPtr, recErr := repository.DefaultMedicalRepository.FindRecordByID(recordID)
@@ -40,10 +59,24 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 		record = *recordPtr
 	}
 
+	now := time.Now()
+	// 硬拦截：24h 内已被患者异议 (OBJECTED) 或监管裁定违规 (CLOSED_VIOLATION) 时严禁同医生重破窗
+	blocked, blkErr := repository.DefaultEmergencyRepository.HasRecentObjectedOrViolationEvent(doctorID, record.PatientID, recordID, now.Add(-24*time.Hour))
+	if blkErr != nil {
+		return nil, fmt.Errorf("核查历史破窗异议记录失败: %w", blkErr)
+	}
+	if blocked {
+		DefaultAuditService.Log(doctorID, "BREAK_GLASS_BLOCKED_OBJECTION", "RECORD", record.RecordNo, doctor.HospitalID, "INTERCEPTED", "HIGH", ip)
+		return nil, ErrBreakGlassBlockedByObjection
+	}
+	// 并发互斥下的 1h 同病历冷却检查，防止多协程同时穿透外层检查重复生成破窗单
+	if existing, existErr := repository.DefaultEmergencyRepository.FindRecentActiveEvent(doctorID, record.PatientID, recordID, now.Add(-1*time.Hour)); existErr == nil && existing != nil && existing.ID > 0 {
+		return nil, ErrBreakGlassCooldown
+	}
+
 	// 生成事件单号并锚定破窗事件 + 24小时临时应急授权凭证上链（保证后续患者撤销时链码端 AUTH_EMG* 条目存在）
 	randBytes := make([]byte, 3)
 	_, _ = rand.Read(randBytes)
-	now := time.Now()
 	eventNo := fmt.Sprintf("EA%s%s", now.Format("20060102"), hex.EncodeToString(randBytes))
 	authNo := fmt.Sprintf("AUTH_EMG%s%s", now.Format("20060102"), hex.EncodeToString(randBytes))
 	startTime := now
@@ -131,60 +164,66 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 	return &event, nil
 }
 
-// SubmitPatientFeedback 患者对紧急调阅做出知情确认或投诉
+// SubmitPatientFeedback 患者对紧急调阅做出知情确认或投诉（严格校验枚举与终态不可逆，OBJECTED 时同步 REVOKE_AUTH 上链）
 func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feedback, comment string, clientIP ...string) error {
 	ip := "SYSTEM_INTERNAL"
 	if len(clientIP) > 0 && clientIP[0] != "" {
 		ip = clientIP[0]
 	}
 
+	feedback = strings.ToUpper(strings.TrimSpace(feedback))
+	switch feedback {
+	case "CONFIRMED", "OBJECTED":
+	default:
+		return fmt.Errorf("非法的患者反馈状态: %s（仅支持 CONFIRMED 或 OBJECTED）", feedback)
+	}
+
 	eventPtr, emgErr := repository.DefaultEmergencyRepository.FindByEventNo(eventNo)
-	if emgErr != nil || eventPtr == nil {
+	if emgErr != nil || eventPtr == nil || eventPtr.PatientID != patientID {
 		return fmt.Errorf("未找到该紧急事件单或无权操作")
 	}
 	event := *eventPtr
-
-	// Re-check patient ownership via list (since FindByEventNo doesn't filter patient)
-	events, _ := repository.DefaultEmergencyRepository.ListEvents(0, patientID, "")
-	found := false
-	for i := range events {
-		if events[i].EventNo == eventNo {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return fmt.Errorf("未找到该紧急事件单或无权操作")
+	if event.PatientFeedback != "" && event.PatientFeedback != "PENDING" {
+		return fmt.Errorf("该紧急事件单已完成患者反馈 (%s)，终态不可修改", event.PatientFeedback)
 	}
 
-	event.PatientFeedback = feedback
+	now := time.Now()
 	updates := map[string]interface{}{
 		"patient_feedback": feedback,
-		"updated_at":       time.Now(),
+		"updated_at":       now,
 	}
 	if comment != "" {
-		event.PatientComment = comment
 		updates["patient_comment"] = comment
 	}
+
+	var revokedAuths []model.Authorization
 	if err := repository.Transaction(func(tx *repository.TxRunner) error {
+		// 条件 CAS：仅允许从 PENDING（或空初态）迁移到终态 CONFIRMED/OBJECTED
 		rows, err := tx.Model(&model.EmergencyAccessEvent{}).
-			Where("event_no = ? AND patient_id = ?", eventNo, patientID).
+			Where("event_no = ? AND patient_id = ? AND (patient_feedback = 'PENDING' OR patient_feedback = '')", eventNo, patientID).
 			UpdatesRows(updates)
 		if err != nil {
 			return fmt.Errorf("更新事件反馈失败: %w", err)
 		}
 		if rows == 0 {
-			return fmt.Errorf("未找到该紧急事件单或无权操作")
+			return fmt.Errorf("该紧急事件单已完成患者反馈或无权操作，终态不可修改")
 		}
 
-		// 若患者提出异议 (OBJECTED)，同一事务内立即收回关联的 24h 紧急授权记录
+		// 若患者提出异议 (OBJECTED)，同一事务内立即收回关联的 24h 紧急授权记录并收集待上链撤销的 auth_no
 		if feedback == "OBJECTED" {
+			if activeEmgAuths, findErr := repository.DefaultAuthPolicyRepository.FindAuthorizationsByMultiField(
+				"patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
+				event.PatientID, event.DoctorID, event.RecordID,
+			); findErr == nil {
+				revokedAuths = activeEmgAuths
+			}
 			if err := tx.Model(&model.Authorization{}).
 				Where("patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
 					event.PatientID, event.DoctorID, event.RecordID).
 				Updates(map[string]interface{}{
 					"status":        "REVOKED",
 					"revoke_reason": "患者对破窗行为提出异议，紧急放行即时终止",
+					"updated_at":    now,
 				}); err != nil {
 				return fmt.Errorf("收回紧急放行授权失败: %w", err)
 			}
@@ -192,6 +231,31 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 		return nil
 	}); err != nil {
 		return err
+	}
+
+	// 患者异议撤销 AUTH_EMG* 后，同步执行 REVOKE_AUTH 上链存证（失败登记补偿队列与审计，禁止静默）
+	if feedback == "OBJECTED" && blockchain.DefaultService != nil {
+		for _, a := range revokedAuths {
+			if a.AuthNo == "" {
+				continue
+			}
+			txID, _, cErr := CommitAssetWithCompensation("REVOKE_AUTH", a.AuthNo, map[string]interface{}{
+				"auth_no":    a.AuthNo,
+				"patient_id": patientID,
+				"event_no":   eventNo,
+				"status":     "REVOKED",
+				"reason":     "PATIENT_OBJECTED",
+				"timestamp":  now.Format(time.RFC3339),
+			})
+			if cErr != nil {
+				AuditChainAnchoringPending(patientID, "REVOKE_AUTH", "AUTH", a.AuthNo, event.TargetHospitalID, cErr)
+			} else if txID != "" {
+				_ = repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(a.ID, map[string]interface{}{
+					"revoke_tx_id": txID,
+					"updated_at":   time.Now(),
+				})
+			}
+		}
 	}
 
 	DefaultAuditService.Log(patientID, "FEEDBACK", "EVENT", eventNo, event.TargetHospitalID, "SUCCESS", "LOW", ip)
@@ -227,23 +291,38 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 		return fmt.Errorf("该紧急事件单已完成终态裁决 (%s)，禁止重复修改", event.AuditStatus)
 	}
 
-	event.AuditStatus = auditStatus
-	event.SupervisorID = supervisorID
-	event.AuditComment = comment
-	event.UpdatedAt = time.Now()
+	now := time.Now()
+	var revokedAuths []model.Authorization
 
-	// WP-10: 事件审核状态更新与阶梯式惩戒联动必须包裹在同一本地事务中，保证原子性
+	// WP-10 / Task 6: 事件审核采用条件 CAS 更新与阶梯式惩戒同事务原子提交，防止并发覆写终态裁决
 	if err := repository.Transaction(func(tx *repository.TxRunner) error {
-		if err := tx.Save(&event); err != nil {
+		rows, err := tx.Model(&model.EmergencyAccessEvent{}).
+			Where("event_no = ? AND audit_status NOT IN ('CLOSED_APPROVED', 'CLOSED_VIOLATION')", eventNo).
+			UpdatesRows(map[string]interface{}{
+				"audit_status":  auditStatus,
+				"supervisor_id": supervisorID,
+				"audit_comment": comment,
+				"updated_at":    now,
+			})
+		if err != nil {
 			return fmt.Errorf("保存审核结果失败: %w", err)
+		}
+		if rows == 0 {
+			return fmt.Errorf("该紧急事件单已完成终态裁决，禁止重复修改")
 		}
 
 		// 执行惩戒联动 (RESTRICTED, DISABLED)
 		if auditStatus == "CLOSED_VIOLATION" || (punishment != "" && punishment != "NORMAL") {
+			if activeEmgAuths, findErr := repository.DefaultAuthPolicyRepository.FindAuthorizationsByMultiField(
+				"patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
+				event.PatientID, event.DoctorID, event.RecordID,
+			); findErr == nil {
+				revokedAuths = activeEmgAuths
+			}
 			if err := tx.Model(&model.Authorization{}).
 				Where("patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
 					event.PatientID, event.DoctorID, event.RecordID).
-				Updates(map[string]interface{}{"status": "REVOKED", "revoke_reason": "监管裁定违规破窗，收回紧急放行权限"}); err != nil {
+				Updates(map[string]interface{}{"status": "REVOKED", "revoke_reason": "监管裁定违规破窗，收回紧急放行权限", "updated_at": now}); err != nil {
 				return err
 			}
 		}
@@ -262,6 +341,32 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 		return err
 	}
 	repository.InvalidateUserStatus(event.DoctorID)
+
+	// 若裁定违规收回了紧急授权，同步 REVOKE_AUTH 上链
+	if blockchain.DefaultService != nil {
+		for _, a := range revokedAuths {
+			if a.AuthNo == "" {
+				continue
+			}
+			txID, _, cErr := CommitAssetWithCompensation("REVOKE_AUTH", a.AuthNo, map[string]interface{}{
+				"auth_no":       a.AuthNo,
+				"patient_id":    event.PatientID,
+				"event_no":      eventNo,
+				"supervisor_id": supervisorID,
+				"status":        "REVOKED",
+				"reason":        "SUPERVISOR_CLOSED_VIOLATION",
+				"timestamp":     now.Format(time.RFC3339),
+			})
+			if cErr != nil {
+				AuditChainAnchoringPending(supervisorID, "REVOKE_AUTH", "AUTH", a.AuthNo, 0, cErr)
+			} else if txID != "" {
+				_ = repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(a.ID, map[string]interface{}{
+					"revoke_tx_id": txID,
+					"updated_at":   time.Now(),
+				})
+			}
+		}
+	}
 
 	// WP-10: 链上审核存证失败时登记补偿任务，而非静默吞掉错误
 	if _, _, cErr := CommitAssetWithCompensation("EMERGENCY_AUDIT", eventNo, map[string]interface{}{
@@ -358,17 +463,14 @@ func (s *EmergencyService) EvaluateRulePreScreenWithCount(event *model.Emergency
 		return "RULE_PASS_CRITICAL", "[规则初筛：符合急诊危急重症指征 (抢救指征明确，客观体征吻合)]"
 	}
 
-	if isSuspicious {
-		if event.PatientFeedback == "OBJECTED" {
-			return "RULE_WARN_SUSPICIOUS", "[规则初筛：患者已提出正式异议投诉，存在医患陈述重大分歧，建议重点复核]"
-		}
-		if recentBursts > 8 {
-			return "RULE_WARN_SUSPICIOUS", fmt.Sprintf("[规则初筛：触发短时高频破窗预警 (1小时内发起 %d 次)，建议核实抢救真实性]", recentBursts)
-		}
-		return "RULE_WARN_SUSPICIOUS", "[规则初筛：体征/场景不典型或破窗原因笼统，建议重点复核临床记录]"
+	if event.PatientFeedback == "OBJECTED" {
+		return "RULE_WARN_SUSPICIOUS", "[规则初筛：患者已提出正式异议投诉，存在医患陈述重大分歧，建议重点复核]"
 	}
-
-	return "RULE_PASS_CRITICAL", "[规则初筛：符合临床紧急调阅常规避险指征]"
+	if recentBursts > 8 {
+		return "RULE_WARN_SUSPICIOUS", fmt.Sprintf("[规则初筛：触发短时高频破窗预警 (1小时内发起 %d 次)，建议核实抢救真实性]", recentBursts)
+	}
+	// 非危急重症指征或原因笼统均标为存疑待人工复核，消除原死分支误放行
+	return "RULE_WARN_SUSPICIOUS", "[规则初筛：未命中明确急诊危急重症指征或破窗原因笼统，建议重点复核临床记录]"
 }
 
 // GenerateAuditComparisonSummary 关卡二：AI 医患陈述争议对比辅助摘要 (仅客观列举争议焦点，裁决权保留在监管专员手中)

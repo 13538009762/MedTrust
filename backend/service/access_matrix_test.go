@@ -1,12 +1,16 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"medtrust-backend/config"
+	"medtrust-backend/model"
+	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/pkg/risk"
 	"medtrust-backend/repository"
 )
@@ -320,4 +324,316 @@ func (m *mockMatrixHistoryProvider) GetDoctorStatus(doctorID uint64) string {
 		return m.doctorStatus
 	}
 	return "NORMAL"
+}
+
+// TestAccess_Task5_PrivateLockPrecedence_AndSingleGrantPreservesBaseline 验证 Task 5 隐私锁统一法则：
+//  1. SINGLE PRIVATE 恒优先于后续创建的 ALL 全局策略（AccessEngine / GetRecords / AIDiagnosticService 三端一致）；
+//  2. 对已上 PRIVATE 锁的病历单点授权某医生（SetRecordAccessPolicy DOCTOR）不得撤销原有 PRIVATE 锁基线；
+//  3. BatchSetAccessPolicy("PRIVATE") 同步清理全局与非 PRIVATE 单条授权。
+func TestAccess_Task5_PrivateLockPrecedence_AndSingleGrantPreservesBaseline(t *testing.T) {
+	cfg, err := config.LoadConfig("../config/config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if _, err := repository.InitDB(); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	tempDir := t.TempDir()
+	blockchain.InitBlockchainService(filepath.Join(tempDir, "ledger"), blockchain.FabricGatewayConfig{Mode: "mock"})
+	InitMedicalService("mock", cfg.IPFS.APIURL, filepath.Join(tempDir, "ipfs"))
+	InitAccessEngine(cfg.Risk.LowThreshold, cfg.Risk.HighThreshold)
+
+	nowReal := time.Now()
+	dayClock := time.Date(nowReal.Year(), nowReal.Month(), nowReal.Day(), 14, 0, 0, 0, nowReal.Location()).AddDate(0, 0, 1)
+	DefaultAccessEngine.SetClock(func() time.Time { return dayClock })
+	defer DefaultAccessEngine.SetClock(nil)
+
+	ts := time.Now().UnixNano()
+	hospA := model.Hospital{HospitalNo: fmt.Sprintf("H_T5A_%d", ts), Name: "T5医院A", Level: "三甲", Status: 1}
+	hospB := model.Hospital{HospitalNo: fmt.Sprintf("H_T5B_%d", ts), Name: "T5医院B", Level: "三甲", Status: 1}
+	repository.DB.Create(&hospA)
+	repository.DB.Create(&hospB)
+	deptCardio := model.Department{HospitalID: hospA.ID, Name: "心内科"}
+	repository.DB.Create(&deptCardio)
+	t.Cleanup(func() {
+		repository.DB.Delete(&deptCardio)
+		repository.DB.Delete(&hospA)
+		repository.DB.Delete(&hospB)
+	})
+
+	pat := model.User{UserNo: fmt.Sprintf("P_T5_%d", ts), Username: fmt.Sprintf("p_t5_%d", ts), RealName: "T5患者", Role: "patient", Status: "NORMAL"}
+	docOwner := model.User{UserNo: fmt.Sprintf("D_T5O_%d", ts), Username: fmt.Sprintf("d_t5o_%d", ts), RealName: "T5主治", Role: "doctor", HospitalID: hospA.ID, DepartmentID: deptCardio.ID, Status: "NORMAL"}
+	docColleague := model.User{UserNo: fmt.Sprintf("D_T5C_%d", ts), Username: fmt.Sprintf("d_t5c_%d", ts), RealName: "T5同科同事", Role: "doctor", HospitalID: hospA.ID, DepartmentID: deptCardio.ID, Title: "主任医师", Status: "NORMAL"}
+	docExtGranted := model.User{UserNo: fmt.Sprintf("D_T5G_%d", ts), Username: fmt.Sprintf("d_t5g_%d", ts), RealName: "T5受权外院医生", Role: "doctor", HospitalID: hospB.ID, Status: "NORMAL"}
+	docExtOther := model.User{UserNo: fmt.Sprintf("D_T5X_%d", ts), Username: fmt.Sprintf("d_t5x_%d", ts), RealName: "T5其他外院医生", Role: "doctor", HospitalID: hospB.ID, Status: "NORMAL"}
+	repository.DB.Create(&pat)
+	repository.DB.Create(&docOwner)
+	repository.DB.Create(&docColleague)
+	repository.DB.Create(&docExtGranted)
+	repository.DB.Create(&docExtOther)
+	t.Cleanup(func() {
+		repository.DB.Where("patient_id = ?", pat.ID).Delete(&model.Authorization{})
+		repository.DB.Delete(&pat)
+		repository.DB.Delete(&docOwner)
+		repository.DB.Delete(&docColleague)
+		repository.DB.Delete(&docExtGranted)
+		repository.DB.Delete(&docExtOther)
+	})
+
+	rec1 := model.MedicalRecord{
+		RecordNo: fmt.Sprintf("REC_T5_1_%d", ts), PatientID: pat.ID, DoctorID: docOwner.ID,
+		HospitalID: hospA.ID, DepartmentID: deptCardio.ID, DepartmentName: "心内科",
+		Diagnosis: "隐私锁定病历1", CreatedAt: nowReal,
+	}
+	rec2 := model.MedicalRecord{
+		RecordNo: fmt.Sprintf("REC_T5_2_%d", ts), PatientID: pat.ID, DoctorID: docOwner.ID,
+		HospitalID: hospA.ID, DepartmentID: deptCardio.ID, DepartmentName: "心内科",
+		Diagnosis: "普通公开病历2", CreatedAt: nowReal,
+	}
+	repository.DB.Create(&rec1)
+	repository.DB.Create(&rec2)
+	t.Cleanup(func() {
+		repository.DB.Delete(&rec1)
+		repository.DB.Delete(&rec2)
+	})
+
+	// 1. 先对 rec1 设 SINGLE PRIVATE，随后再设全局 ALL_DOCTORS：SINGLE PRIVATE 必须恒优先于后续 ALL_DOCTORS
+	if _, err := DefaultAccessPolicyService.SetRecordAccessPolicy(context.Background(), pat.ID, &rec1, SetRecordAccessPolicyInput{RecordID: rec1.ID, PolicyType: "PRIVATE"}); err != nil {
+		t.Fatalf("SetRecordAccessPolicy PRIVATE failed: %v", err)
+	}
+	if _, err := DefaultAccessPolicyService.BatchSetAccessPolicy(context.Background(), pat.ID, BatchSetAccessPolicyInput{PolicyType: "ALL_DOCTORS", Days: 30}); err != nil {
+		t.Fatalf("BatchSetAccessPolicy ALL_DOCTORS failed: %v", err)
+	}
+
+	if dec, _ := DefaultAccessEngine.EvaluateAccess(docExtOther.ID, pat.ID, rec1.ID, false); dec.Allowed {
+		t.Fatalf("【Task 5 漏洞】后续全局 ALL_DOCTORS 击穿了先前的 SINGLE PRIVATE 锁: decision=%s reason=%s", dec.Decision, dec.Reason)
+	}
+	if list, err := DefaultMedicalService.GetRecords(pat.ID, 0, 0, 0, docExtOther.ID, false, "", "", 1, 20); err != nil {
+		t.Fatalf("GetRecords failed: %v", err)
+	} else {
+		for _, r := range list {
+			if r.ID == rec1.ID && r.HasAccess {
+				t.Fatalf("【Task 5 漏洞】GetRecords 中后续全局 ALL_DOCTORS 击穿了 SINGLE PRIVATE 锁")
+			}
+			if r.ID == rec2.ID && !r.HasAccess {
+				t.Fatalf("未加 PRIVATE 锁的 rec2 应受全局 ALL_DOCTORS 放行")
+			}
+		}
+	}
+	if validIDs := GetAIDiagnosticService().ValidateAuthorizedRecordScope(docExtOther.ID, pat.ID, []uint64{rec1.ID, rec2.ID}); len(validIDs) != 1 || validIDs[0] != rec2.ID {
+		t.Fatalf("【Task 5 漏洞】AI Scope 校验未遵守 SINGLE PRIVATE > ALL: got=%v want=[%d]", validIDs, rec2.ID)
+	}
+
+	// 2. 在 rec1 已有 PRIVATE 锁时，单点授权给 docExtGranted：
+	//    - docExtGranted 应获放行；
+	//    - 原有 PRIVATE 锁基线不得被撤销，同院同事 docColleague 与其他外院医生 docExtOther 仍必须被阻断！
+	if _, err := DefaultAccessPolicyService.SetRecordAccessPolicy(context.Background(), pat.ID, &rec1, SetRecordAccessPolicyInput{
+		RecordID: rec1.ID, PolicyType: "DOCTOR", AuthTargetID: docExtGranted.ID, Days: 7,
+	}); err != nil {
+		t.Fatalf("SetRecordAccessPolicy DOCTOR failed: %v", err)
+	}
+	if dec, _ := DefaultAccessEngine.EvaluateAccess(docExtGranted.ID, pat.ID, rec1.ID, false); !dec.Allowed {
+		t.Fatalf("单点授权后的 docExtGranted 应获放行: decision=%s reason=%s", dec.Decision, dec.Reason)
+	}
+	if dec, _ := DefaultAccessEngine.EvaluateAccess(docColleague.ID, pat.ID, rec1.ID, false); dec.Allowed {
+		t.Fatalf("【Task 5 漏洞】单点授权撤销了 PRIVATE 锁基线，导致同院同事绕过私密锁: decision=%s reason=%s", dec.Decision, dec.Reason)
+	}
+	if dec, _ := DefaultAccessEngine.EvaluateAccess(docExtOther.ID, pat.ID, rec1.ID, false); dec.Allowed {
+		t.Fatalf("【Task 5 漏洞】单点授权撤销了 PRIVATE 锁基线，导致全局 ALL_DOCTORS 泄漏给 docExtOther: decision=%s", dec.Decision)
+	}
+
+	// 3. BatchSetAccessPolicy("PRIVATE") 必须同步清理非 PRIVATE 单条授权（如 rec1 对 docExtGranted 的单点授权）
+	if _, err := DefaultAccessPolicyService.BatchSetAccessPolicy(context.Background(), pat.ID, BatchSetAccessPolicyInput{PolicyType: "PRIVATE"}); err != nil {
+		t.Fatalf("BatchSetAccessPolicy PRIVATE failed: %v", err)
+	}
+	if dec, _ := DefaultAccessEngine.EvaluateAccess(docExtGranted.ID, pat.ID, rec1.ID, false); dec.Allowed {
+		t.Fatalf("【Task 5 漏洞】BatchSetAccessPolicy(PRIVATE) 未清理非 PRIVATE 单条授权，docExtGranted 仍可访问")
+	}
+	if dec, _ := DefaultAccessEngine.EvaluateAccess(docExtOther.ID, pat.ID, rec2.ID, false); dec.Allowed {
+		t.Fatalf("BatchSetAccessPolicy(PRIVATE) 后 docExtOther 不应再访问 rec2")
+	}
+}
+
+// TestAccess_Task5_DD02_DepartmentCollab_AndMediumRiskMasking 验证 DD-02 三处收敛与 GetRecords MEDIUM 脱敏对齐
+func TestAccess_Task5_DD02_DepartmentCollab_AndMediumRiskMasking(t *testing.T) {
+	cfg, err := config.LoadConfig("../config/config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if _, err := repository.InitDB(); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	tempDir := t.TempDir()
+	blockchain.InitBlockchainService(filepath.Join(tempDir, "ledger"), blockchain.FabricGatewayConfig{Mode: "mock"})
+	InitMedicalService("mock", cfg.IPFS.APIURL, filepath.Join(tempDir, "ipfs"))
+	InitAccessEngine(cfg.Risk.LowThreshold, cfg.Risk.HighThreshold)
+
+	nowReal := time.Now()
+	dayClock := time.Date(nowReal.Year(), nowReal.Month(), nowReal.Day(), 14, 0, 0, 0, nowReal.Location()).AddDate(0, 0, 1)
+	DefaultAccessEngine.SetClock(func() time.Time { return dayClock })
+	defer DefaultAccessEngine.SetClock(nil)
+
+	ts := time.Now().UnixNano()
+	hospA := model.Hospital{HospitalNo: fmt.Sprintf("H_DD2A_%d", ts), Name: "DD02医院A", Level: "三甲", Status: 1}
+	hospB := model.Hospital{HospitalNo: fmt.Sprintf("H_DD2B_%d", ts), Name: "DD02医院B", Level: "三甲", Status: 1}
+	repository.DB.Create(&hospA)
+	repository.DB.Create(&hospB)
+	deptCardio := model.Department{HospitalID: hospA.ID, Name: "心内科"}
+	deptGeneral := model.Department{HospitalID: hospA.ID, Name: "综合门诊"}
+	repository.DB.Create(&deptCardio)
+	repository.DB.Create(&deptGeneral)
+	t.Cleanup(func() {
+		repository.DB.Delete(&deptCardio)
+		repository.DB.Delete(&deptGeneral)
+		repository.DB.Delete(&hospA)
+		repository.DB.Delete(&hospB)
+	})
+
+	pat := model.User{UserNo: fmt.Sprintf("P_DD2_%d", ts), Username: fmt.Sprintf("p_dd2_%d", ts), RealName: "DD02患者", Role: "patient", Status: "NORMAL"}
+	docOwner := model.User{UserNo: fmt.Sprintf("D_DD2O_%d", ts), Username: fmt.Sprintf("d_dd2o_%d", ts), RealName: "DD02主治", Role: "doctor", HospitalID: hospA.ID, DepartmentID: deptCardio.ID, Title: "主治医师", Status: "NORMAL"}
+	docNoDept := model.User{UserNo: fmt.Sprintf("D_DD20_%d", ts), Username: fmt.Sprintf("d_dd20_%d", ts), RealName: "无科室医生", Role: "doctor", HospitalID: hospA.ID, DepartmentID: 0, Title: "主治医师", Status: "NORMAL"}
+	docGeneral := model.User{UserNo: fmt.Sprintf("D_DD2G_%d", ts), Username: fmt.Sprintf("d_dd2g_%d", ts), RealName: "综合门诊医生", Role: "doctor", HospitalID: hospA.ID, DepartmentID: deptGeneral.ID, Title: "主治医师", Status: "NORMAL"}
+	docSameCardio := model.User{UserNo: fmt.Sprintf("D_DD2S_%d", ts), Username: fmt.Sprintf("d_dd2s_%d", ts), RealName: "心内科同事", Role: "doctor", HospitalID: hospA.ID, DepartmentID: deptCardio.ID, Title: "主治医师", Status: "NORMAL"}
+	docExt := model.User{UserNo: fmt.Sprintf("D_DD2E_%d", ts), Username: fmt.Sprintf("d_dd2e_%d", ts), RealName: "外院医生", Role: "doctor", HospitalID: hospB.ID, Title: "主治医师", Status: "NORMAL"}
+	repository.DB.Create(&pat)
+	repository.DB.Create(&docOwner)
+	repository.DB.Create(&docNoDept)
+	repository.DB.Create(&docGeneral)
+	repository.DB.Create(&docSameCardio)
+	repository.DB.Create(&docExt)
+	t.Cleanup(func() {
+		repository.DB.Where("patient_id = ?", pat.ID).Delete(&model.Authorization{})
+		repository.DB.Delete(&pat)
+		repository.DB.Delete(&docOwner)
+		repository.DB.Delete(&docNoDept)
+		repository.DB.Delete(&docGeneral)
+		repository.DB.Delete(&docSameCardio)
+		repository.DB.Delete(&docExt)
+	})
+
+	recCardio := model.MedicalRecord{
+		RecordNo: fmt.Sprintf("REC_DD2_C_%d", ts), PatientID: pat.ID, DoctorID: docOwner.ID,
+		HospitalID: hospA.ID, DepartmentID: deptCardio.ID, DepartmentName: "心内科",
+		Diagnosis: "急性心肌梗死敏感诊断", CreatedAt: nowReal,
+	}
+	recGeneral := model.MedicalRecord{
+		RecordNo: fmt.Sprintf("REC_DD2_G_%d", ts), PatientID: pat.ID, DoctorID: docOwner.ID,
+		HospitalID: hospA.ID, DepartmentID: 0, DepartmentName: "综合门诊",
+		Diagnosis: "综合门诊默认科室诊断", CreatedAt: nowReal,
+	}
+	repository.DB.Create(&recCardio)
+	repository.DB.Create(&recGeneral)
+	t.Cleanup(func() {
+		repository.DB.Delete(&recCardio)
+		repository.DB.Delete(&recGeneral)
+	})
+
+	// 1. DepartmentID == 0 医生在 GetRecords / AccessEngine / AI Scope 均不得通配访问心内科病历
+	if dec, _ := DefaultAccessEngine.EvaluateAccess(docNoDept.ID, pat.ID, recCardio.ID, false); dec.Allowed {
+		t.Fatalf("【DD-02 漏洞】AccessEngine 允许 DepartmentID==0 医生通配访问同院病历")
+	}
+	if list, _ := DefaultMedicalService.GetRecords(pat.ID, 0, 0, 0, docNoDept.ID, false, "", "", 1, 20); len(list) > 0 {
+		for _, r := range list {
+			if r.HasAccess {
+				t.Fatalf("【DD-02 漏洞】GetRecords 允许 DepartmentID==0 医生通配访问同院病历 id=%d", r.ID)
+			}
+		}
+	}
+	if ids := GetAIDiagnosticService().ValidateAuthorizedRecordScope(docNoDept.ID, pat.ID, []uint64{recCardio.ID, recGeneral.ID}); len(ids) != 0 {
+		t.Fatalf("【DD-02 漏洞】AI Scope 允许 DepartmentID==0 医生通配访问: %v", ids)
+	}
+
+	// 2. "综合门诊" 病历严禁免授权同科协同（无论是心内科同事还是综合门诊医生，未获患者授权均拦截）
+	for _, d := range []model.User{docSameCardio, docGeneral} {
+		if dec, _ := DefaultAccessEngine.EvaluateAccess(d.ID, pat.ID, recGeneral.ID, false); dec.Allowed {
+			t.Fatalf("【DD-02 漏洞】AccessEngine 允许 %s 免授权通配访问综合门诊病历", d.RealName)
+		}
+		if list, _ := DefaultMedicalService.GetRecords(pat.ID, 0, 0, 0, d.ID, false, "", "", 1, 20); len(list) > 0 {
+			for _, r := range list {
+				if r.ID == recGeneral.ID && r.HasAccess {
+					t.Fatalf("【DD-02 漏洞】GetRecords 允许 %s 免授权通配访问综合门诊病历", d.RealName)
+				}
+			}
+		}
+		if ids := GetAIDiagnosticService().ValidateAuthorizedRecordScope(d.ID, pat.ID, []uint64{recGeneral.ID}); len(ids) != 0 {
+			t.Fatalf("【DD-02 漏洞】AI Scope 允许 %s 免授权通配访问综合门诊病历: %v", d.RealName, ids)
+		}
+	}
+
+	// 3. 明确专科同科室（心内科）在无 PRIVATE 锁时仍正常放行
+	if dec, _ := DefaultAccessEngine.EvaluateAccess(docSameCardio.ID, pat.ID, recCardio.ID, false); !dec.Allowed {
+		t.Fatalf("明确专科同科室协同预期放行，实际拦截: %s %s", dec.Decision, dec.Reason)
+	}
+
+	// 4. GetRecords 必须与 AccessEngine 对齐：夜间跨院且授权超过 30 分钟触发 MEDIUM (15+20=35) 时，
+	//    GetRecords 必须将 HasAccess 置 false 并脱敏 Diagnosis 明文！
+	nightClock := time.Date(nowReal.Year(), nowReal.Month(), nowReal.Day(), 22, 30, 0, 0, nowReal.Location()).AddDate(0, 0, 1)
+	DefaultAccessEngine.SetClock(func() time.Time { return nightClock })
+	oldAuth := model.Authorization{
+		AuthNo:         fmt.Sprintf("AUTH_T5_MED_%d", ts),
+		PatientID:      pat.ID,
+		AuthTargetType: "DOCTOR",
+		AuthTargetID:   docExt.ID,
+		ScopeType:      "SINGLE",
+		RecordID:       recCardio.ID,
+		StartTime:      nightClock.Add(-2 * time.Hour),
+		EndTime:        nightClock.Add(24 * time.Hour),
+		Status:         "ACTIVE",
+		CreatedAt:      nightClock.Add(-2 * time.Hour),
+	}
+	repository.DB.Create(&oldAuth)
+	if dec, _ := DefaultAccessEngine.EvaluateAccess(docExt.ID, pat.ID, recCardio.ID, false); dec.Allowed || dec.Decision != "PENDING_CONFIRM" {
+		t.Fatalf("夜间跨院旧授权预期 AccessEngine 返回 PENDING_CONFIRM，实际: allowed=%v dec=%s", dec.Allowed, dec.Decision)
+	}
+	medList, err := DefaultMedicalService.GetRecords(pat.ID, 0, 0, 0, docExt.ID, false, "", "", 1, 20)
+	if err != nil {
+		t.Fatalf("GetRecords MEDIUM risk failed: %v", err)
+	}
+	for _, r := range medList {
+		if r.ID == recCardio.ID {
+			if r.HasAccess || r.Diagnosis == recCardio.Diagnosis {
+				t.Fatalf("【Task 5 漏洞】MEDIUM 风险在 GetRecords 未脱敏泄漏诊断明文: has_access=%v access_type=%s diagnosis=%s", r.HasAccess, r.AccessType, r.Diagnosis)
+			}
+		}
+	}
+
+	// 5. Authorization.IsActiveAt(now) 边界语义统一验证
+	baseT := time.Date(2026, 6, 10, 14, 0, 0, 0, time.Local)
+	if (model.Authorization{Status: "REVOKED", StartTime: baseT.Add(-time.Hour), EndTime: baseT.Add(time.Hour)}).IsActiveAt(baseT) {
+		t.Fatalf("REVOKED 授权不应视为有效")
+	}
+	if (model.Authorization{Status: "ACTIVE", StartTime: baseT.Add(time.Minute), EndTime: baseT.Add(time.Hour)}).IsActiveAt(baseT) {
+		t.Fatalf("尚未生效的授权不应视为有效")
+	}
+	if (model.Authorization{Status: "ACTIVE", StartTime: baseT.Add(-time.Hour), EndTime: baseT}).IsActiveAt(baseT) {
+		t.Fatalf("EndTime == now 边界应视为已过期")
+	}
+	if (model.Authorization{Status: "ACTIVE", AuthTargetType: "DOCTOR"}).IsActiveAt(baseT) {
+		t.Fatalf("非 PRIVATE 授权缺失 EndTime 不应视为永久有效")
+	}
+	if !(model.Authorization{Status: "ACTIVE", AuthTargetType: "PRIVATE"}).IsActiveAt(baseT) {
+		t.Fatalf("PRIVATE 锁零值 EndTime 应保持有效")
+	}
+
+	// 6. 新写入病历顺带回填 DepartmentID（明确专科回填医生科室 ID，默认综合门诊保持 0）
+	createdSpec, _, err := DefaultMedicalService.CreateEncounterInitial(CreateEncounterInitialParams{
+		DoctorID: docOwner.ID, PatientID: pat.ID, DepartmentName: "心内科", ChiefComplaint: "胸痛",
+	})
+	if err != nil {
+		t.Fatalf("CreateEncounterInitial specialty failed: %v", err)
+	}
+	t.Cleanup(func() { repository.DB.Delete(createdSpec) })
+	if createdSpec.DepartmentID != deptCardio.ID {
+		t.Fatalf("【DD-02】新写入明确专科病历应回填 record.DepartmentID=%d，实际=%d", deptCardio.ID, createdSpec.DepartmentID)
+	}
+	createdGen, _, err := DefaultMedicalService.CreateEncounterInitial(CreateEncounterInitialParams{
+		DoctorID: docOwner.ID, PatientID: pat.ID, DepartmentName: "综合门诊", ChiefComplaint: "常规复诊",
+	})
+	if err != nil {
+		t.Fatalf("CreateEncounterInitial general failed: %v", err)
+	}
+	t.Cleanup(func() { repository.DB.Delete(createdGen) })
+	if createdGen.DepartmentID != 0 {
+		t.Fatalf("【DD-02】综合门诊病历不应错误回填专科 DepartmentID，实际=%d", createdGen.DepartmentID)
+	}
 }

@@ -444,7 +444,18 @@ func GetPasswordChangedAtNs(userID uint64) (int64, bool) {
 	return 0, false
 }
 
-// IncrementKeyUnlockFailure 递增密钥解锁失败计数（自动 TTL 过期，支持 Redis 多实例与安全域本地内存容灾）
+var (
+	keyUnlockIncrScript = redis.NewScript(`
+local c = redis.call("INCR", KEYS[1])
+if c == 1 or redis.call("PTTL", KEYS[1]) < 0 then
+	redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+return c
+`)
+	keyUnlockLocalMu sync.Mutex
+)
+
+// IncrementKeyUnlockFailure 递增密钥解锁失败计数（Redis Lua 原子自增+TTL 写入，本地安全域容灾采用互斥锁保证并发原子性）
 func IncrementKeyUnlockFailure(scopeKey string, ttl time.Duration) int {
 	if ttl <= 0 {
 		ttl = 15 * time.Minute
@@ -452,10 +463,7 @@ func IncrementKeyUnlockFailure(scopeKey string, ttl time.Duration) int {
 	key := KeyUnlockCounterPref + scopeKey
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		cnt, err := RDB.Incr(ctx, key).Result()
-		if err == nil && cnt == 1 {
-			_ = RDB.Expire(ctx, key, ttl).Err()
-		}
+		cnt, err := keyUnlockIncrScript.Run(ctx, RDB, []string{key}, ttl.Milliseconds()).Int64()
 		cancel()
 		recordRedisResult(err)
 		if err == nil {
@@ -463,6 +471,8 @@ func IncrementKeyUnlockFailure(scopeKey string, ttl time.Duration) int {
 			return int(cnt)
 		}
 	}
+	keyUnlockLocalMu.Lock()
+	defer keyUnlockLocalMu.Unlock()
 	cur := 0
 	if val, ok := SecurityCache.Get(key); ok {
 		if n, ok := val.(int); ok {
