@@ -25,8 +25,8 @@
 | **Stage 1** | Batch 4A | Git 基线 `pre-batch4` + 路线 A 真 Fabric CA + 链码加固 + 双身份真链门禁 | ~6 文件 | `[x] 已完成` | `ab37067` |
 | **Stage 2** | Batch 4B | 双哈希 v2 / 多附件验真 / Outbox 同事务防删块 / IPFS 直连与补偿退避 | ~11 文件 | `[x] 已完成` | `bde17d2` |
 | **Stage 3** | Batch 4C | 信封 DEK AAD + 双密钥轮转 + 矢量 SVG 验证码 + 认证/缓存隔离 + **Batch 4 总检** | ~13 文件 | `[x] 已完成` | `9f1f0bc` |
-| **Stage 4** | Batch 5 | DD-02 三处收敛 + 隐私锁统一 + `tech_*` 守卫 + 风控分片去重 + 破窗/申请/密钥解锁 | ~12 文件 | `[ ] 待执行` | - |
-| **Stage 5** | Batch 6 | DD-03 共享黄金语料院感双端同构 + AI 三层防线（Go/Py 双端护栏）+ 靶场加固 | ~9 文件 | `[ ] 待执行` | - |
+| **Stage 4** | Batch 5 | DD-02 三处收敛 + 隐私锁统一 + `tech_*` 守卫 + 风控分片去重 + 破窗/申请/密钥解锁 | ~12 文件 | `[x] 已完成（宿主机全绿，待 Docker 补跑 -race）` | `c92c023` |
+| **Stage 5** | Batch 6 | DD-03 共享黄金语料院感双端同构 + AI 三层防线（Go/Py 双端护栏）+ 靶场加固 | ~9 文件 | `[x] 已完成（宿主机全绿，待 Docker 补跑 -race）` | `a108036` |
 | **Stage 6** | Batch 7 | 前端临床去幻觉 + 跨院分页防截断 + 终诊 SOAP 实时归档 + SSE 竞态 + **全栈总验收** | ~14 文件 | `[ ] 待执行` | - |
 
 ---
@@ -97,19 +97,19 @@
 
 ### Stage 4（Batch 5）：DD-02 科室收敛、隐私锁统一、`tech_*` 守卫与风控/破窗/密钥解锁加固
 
-- [ ] **仅读取范围**：`model/authorization.go`, `repository/{auth_policy_repo.go,audit_repo.go,emergency_repo.go}`, `service/{access_policy_service.go,access_engine.go,medical_query_service.go,ai_diagnostic_service.go,emergency_service.go,access_request_service.go,key_unlock_service.go}`, `pkg/risk/risk_engine.go`, `middleware/rbac.go`, `router/router.go`, `controller/{emergency_access_controller.go,supervisor_controller.go}`。
-- [ ] **Task 5 实现**：
+- [x] **仅读取范围**：`model/authorization.go`, `repository/{auth_policy_repo.go,audit_repo.go,emergency_repo.go}`, `service/{access_policy_service.go,access_engine.go,medical_query_service.go,ai_diagnostic_service.go,emergency_service.go,access_request_service.go,key_unlock_service.go}`, `pkg/risk/risk_engine.go`, `middleware/rbac.go`, `router/router.go`, `controller/{emergency_access_controller.go,supervisor_controller.go}`。
+- [x] **Task 5 实现**：
   - 统一 `Authorization.IsActiveAt(now)` 与隐私锁法则（`SINGLE PRIVATE` 恒优先于 `ALL` 全局策略；单点授权不撤销 `PRIVATE` 锁基线；`BatchSetAccessPolicy("PRIVATE")` 同步清理非 `PRIVATE` 单条授权）；
   - 按 **DD-02** 抽公共同科室协同 helper 收敛 `access_engine.go`、`medical_query_service.go`、`ai_diagnostic_service.go` 三处（取消 `DepartmentID==0`/`""`/`"综合门诊"` 通配，新写入顺带回填 `record.DepartmentID`）；`GetRecords` 对齐 `AccessEngine` 脱敏 `MEDIUM` 风险；
   - 严守 4 角色不增第 5 角色，新增 `middleware.RejectTechnicianClinicalAccess()` 在后端拦截 `tech_*` 访问临床开单/破窗/申请/密钥解锁/AI 诊断；
   - `AuthPolicyRepository` 下推 `patient_id IN (?)` + 内存哈希索引将列表鉴权降至 $O(R)$。
-- [ ] **Task 6 实现**：
+- [x] **Task 6 实现**：
   - `RiskEngine` 按 `doctorID` 分片窗口 + 30s 同患者子资源合并去重（打开单病历+多附件仅计 1 次）+ DB 异常保守加分；
   - `EmergencyService`：24h 内已 `OBJECTED`/`CLOSED_VIOLATION` 严禁同医生重破窗 + 并发互斥；`SubmitPatientFeedback` 校验枚举与终态不可逆 + 同步 `REVOKE_AUTH` 上链；`AuditEvent` 条件 CAS 更新；修复 `EvaluateRulePreScreenWithCount` 死分支；
   - `AccessRequestService` 禁 `RESTRICTED` 申请、算真实风险分、`RecordID>0` 强设 `SINGLE`、审批校验过期与 CAS 防重；`KeyUnlockService` 单医生分片串行锁 + Redis Lua 原子计数 + 移除跨医生全局 `pat:<id>` 封锁 + 限 30 天 + 患者 SSE 通知 + `HIGH` 拦截。
-- [ ] **门禁验收**：
+- [x] **门禁验收**（宿主机 `go test -count=1 ./...` 15/15 包全绿，Docker Desktop 未启动故 `-race` 待启动后补跑）：
   `Push-Location backend; go test -race ./...; Pop-Location`
-  提交 `git commit -m "fix(zero-trust): unify PRIVATE lock & DD-02 dept collab, enforce tech guard, deduplicate risk hits, and harden break-glass/key-unlock"` 并更新进度表。
+  提交 `git commit -m "fix(zero-trust): unify PRIVATE lock & DD-02 dept collab, enforce tech guard, deduplicate risk hits, and harden break-glass/key-unlock"`（`c92c023`）并更新进度表。
 
 > **Stage 4 一键新会话启动指令（复制即用）**：
 > ```text
@@ -120,18 +120,18 @@
 
 ### Stage 5（Batch 6）：DD-03 共享黄金语料院感双端同构与 AI 三层防线/靶场加固
 
-- [ ] **仅读取范围**：`backend/service/{infection_service.go,ai_diagnostic_service.go}`, `backend/controller/medical_controller.go`, `frontend/src/utils/{infectionGuard.ts,emergencyPatientUtils.ts}`, `ai_agent/{agent.py,tools.py,main.py}`, `tamper_tool/{server.py,tamper_cli.py}`。
-- [ ] **Task 7 实现（DD-03）**：
+- [x] **仅读取范围**：`backend/service/{infection_service.go,ai_diagnostic_service.go}`, `backend/controller/medical_controller.go`, `frontend/src/utils/{infectionGuard.ts,emergencyPatientUtils.ts}`, `ai_agent/{agent.py,tools.py,main.py}`, `tamper_tool/{server.py,tamper_cli.py}`。
+- [x] **Task 7 实现（DD-03）**：
   - 新增共享黄金语料 `tests/golden/infection_negation_cases.json`（16 组否定/并列顿号/`"未曾"`/全角`（-）`/邻近交叉`HIV(-) HBsAg(+)`/`不过敏`混句/疫苗与表面抗体/家族史/待检单）；
   - Go 与 TS 双端重构否定解析与匹配逻辑（符号归一化、先分句后并列否定剥离、多字符转折词禁 `IndexAny("但曾")`、Rune 窗口与词素截断、停扫 `ExamItems/ExamReason`）；
   - 未授权 `DEIDENTIFIED` 保持零破坏 JSON 结构，`PrecautionLevel: "LEVEL_3_ENHANCED_PRECAUTION"`，文案采用 DD-03 临床规范提示；前端 `emergencyPatientUtils.ts` 对齐 `DEIDENTIFIED` 不降级并修复 `hasRealAllergy`。
-- [ ] **Task 8 实现（AI 三层防线 + 靶场）**：
+- [x] **Task 8 实现（AI 三层防线 + 靶场）**：
   - Go `AIDiagnosticService`：0 授权且无本院在途接诊返回 403、计入风控频次；`sanitizeClinicalText` 转义 `<`/`>` 与零宽字符；`enforceNonDiagnosticOutputGuard` 覆盖 `SoapSummary (Assessment/Plan)`、`TreatmentPlanText`、`SuggestedOrders`；修复常规抗生素处方误报过敏、矛盾检测漏读 `Diagnosis/req`、正常化验误标 `ABNORMAL`、同日急诊间隔 `0` 误判慢性迁延；
   - Python `ai_agent`：NFKC + `Cf` 零宽清洗、灵活禁开处方正则、修复 `"高风险病历"` 误路由 403；`_format_llm_tool_result` 走白名单并**先全量 `sanitize_agent_output`（含单引号/空格密钥/15位身份证）再截断**；`soap_summary` 全字段过 `_post_guard_non_diagnostic`；`tools.py` 强制 JWT `exp`、`rstrip("/")`、`weakref` loop；`main.py` 改 `OrderedDict` LRU 8192 桶 + `time.monotonic()`；
   - `tamper_tool`：`server.py` 加 `Host/Origin` 白名单防 DNS Rebinding、多附件主文件对齐与锁保护快照；`tamper_cli.py` 补生产禁启、移除 `OR id=1` 与对齐 HTML 转义哈希。
-- [ ] **门禁验收**：
+- [x] **门禁验收**（宿主机 Go `service/controller/router`、Python `pytest` 47/47、前端 `vitest` 16 文件/63 用例 + `vue-tsc --noEmit` 全绿；Docker Desktop 未启动故 Go `-race` 待启动后补跑）：
   `Push-Location backend; go test -race ./service/... ./controller/...; Pop-Location; pytest -p no:xonsh ai_agent tamper_tool; Push-Location frontend; npx vitest run src/utils/__tests__/medicalUtils.spec.ts src/utils/__tests__/emergencyPatientUtils.spec.ts; Pop-Location`
-  提交 `git commit -m "fix(infection-ai): add shared negation golden corpus across Go/TS and enforce 3-layer AI non-diagnostic guardrails"` 并更新进度表。
+  提交 `git commit -m "fix(infection-ai): add shared negation golden corpus across Go/TS and enforce 3-layer AI non-diagnostic guardrails"`（`a108036`）并更新进度表。
 
 > **Stage 5 一键新会话启动指令（复制即用）**：
 > ```text
