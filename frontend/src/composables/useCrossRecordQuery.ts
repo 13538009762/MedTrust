@@ -95,7 +95,7 @@ export function useCrossRecordQuery(
 
   function getParsedExam(exam: MedicalRecordRow): ParsedMedicalReport {
     if (!exam) return { hasItems: false, sections: [], summaryTags: [], isAnyAbnormal: false, hasKeywordMatch: false }
-    const cacheKey = `${exam.id}_${exam.exam_result || ''}_${exam.diagnosis || ''}_${searchKeyword.value}`
+    const cacheKey = `${exam.id}_${exam.exam_result || ''}_${exam.diagnosis || ''}_${exam.symptoms || ''}_${searchKeyword.value}`
     if (parsedExamCache.has(cacheKey)) {
       const hit = parsedExamCache.get(cacheKey)!
       parsedExamCache.delete(cacheKey)
@@ -195,6 +195,7 @@ export function useCrossRecordQuery(
 
       if (scope === 'authorized') {
         params.exclude_hospital_id = currentHospId
+        params.only_cross_accessed = true
       } else if (scope === 'local') {
         params.hospital_id = currentHospId
       } else if (scope === 'pending') {
@@ -225,15 +226,18 @@ export function useCrossRecordQuery(
         } else if (selectedHospital.value === 0 && selectedDataType.value === 'ALL' && !searchKeyword.value.trim()) {
           // 同步当前范围的真实最新计数，避免新建病历切入时缓存未过期导致数量短暂不一致
           const nextCounts: StatsCounts = { ...statsCount.value, [scope]: filtered.length }
+          nextCounts.all = Math.max(nextCounts.all, nextCounts.local + nextCounts.authorized + nextCounts.pending)
           writeStatsCache(nextCounts)
         }
         results.value = filtered
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       loadingAfterGatePending = false
+      if (isUnmounted || seq !== searchSeq) return
       console.error(err)
-      if (!err?.__toastShown) {
-        ElMessage.error(err?.message || '跨机构病历检索失败，请稍后重试')
+      const e = err as { __toastShown?: boolean; message?: string }
+      if (!e?.__toastShown) {
+        ElMessage.error(e?.message || '跨机构病历检索失败，请稍后重试')
       }
     } finally {
       loadingAfterGatePending = false
@@ -258,19 +262,27 @@ export function useCrossRecordQuery(
     return route.path === mountedPath
   }
 
-  // 路由驱动的自动重检索：离开期间旧组件仍停留 250ms 播完退场动画，仅当仍处于受管路由时响应变化
-  watch(() => route.params.scope, () => {
-    if (!isActiveRoute()) return
-    searchCrossRecords()
-    fetchStatsSummary()
-  })
-
-  watch(() => route.query, () => {
-    if (!isActiveRoute()) return
-    initFromRouteQuery()
-    searchCrossRecords()
-    fetchStatsSummary()
-  })
+  // 路由驱动的自动重检索：合并 scope 与 query 监听，消除同时变更时的双倍重复请求
+  watch(
+    () => [
+      route.params.scope,
+      route.query?.id_card,
+      route.query?.keyword,
+      route.query?.patient_name,
+    ] as const,
+    ([nextScope, nextIdCard, nextKeyword], [prevScope, prevIdCard, prevKeyword]) => {
+      if (!isActiveRoute()) return
+      const queryChanged = nextIdCard !== prevIdCard || nextKeyword !== prevKeyword
+      const scopeChanged = nextScope !== prevScope
+      if (queryChanged) {
+        initFromRouteQuery()
+      }
+      if (scopeChanged || queryChanged) {
+        searchCrossRecords()
+        fetchStatsSummary()
+      }
+    }
+  )
 
   initFromRouteQuery()
 

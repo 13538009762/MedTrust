@@ -2,12 +2,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ref } from 'vue'
 
 const {
+  createInitialEncounterApiMock,
+  completeEncounterFinalApiMock,
   getPatientInfectionRisksApiMock,
   listPatientsApiMock,
   loadTimelineMock,
   resetTimelineMock,
   elMessageSuccessMock,
 } = vi.hoisted(() => ({
+  createInitialEncounterApiMock: vi.fn(),
+  completeEncounterFinalApiMock: vi.fn(),
   getPatientInfectionRisksApiMock: vi.fn(),
   listPatientsApiMock: vi.fn(),
   loadTimelineMock: vi.fn(),
@@ -29,8 +33,8 @@ vi.mock('element-plus', () => ({
 }))
 
 vi.mock('../../api', () => ({
-  createInitialEncounterApi: vi.fn(),
-  completeEncounterFinalApi: vi.fn(),
+  createInitialEncounterApi: createInitialEncounterApiMock,
+  completeEncounterFinalApi: completeEncounterFinalApiMock,
   getPatientInfectionRisksApi: getPatientInfectionRisksApiMock,
   listPatientsApi: listPatientsApiMock,
 }))
@@ -171,5 +175,114 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
     expect(wf.initForm.value.chief_complaint).toBe('')
     expect(wf.directForm.value.diagnosis).toBe('')
     expect(wf.vitals.value.blood_pressure).toBe('')
+  })
+
+  it('regenerates final SOAP with latest diagnosis and treatment plan on submit unless manually edited', async () => {
+    completeEncounterFinalApiMock.mockResolvedValue({ code: 200, data: {} })
+    const wf = useEncounterWorkflow({
+      setView: vi.fn(),
+      refreshRecords: vi.fn(),
+    })
+
+    await wf.openFinalDialog({
+      id: 88,
+      record_no: 'REC-88',
+      patient_id: 26,
+      patient_name: '周华强',
+      department_name: '心内科',
+      encounter_type: 'OUTPATIENT',
+      initial_diagnosis: '胸痛待查',
+      infection_alert: { has_risk: false } as any,
+    })
+
+    // Doctor updates final diagnosis & treatment plan after modal opened without manually editing SOAP
+    wf.finalForm.value.diagnosis = '急性非ST段抬高型心肌梗死'
+    wf.finalForm.value.treatment_plan = '双联抗血小板并转入CCU监护'
+    await wf.submitFinalEncounter()
+
+    expect(completeEncounterFinalApiMock).toHaveBeenCalledTimes(1)
+    const payload = completeEncounterFinalApiMock.mock.calls[0][1]
+    expect(payload.soap_content).toContain('急性非ST段抬高型心肌梗死')
+    expect(payload.soap_content).toContain('双联抗血小板并转入CCU监护')
+
+    // If doctor manually edits SOAP, preserve manual text
+    completeEncounterFinalApiMock.mockClear()
+    await wf.openFinalDialog({
+      id: 89,
+      record_no: 'REC-89',
+      patient_id: 26,
+      patient_name: '周华强',
+      department_name: '心内科',
+      encounter_type: 'OUTPATIENT',
+      initial_diagnosis: '高血压',
+      infection_alert: { has_risk: false } as any,
+    })
+    wf.finalForm.value.soap_content = '医生手动审定完整自定义SOAP病历正文'
+    wf.finalForm.value.diagnosis = '原发性高血压2级'
+    await wf.submitFinalEncounter()
+    expect(completeEncounterFinalApiMock.mock.calls[0][1].soap_content).toBe('医生手动审定完整自定义SOAP病历正文')
+  })
+
+  it('preserves existing CRITICAL infection alert when risk API fails transiently', async () => {
+    getPatientInfectionRisksApiMock.mockRejectedValueOnce(new Error('network timeout'))
+    const wf = useEncounterWorkflow({
+      setView: vi.fn(),
+      refreshRecords: vi.fn(),
+    })
+    const criticalAlert = {
+      has_risk: true,
+      risk_level: 'CRITICAL',
+      summary: '艾滋病 (HIV)',
+    } as any
+    wf.patientList.value = [
+      { id: 26, user_no: 'PAT_0009', real_name: '周华强', username: 'pat_zhouhq', infection_alert: criticalAlert },
+    ]
+
+    await wf.onPatientSelect(26)
+    expect(wf.selectedPatientInfectionAlert.value).toEqual(criticalAlert)
+  })
+
+  it('clears previous vitals on startNewBlankEncounter, enforces submit re-entrancy guard, and expires drafts after 30 minutes', async () => {
+    let resolveSubmit!: (v: any) => void
+    createInitialEncounterApiMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSubmit = resolve })
+    )
+
+    const wf = useEncounterWorkflow({
+      setView: vi.fn(),
+      refreshRecords: vi.fn(),
+    })
+
+    // Previous patient vitals must not leak into a new blank encounter
+    wf.vitals.value = { temperature: '39.8', blood_pressure: '190/120', heart_rate: '140', spo2: '88' }
+    wf.startNewBlankEncounter()
+    expect(wf.vitals.value).toEqual({ temperature: '', blood_pressure: '', heart_rate: '', spo2: '' })
+
+    // Direct encounter regenerates SOAP with latest form data and blocks concurrent double submit
+    wf.initForm.value.patient_id = 4
+    wf.directForm.value.diagnosis = '急性支气管炎'
+    wf.generateDirectSOAP()
+    wf.directForm.value.diagnosis = '社区获得性肺炎'
+    wf.directForm.value.treatment_plan = '规范抗感染并随访胸片'
+
+    const p1 = wf.submitDirectEncounter()
+    const p2 = wf.submitDirectEncounter()
+    expect(createInitialEncounterApiMock).toHaveBeenCalledTimes(1)
+    expect(createInitialEncounterApiMock.mock.calls[0][0].soap_content).toContain('社区获得性肺炎')
+    expect(createInitialEncounterApiMock.mock.calls[0][0].soap_content).toContain('规范抗感染并随访胸片')
+    resolveSubmit({ code: 200, data: {} })
+    await Promise.all([p1, p2])
+
+    // Draft older than 30 minutes must be treated as expired and cleared
+    sessionStorage.setItem(
+      'medtrust_encounter_draft_1',
+      JSON.stringify({
+        selectedPatientInfo: { id: 4, real_name: '张三' },
+        timestamp: Date.now() - 31 * 60 * 1000,
+      })
+    )
+    wf.updateDraftState()
+    expect(wf.hasSavedDraft.value).toBe(false)
+    expect(wf.checkAndRestoreDraft(true)).toBe(false)
   })
 })

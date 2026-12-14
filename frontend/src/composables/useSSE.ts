@@ -20,12 +20,14 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let reconnectAttempt = 0
 let isConnecting = false
 let connectSeq = 0
+let activeToken: string | null = null
 const RECONNECT_BACKOFF_MS = [5000, 10000, 20000, 30000, 60000]
 let authClearRegistered = false
 
 function teardownSSE() {
   connectSeq += 1
   isConnecting = false
+  activeToken = null
   if (reconnectTimer) {
     clearTimeout(reconnectTimer)
     reconnectTimer = null
@@ -57,7 +59,10 @@ export function useSSE() {
 
   function scheduleReconnect() {
     if (reconnectTimer) return
-    const delay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)]
+    const baseDelay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)]
+    // 叠加 ±20% 随机抖动，防止服务端重启时所有客户端同毫秒重连雪崩
+    const jitterFactor = 0.8 + Math.random() * 0.4
+    const delay = Math.round(baseDelay * jitterFactor)
     reconnectAttempt += 1
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
@@ -92,15 +97,23 @@ export function useSSE() {
 
   async function connect(token?: string) {
     const effectiveToken = token || sessionStorage.getItem('medtrust_token')
-    if (!effectiveToken || isConnecting) return
-    if (
-      eventSource &&
-      (eventSource.readyState === EventSource.OPEN || eventSource.readyState === EventSource.CONNECTING)
-    ) {
-      return
+    if (!effectiveToken) return
+
+    const tokenChanged = activeToken !== null && activeToken !== effectiveToken
+    if (tokenChanged) {
+      teardownSSE()
+    } else {
+      if (isConnecting) return
+      if (
+        eventSource &&
+        (eventSource.readyState === EventSource.OPEN || eventSource.readyState === EventSource.CONNECTING)
+      ) {
+        return
+      }
     }
 
     const seq = ++connectSeq
+    activeToken = effectiveToken
     isConnecting = true
     let ticket = ''
     try {
@@ -113,8 +126,8 @@ export function useSSE() {
         console.warn('[MedTrust SSE] 获取单次 Ticket 失败:', err)
       }
 
-      // 登出清理或后续连接已接管时放弃本次过期票据建连
-      if (seq !== connectSeq || !sessionStorage.getItem('medtrust_token')) {
+      // 登出清理、账号切换或后续连接已接管时放弃本次过期票据建连
+      if (seq !== connectSeq || activeToken !== effectiveToken || !sessionStorage.getItem('medtrust_token')) {
         return
       }
 
@@ -187,7 +200,9 @@ export function useSSE() {
         }
       }
     } finally {
-      isConnecting = false
+      if (seq === connectSeq) {
+        isConnecting = false
+      }
     }
   }
 

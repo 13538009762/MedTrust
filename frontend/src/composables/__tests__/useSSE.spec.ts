@@ -121,4 +121,79 @@ describe('useSSE singleton lifecycle across child route disposal', () => {
     expect(layoutSSE.isConnected.value).toBe(false)
     layoutScope.stop()
   })
+
+  it('does not clear active isConnecting lock from stale connect finally and reconnects on token switch', async () => {
+    const { useSSE } = await import('../useSSE')
+    const scope = effectScope()
+    let sse!: ReturnType<typeof useSSE>
+    scope.run(() => {
+      sse = useSSE()
+    })
+
+    let resolveTicket1!: (v: any) => void
+    let resolveTicket2!: (v: any) => void
+    createSSETicketApiMock
+      .mockImplementationOnce(() => new Promise((r) => { resolveTicket1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveTicket2 = r }))
+      .mockResolvedValue({ code: 200, data: { ticket: 'sse-ticket-user-b' } })
+
+    // Start connect #1, then disconnect & start connect #2 while #1 is still in flight
+    const c1 = sse.connect('jwt-token-123')
+    sse.disconnect()
+    const c2 = sse.connect('jwt-token-123')
+
+    // Stale connect #1 settles while connect #2 is still waiting for ticket
+    resolveTicket1({ code: 200, data: { ticket: 'stale-ticket-1' } })
+    await c1
+
+    // Concurrent connect #3 with same token must still be blocked by connect #2's lock
+    const c3 = sse.connect('jwt-token-123')
+    expect(createSSETicketApiMock).toHaveBeenCalledTimes(2)
+
+    resolveTicket2({ code: 200, data: { ticket: 'fresh-ticket-2' } })
+    await Promise.all([c2, c3])
+    expect(MockEventSource.instances).toHaveLength(1)
+    expect(MockEventSource.instances[0].url).toContain('fresh-ticket-2')
+    MockEventSource.instances[0].emit('connected')
+
+    // Switching to another user's token must close old stream and reconnect with new ticket
+    sessionStorage.setItem('medtrust_token', 'jwt-token-user-b')
+    await sse.connect('jwt-token-user-b')
+    expect(MockEventSource.instances[0].closeCalled).toBe(1)
+    expect(MockEventSource.instances).toHaveLength(2)
+    expect(MockEventSource.instances[1].url).toContain('sse-ticket-user-b')
+
+    sse.disconnect()
+    scope.stop()
+  })
+
+  it('applies ±20% jitter to reconnect backoff delay', async () => {
+    vi.useFakeTimers()
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0) // 0.8x factor => 4000ms instead of 5000ms
+    try {
+      const { useSSE } = await import('../useSSE')
+      const scope = effectScope()
+      let sse!: ReturnType<typeof useSSE>
+      scope.run(() => {
+        sse = useSSE()
+      })
+
+      createSSETicketApiMock.mockResolvedValueOnce({ code: 500, data: null })
+      createSSETicketApiMock.mockResolvedValueOnce({ code: 200, data: { ticket: 'jitter-retry-ticket' } })
+
+      await sse.connect('jwt-token-123')
+      expect(MockEventSource.instances).toHaveLength(0)
+
+      // With -20% jitter on 5000ms base delay, retry fires at 4000ms (before 5000ms)
+      await vi.advanceTimersByTimeAsync(4100)
+      expect(MockEventSource.instances).toHaveLength(1)
+      expect(MockEventSource.instances[0].url).toContain('jitter-retry-ticket')
+
+      sse.disconnect()
+      scope.stop()
+    } finally {
+      randomSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
 })

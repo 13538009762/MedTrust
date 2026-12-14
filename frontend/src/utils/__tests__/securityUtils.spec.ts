@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { highlightText } from '../medicalReportParser'
-import { buildSecureFileUrl } from '../secureFileUrl'
+import { buildSecureFileUrl, buildMedicalFileViewUrl } from '../secureFileUrl'
 import { scanTextForInfections } from '../infectionGuard'
 
 vi.mock('@/api/auth', () => ({
@@ -43,6 +43,22 @@ describe('Frontend Security Regression', () => {
     })
     const url = await buildSecureFileUrl('/medical-files/42/view')
     expect(url).toBe('/api/v1/medical-files/42/view?ticket=tkt_abc123')
+
+    vi.mocked(createSSETicketApi).mockResolvedValueOnce({
+      code: 200,
+      message: 'ok',
+      data: { ticket: 'tkt_xyz', expires_in: 60 },
+    })
+    const urlWithQuery = await buildSecureFileUrl('/medical-files/42/view?inline=1')
+    expect(urlWithQuery).toBe('/api/v1/medical-files/42/view?inline=1&ticket=tkt_xyz')
+
+    vi.mocked(createSSETicketApi).mockResolvedValueOnce({
+      code: 200,
+      message: 'ok',
+      data: { ticket: 'tkt_enc', expires_in: 60 },
+    })
+    const encodedIdUrl = await buildMedicalFileViewUrl('42/../../admin')
+    expect(encodedIdUrl).toBe('/api/v1/medical-files/42%2F..%2F..%2Fadmin/view?ticket=tkt_enc')
   })
 
   it('scanTextForInfections ignores negated results and ASCII substring false positives', () => {

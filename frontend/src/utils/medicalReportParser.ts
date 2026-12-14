@@ -52,22 +52,81 @@ export function escapeHtml(str: string): string {
 }
 
 /**
- * 关键词高亮
+ * 关键词高亮：先在未转义原文上分段匹配，再对各段独立执行 HTML 转义，避免破坏 &gt; / &lt; / &amp; 实体
  */
 export function highlightText(content: string, keyword?: string): string {
   if (!content) return ''
-  const safeContent = escapeHtml(content)
   const kw = (keyword || '').trim()
-  if (!kw) return safeContent
+  if (!kw) return escapeHtml(content)
 
   try {
-    // 对 keyword 进行安全转义后再正则替换
-    const escapedKw = escapeHtml(kw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const regex = new RegExp(`(${escapedKw})`, 'gi')
-    return safeContent.replace(regex, '<mark class="med-kw-mark">$1</mark>')
+    const escapedPattern = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const regex = new RegExp(escapedPattern, 'gi')
+    let result = ''
+    let lastIndex = 0
+    let match: RegExpExecArray | null
+
+    while ((match = regex.exec(content)) !== null) {
+      if (match[0].length === 0) {
+        regex.lastIndex++
+        continue
+      }
+      if (match.index > lastIndex) {
+        result += escapeHtml(content.slice(lastIndex, match.index))
+      }
+      result += `<mark class="med-kw-mark">${escapeHtml(match[0])}</mark>`
+      lastIndex = match.index + match[0].length
+    }
+
+    if (lastIndex < content.length) {
+      result += escapeHtml(content.slice(lastIndex))
+    }
+    return result
   } catch {
-    return safeContent
+    return escapeHtml(content)
   }
+}
+
+const REPORT_NEGATION_PREFIX_RE = /(?:未见(?:明显)?|无(?:明显|明确)?|否认|排除|不考虑|未发现|未提示|未合并|不伴|未出现)/
+const REPORT_CONTRAST_RE = /(?:但是|但见|但伴|但|不过|然而|可见|伴见|提示|确诊|合并)/
+const REPORT_SUFFIX_NEGATION_RE = /[^\s，。；,;！!()（）]+(?:\s*[:：]?\s*(?:阴性|正常|\(-\)))/g
+
+function extractAffirmativeClauses(text: string): string[] {
+  const normalized = text
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/[－—]/g, '-')
+
+  const rawClauses = normalized.split(/[，。；,;！!\r\n]+/)
+  const affirmative: string[] = []
+
+  for (const rawClause of rawClauses) {
+    let clause = rawClause.trim()
+    if (!clause) continue
+
+    // 去除单指标阴性/正常尾缀（如 "肌钙蛋白(-)" / "肌钙蛋白阴性"）
+    clause = clause.replace(REPORT_SUFFIX_NEGATION_RE, ' ').trim()
+    if (!clause) continue
+
+    const negMatch = REPORT_NEGATION_PREFIX_RE.exec(clause)
+    if (negMatch) {
+      const before = clause.slice(0, negMatch.index).trim()
+      const afterNeg = clause.slice(negMatch.index + negMatch[0].length)
+      const contrastMatch = REPORT_CONTRAST_RE.exec(afterNeg)
+      if (contrastMatch) {
+        const recovered = afterNeg.slice(contrastMatch.index).trim()
+        const combined = [before, recovered].filter(Boolean).join(' ')
+        if (combined) affirmative.push(combined.toLowerCase())
+      } else if (before) {
+        affirmative.push(before.toLowerCase())
+      }
+      continue
+    }
+
+    affirmative.push(clause.toLowerCase())
+  }
+
+  return affirmative
 }
 
 /**
@@ -78,49 +137,83 @@ export function extractAlertTags(text: string): { tags: MedicalAlertTag[]; isAbn
   if (!text) return { tags, isAbnormal: false }
 
   const lower = text.toLowerCase()
+  const affirmativeClauses = extractAffirmativeClauses(text)
+  const affirmativeLower = affirmativeClauses.join(' ')
 
-  // 1. 危急 / 严重异常 / 强阳性 (Danger)
-  if (lower.includes('心肌梗死') || lower.includes('心梗') || lower.includes('ami')) {
+  // 1. 危急 / 严重异常 / 强阳性 (Danger) —— 仅基于肯定临床子句判定，并对英文缩写施加词边界
+  if (
+    affirmativeLower.includes('心肌梗死') ||
+    affirmativeLower.includes('心梗') ||
+    /\bami\b/i.test(affirmativeLower)
+  ) {
     tags.push({ text: '急性心梗预警', type: 'danger', level: 3 })
   }
-  if (lower.includes('肌钙蛋白强阳性') || lower.includes('显著阳性') || (lower.includes('肌钙蛋白') && lower.includes('强阳性'))) {
+  if (
+    affirmativeLower.includes('肌钙蛋白强阳性') ||
+    affirmativeLower.includes('显著阳性') ||
+    affirmativeClauses.some(c => c.includes('肌钙蛋白') && c.includes('强阳性'))
+  ) {
     tags.push({ text: '肌钙蛋白强阳性', type: 'danger', level: 3 })
   }
-  if (lower.includes('室性期前收缩') || lower.includes('室早') || lower.includes('室性早搏')) {
+  if (
+    affirmativeLower.includes('室性期前收缩') ||
+    affirmativeLower.includes('室早') ||
+    affirmativeLower.includes('室性早搏')
+  ) {
     tags.push({ text: '室性早搏', type: 'danger', level: 3 })
   }
-  if (lower.includes('肾小球滤过功能受损') || lower.includes('肾功能不全') || lower.includes('肌酐显著升高')) {
+  if (
+    affirmativeLower.includes('肾小球滤过功能受损') ||
+    affirmativeLower.includes('肾功能不全') ||
+    affirmativeLower.includes('肌酐显著升高')
+  ) {
     tags.push({ text: '肾功能受损', type: 'danger', level: 3 })
   }
-  if (lower.includes('恶性') || lower.includes('占位性病变') || lower.includes('高度可疑癌')) {
+  if (
+    affirmativeLower.includes('恶性') ||
+    affirmativeLower.includes('占位性病变') ||
+    affirmativeLower.includes('高度可疑癌')
+  ) {
     tags.push({ text: '占位/高度可疑', type: 'danger', level: 3 })
   }
 
   // 2. 预警 / 阳性发现 / 需专科关注 (Warning)
-  if (lower.includes('心肌供血不足') || lower.includes('心肌缺血') || (lower.includes('st-t') && lower.includes('缺血'))) {
+  if (
+    affirmativeLower.includes('心肌供血不足') ||
+    affirmativeLower.includes('心肌缺血') ||
+    affirmativeClauses.some(c => /\bst-?t\b/i.test(c) && c.includes('缺血'))
+  ) {
     tags.push({ text: '心肌供血不足', type: 'warning', level: 2 })
   }
-  if (lower.includes('st-t') && !tags.some(t => t.text.includes('心肌供血不足'))) {
+  if (/\bst-?t\b/i.test(affirmativeLower) && !tags.some(t => t.text.includes('心肌供血不足'))) {
     tags.push({ text: 'ST-T改变', type: 'warning', level: 2 })
   }
-  if (lower.includes('磨玻璃结节') || lower.includes('pggn') || lower.includes('ggn')) {
+  if (affirmativeLower.includes('磨玻璃结节') || /\bp?ggn\b/i.test(affirmativeLower)) {
     tags.push({ text: '肺磨玻璃结节', type: 'warning', level: 2 })
-  } else if (lower.includes('结节') && !lower.includes('未见明显结节') && !lower.includes('未见结节')) {
+  } else if (affirmativeLower.includes('结节')) {
     tags.push({ text: '肺部结节', type: 'warning', level: 2 })
   }
-  if (lower.includes('斑片状') || lower.includes('炎性渗出') || lower.includes('肺炎')) {
+  if (
+    affirmativeLower.includes('斑片状') ||
+    affirmativeLower.includes('炎性渗出') ||
+    affirmativeLower.includes('肺炎')
+  ) {
     tags.push({ text: '炎性渗出病变', type: 'warning', level: 2 })
   }
-  if (lower.includes('细菌性感染') || lower.includes('细菌感染') || (lower.includes('白细胞') && lower.includes('增高'))) {
+  if (
+    affirmativeLower.includes('细菌性感染') ||
+    affirmativeLower.includes('细菌感染') ||
+    affirmativeClauses.some(c => c.includes('白细胞') && (c.includes('增高') || c.includes('升高')))
+  ) {
     tags.push({ text: '急性细菌感染', type: 'warning', level: 2 })
   }
-  if (lower.includes('小细胞低色素') || lower.includes('贫血')) {
+  if (affirmativeLower.includes('小细胞低色素') || affirmativeLower.includes('贫血')) {
     tags.push({ text: '贫血指征', type: 'warning', level: 2 })
   }
-  if (lower.includes('心动过速')) {
+  if (affirmativeLower.includes('心动过速')) {
     tags.push({ text: '窦性心动过速', type: 'warning', level: 2 })
   }
-  if (lower.includes('轻度异常') || lower.includes('轻微偏离')) {
+  if (affirmativeLower.includes('轻度异常') || affirmativeLower.includes('轻微偏离')) {
     tags.push({ text: '指标轻度偏高', type: 'warning', level: 2 })
   }
 
@@ -132,7 +225,14 @@ export function extractAlertTags(text: string): { tags: MedicalAlertTag[]; isAbn
   // 4. 正常 / 未见异常 (Success) - 仅在没有任何 danger 和 warning 时判定
   const isAbnormal = tags.some(t => t.level >= 2)
   if (!isAbnormal) {
-    if (lower.includes('大致正常') || lower.includes('未见明显') || lower.includes('未见异常') || lower.includes('阴性正常') || lower.includes('符合健康生理') || (lower.includes('窦性心律') && !lower.includes('缺血') && !lower.includes('过速'))) {
+    if (
+      lower.includes('大致正常') ||
+      lower.includes('未见明显') ||
+      lower.includes('未见异常') ||
+      lower.includes('阴性正常') ||
+      lower.includes('符合健康生理') ||
+      (lower.includes('窦性心律') && !affirmativeLower.includes('缺血') && !affirmativeLower.includes('过速'))
+    ) {
       tags.push({ text: '大致正常/阴性', type: 'success', level: 1 })
     }
   }
@@ -145,6 +245,17 @@ export function extractAlertTags(text: string): { tags: MedicalAlertTag[]; isAbn
   const sortedTags = Array.from(uniqueTagsMap.values()).sort((a, b) => b.level - a.level)
 
   return { tags: sortedTags, isAbnormal }
+}
+
+const ACCESS_MASK_BRACKET_RE = /(?:未取得患者授权|受控访问限制|脱敏屏蔽|脱敏保护|未授权掩码)/
+const EMR_SECTION_BRACKET_RE =
+  /^(?:(?:门诊|急诊|住院|初诊|复诊|机密临床)?病历(?:摘要)?|病程记录|出院小结|入院记录|主诉|现病史|既往史|个人史|家族史|过敏史|体格检查|查体|专科检查|辅助检查|(?:初步|最终|修正|临床)?诊断|鉴别诊断|诊疗计划|治疗方案|处置方案|处理意见|医嘱|处方|注意事项|随访建议|主观资料|客观资料|评估|计划|SOAP(?:病历)?|S[-—:：]?主诉|O[-—:：]?查体|A[-—:：]?评估|P[-—:：]?计划|重要提示|温馨提示|提示|注意|警示|初诊|复诊|急诊|门诊|住院)(?:[·\s\-—:：].*)?$/i
+
+function isNonExamBracketTitle(title: string): boolean {
+  const trimmed = title.trim()
+  if (!trimmed) return true
+  if (ACCESS_MASK_BRACKET_RE.test(trimmed)) return true
+  return EMR_SECTION_BRACKET_RE.test(trimmed)
 }
 
 /**
@@ -175,10 +286,13 @@ export function parseMedicalExamResult(rawText: string, searchKeyword: string = 
   let match: RegExpExecArray | null
 
   while ((match = itemPattern.exec(text)) !== null) {
-    // 排除诸如 【第一人民医院】 出具人括号内的机构标签
+    // 排除诸如 【第一人民医院】 出具人括号内的机构标签，以及门诊病历/SOAP/脱敏掩码等非医技检查标题
     const prevSnippet = text.slice(Math.max(0, match.index - 10), match.index)
     const nextSnippet = text.slice(match.index + match[0].length, match.index + match[0].length + 15)
     if (prevSnippet.includes('(') && (nextSnippet.includes('出具人') || nextSnippet.includes('时间'))) {
+      continue
+    }
+    if (isNonExamBracketTitle(match[1])) {
       continue
     }
     matches.push({ index: match.index, content: match[1] })
@@ -244,17 +358,24 @@ export function parseMedicalExamResult(rawText: string, searchKeyword: string = 
       }
     }
 
-    // 2. 提取核心结论
+    // 2. 提取核心结论（统一换行符，防止多行结论吞并后续列表项或建议/医师行）
+    cleanBlock = cleanBlock.replace(/\r\n?/g, '\n')
     let conclusion = ''
     let suggestion = ''
-    const conclusionMatch = cleanBlock.match(/结论[:：]\s*([^\n\r]+(?:(?!\n-|\n【).)*)/s)
+    const conclusionMatch = cleanBlock.match(
+      /(?:(?:诊断|检查|影像|初步|临床)?结论)[:：]\s*([^\n]+(?:\n(?![ \t]*(?:[-•*]|【|\d+[.、\)]|(?:建议|处置建议|随访建议|处理意见|检查所见|影像所见|镜下所见|测量参数|报告医师|检查医师|审核医师|出具人|时间)\s*[:：]))[^\n]+)*)/
+    )
     if (conclusionMatch) {
       conclusion = conclusionMatch[1].trim()
       cleanBlock = cleanBlock.replace(conclusionMatch[0], '')
     }
 
-    // 3. 提取建议（若结论中包含建议，单独剥离或高亮）
-    if (conclusion) {
+    // 3. 提取建议（支持独立 "建议:" 行，也兼容结论句末自带建议）
+    const standaloneSugMatch = cleanBlock.match(/(?:^|\n)[ \t]*(?:处置建议|随访建议|处理意见|建议)[:：]\s*([^\n]+)/)
+    if (standaloneSugMatch) {
+      suggestion = standaloneSugMatch[1].trim()
+      cleanBlock = cleanBlock.replace(standaloneSugMatch[0], '\n')
+    } else if (conclusion) {
       const sugMatch = conclusion.match(/(建议.*?[。；;！!]?$)/)
       if (sugMatch) {
         suggestion = sugMatch[1].trim()

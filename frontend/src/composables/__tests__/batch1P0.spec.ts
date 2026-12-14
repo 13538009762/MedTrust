@@ -91,6 +91,28 @@ describe('Batch 1C Frontend P0 regressions', () => {
     expect(elMessageWarningMock).toHaveBeenCalled()
   })
 
+  it('useCrossAIDiagnostic warns on ambiguous multi-patient list and matches exact patient_id metadata', () => {
+    const multiResults = ref<MedicalRecordRow[]>([
+      { id: 1, record_no: 'REC-001', patient_id: 10, patient_name: '张三', patient_gender: '男', patient_age: 45 },
+      { id: 2, record_no: 'REC-002', patient_id: 20, patient_name: '李四', patient_gender: '女', patient_age: 32 },
+    ])
+
+    // Without route patient_id and with multiple distinct patients, refuse guessing results[0]
+    const ambiguous = useCrossAIDiagnostic({ query: {} } as any, multiResults)
+    ambiguous.openCrossAIDiagnostic()
+    expect(ambiguous.crossAIDiagnosticVisible.value).toBe(false)
+    expect(elMessageWarningMock).toHaveBeenCalled()
+
+    // With explicit patient_id=20, must match patient 20's gender & age (NOT results[0] patient 10)
+    const exact = useCrossAIDiagnostic({ query: { patient_id: '20' } } as any, multiResults)
+    exact.openCrossAIDiagnostic()
+    expect(exact.crossAIDiagnosticVisible.value).toBe(true)
+    expect(exact.crossTargetPatient.value.id).toBe(20)
+    expect(exact.crossTargetPatient.value.real_name).toBe('李四')
+    expect(exact.crossTargetPatient.value.gender).toBe('女')
+    expect(exact.crossTargetPatient.value.age).toBe(32)
+  })
+
   it('openPdfPreview ignores stale async infection_alert responses across rapid record switches', async () => {
     let resolveFirst!: (val: unknown) => void
     let resolveSecond!: (val: unknown) => void

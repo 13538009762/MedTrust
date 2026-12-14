@@ -88,11 +88,17 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
     }
   }
 
-  watch(breakGlassVisible, (val) => {
-    if (val) {
+  watch(breakGlassVisible, (visible) => {
+    if (visible) {
       bgForm.value.description = ''
       bgForm.value.doctor_confirmed = false
-      fetchUnlockCaptcha()
+      void fetchUnlockCaptcha()
+    } else {
+      patientKey.value = ''
+      unlockCaptchaAnswer.value = ''
+      bgForm.value.description = ''
+      bgForm.value.doctor_confirmed = false
+      consentForm.value.purpose = '门诊专科联合随访评估与既往慢病复核，需调阅外院历史健康档案与用药史'
     }
   })
 
@@ -148,7 +154,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
         if (d.decision === 'PENDING_CONFIRM' || d.decision === 'REQUIRE_AUTHORIZATION' || !d.decision) {
           riskDecisionState.value = 'PENDING_CONFIRM'
           riskDecisionReason.value = d.reason || '中风险调阅：需要患者在移动端确认知情同意或在现场输入专属密钥'
-          riskDecisionReqNo.value = d.request_no || ('REQ-' + Math.floor(100000 + Math.random() * 900000))
+          riskDecisionReqNo.value = d.request_no || ''
           accessChannel.value = 'CONSENT'
         } else {
           riskDecisionState.value = 'REJECTED'
@@ -217,7 +223,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
 
   /** 方式一：患者现场输入专属密钥即时解锁 */
   async function handleUnlockByKey() {
-    if (!target.value) return
+    if (unlockingByKey.value || !target.value) return
     const key = patientKey.value.trim()
     if (!key) {
       ElMessage.warning('请由患者本人输入其专属病历调阅密钥')
@@ -264,7 +270,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
 
   /** 方式二：向患者手机/个人端发起在线知情同意申请 */
   async function submitConsentRequest() {
-    if (!target.value) return
+    if (submittingConsent.value || !target.value) return
     submittingConsent.value = true
 
     try {
@@ -296,7 +302,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
 
   /** 选项二：Break-Glass 危重急救破窗放行 */
   async function submitBreakGlass() {
-    if (!target.value) return
+    if (submittingBG.value || !target.value) return
     if (bgForm.value.description.trim().length < 10) {
       ElMessage.warning('请详细录入至少 10 个字的临床急救说明，该说明将固化上链供监管核查')
       return
@@ -335,16 +341,6 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
       submittingBG.value = false
     }
   }
-
-  watch(breakGlassVisible, (visible) => {
-    if (!visible) {
-      patientKey.value = ''
-      unlockCaptchaAnswer.value = ''
-      bgForm.value.description = ''
-      bgForm.value.doctor_confirmed = false
-      consentForm.value.purpose = '门诊专科联合随访评估与既往慢病复核，需调阅外院历史健康档案与用药史'
-    }
-  })
 
   return {
     breakGlassVisible,

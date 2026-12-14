@@ -46,4 +46,22 @@ describe('filterPatientOptions unit tests', () => {
   it('returns empty array when no patient matches query', () => {
     expect(filterPatientOptions(SAMPLE_PATIENTS, '不存在患者')).toEqual([])
   })
+
+  it('ignores pure asterisk masks and does not match masked star runs', () => {
+    const maskedPatients: PatientOption[] = [
+      {
+        id: 100,
+        user_no: 'PAT_0100',
+        username: 'pat_masked',
+        real_name: '赵六',
+        id_card: '110101********2315',
+        phone: '139****0001'
+      }
+    ]
+    expect(filterPatientOptions(maskedPatients, '*')).toEqual([])
+    expect(filterPatientOptions(maskedPatients, '****')).toEqual([])
+    expect(filterPatientOptions(maskedPatients, '01*23')).toEqual([])
+    expect(filterPatientOptions(maskedPatients, '110101').map((p) => p.id)).toEqual([100])
+    expect(filterPatientOptions(maskedPatients, '2315').map((p) => p.id)).toEqual([100])
+  })
 })

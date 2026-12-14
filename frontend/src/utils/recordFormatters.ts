@@ -2,11 +2,14 @@
  * 医疗病历展示、条形码生成与风控文案纯函数工具集
  */
 
-export function formatFileSize(bytes?: number): string {
-  if (!bytes) return '2.8 KB'
-  if (bytes < 1024) return bytes + ' B'
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
-  return (bytes / (1024 * 1024)).toFixed(2) + ' MB'
+export function formatFileSize(bytes?: number | null): string {
+  if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes < 0) {
+    return '未知大小'
+  }
+  if (bytes === 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
 export function formatEncounterType(t?: string): string {
@@ -59,7 +62,7 @@ export function getRiskScoreText(score: number): string {
   return '低风险常规调阅'
 }
 
-export function getRiskRulesTooltip(item: any): string {
+export function getRiskRulesTooltip(item?: { risk_detail?: string; risk_score?: number | null } | null): string {
   if (item?.risk_detail) {
     return `风控加权明细: ${item.risk_detail}`
   }
@@ -86,23 +89,12 @@ export function formatOnsetTime(t?: string): string {
   return String(t).replace('T', ' ').substring(0, 19)
 }
 
-export function getDisplayEtiology(rec?: any): string {
-  if (!rec) return '临床病理机制明确'
-  const et = rec.etiology || ''
-  if (et && !et.includes('需抽血') && !et.includes('化验确认') && !et.includes('待查')) {
+export function getDisplayEtiology(rec?: { etiology?: string | null; diagnosis?: string | null; initial_diagnosis?: string | null } | null): string {
+  const et = String(rec?.etiology || '').trim()
+  if (et) {
     return et
   }
-  const diag = rec.diagnosis || rec.initial_diagnosis || ''
-  if (diag.includes('细菌') || diag.includes('感染') || diag.includes('炎')) {
-    return '急性细菌性感染引发活动性炎性反应，伴白细胞及hs-CRP显著升高'
-  } else if (diag.includes('冠心病') || diag.includes('心绞痛') || diag.includes('缺血') || diag.includes('心肌')) {
-    return '冠状动脉粥样硬化狭窄伴血管阻力增加，心肌氧供耗失衡诱发心肌缺血改变'
-  } else if (diag.includes('高血压')) {
-    return '外周阻力血管收缩及交感神经过度激活，致动脉管壁顺应性下降及血压病理性升高'
-  } else if (diag.includes('咳') || diag.includes('支气管') || diag.includes('哮喘')) {
-    return '气道高反应性炎性介质释放，支气管平滑肌痉挛伴分泌物增多'
-  }
-  return '临床病理机制明确，机体靶器官早期功能性改变，与本次实验室检验指标吻合'
+  return '未登记具体病因/待临床补充'
 }
 
 // ==================== WP-16: 跨院检索视图展示格式化纯函数 (从 CrossQueryView 迁入) ====================
@@ -113,7 +105,7 @@ export function formatPatientName(rec?: { patient_name?: string; patientName?: s
   if (name && name !== '患者' && !name.startsWith('患者#')) {
     return name
   }
-  const id = Number(rec.patient_id || rec.patientId || rec.id || 0)
+  const id = Number(rec.patient_id || rec.patientId || 0)
   return id > 0 ? `患者#${id}` : '未登记患者'
 }
 
@@ -133,9 +125,19 @@ export function formatHospName(hId?: number) {
   return '医疗中心'
 }
 
-export function maskIDCard(idCard?: string) {
-  if (!idCard || idCard.length < 8) return idCard || '已脱敏保护'
-  return idCard.substring(0, 6) + '********' + idCard.substring(idCard.length - 4)
+export function maskIDCard(idCard?: string): string {
+  const raw = (idCard || '').trim()
+  if (!raw) return '已脱敏保护'
+  if (raw.length >= 15) {
+    return raw.slice(0, 6) + '********' + raw.slice(-4)
+  }
+  if (raw.length >= 7) {
+    return raw.slice(0, 2) + '*'.repeat(Math.max(4, raw.length - 4)) + raw.slice(-2)
+  }
+  if (raw.length >= 3) {
+    return raw.slice(0, 1) + '*'.repeat(raw.length - 2) + raw.slice(-1)
+  }
+  return '*'.repeat(raw.length)
 }
 
 export interface BarcodeResult {

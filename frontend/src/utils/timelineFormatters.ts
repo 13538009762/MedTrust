@@ -54,11 +54,24 @@ export function resolveChainVerifyStatus(rec: {
 }
 
 /**
+ * 兼容 Safari 的安全时间戳解析：将 SQL 空格格式 ('YYYY-MM-DD HH:mm:ss') 转为 ISO 'T' 分隔
+ */
+function parseSafeTimestampMs(dateStr?: string): number {
+  if (!dateStr) return Number.NaN
+  const trimmed = String(dateStr).trim()
+  if (!trimmed) return Number.NaN
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(trimmed)
+    ? trimmed.replace(/\s+/, 'T')
+    : trimmed
+  return Date.parse(normalized)
+}
+
+/**
  * 安全解析病历时间戳（毫秒）
  */
 export function parseRecordTimestamp(rec: { created_at?: string; id?: number }): number {
   if (rec.created_at) {
-    const ts = Date.parse(rec.created_at)
+    const ts = parseSafeTimestampMs(rec.created_at)
     if (!Number.isNaN(ts)) return ts
   }
   return Number(rec.id || 0)
@@ -92,7 +105,7 @@ export function filterTimelineRecords(
  */
 export function formatRelativeVisitTime(dateStr?: string, nowMs: number = Date.now()): string {
   if (!dateStr) return '时间未登记'
-  const ts = Date.parse(dateStr)
+  const ts = parseSafeTimestampMs(dateStr)
   if (Number.isNaN(ts)) return '时间格式异常'
   const visitDate = new Date(ts)
   const nowDate = new Date(nowMs)
@@ -111,8 +124,8 @@ export function formatRelativeVisitTime(dateStr?: string, nowMs: number = Date.n
  */
 export function computeVisitGapLabel(newerDateStr?: string, olderDateStr?: string): string {
   if (!newerDateStr || !olderDateStr) return ''
-  const newerTs = Date.parse(newerDateStr)
-  const olderTs = Date.parse(olderDateStr)
+  const newerTs = parseSafeTimestampMs(newerDateStr)
+  const olderTs = parseSafeTimestampMs(olderDateStr)
   if (Number.isNaN(newerTs) || Number.isNaN(olderTs)) return ''
   const diffDays = Math.max(0, Math.round((newerTs - olderTs) / (1000 * 60 * 60 * 24)))
   if (diffDays === 0) return '同日复诊/连续就诊'

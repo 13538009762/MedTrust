@@ -9,7 +9,6 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { createInitialEncounterApi, completeEncounterFinalApi, getPatientInfectionRisksApi, listPatientsApi } from '../api'
 import { usePatientTimeline } from './usePatientTimeline'
 import { formatEncounterType } from '../utils/recordFormatters'
-import { scanTextForInfections } from '../utils/infectionGuard'
 import { useAuthStore } from '../stores/auth'
 import type {
   PatientOption,
@@ -22,6 +21,7 @@ import type {
 } from '../types/clinical'
 
 const DRAFT_STORAGE_PREFIX = 'medtrust_encounter_draft'
+const DRAFT_TTL_MS = 30 * 60 * 1000 // 草稿 30 分钟后自动过期，避免陈旧临床数据回填
 
 export interface EncounterWorkflowCallbacks {
   /** 视图切换（由宿主视图持有 currentView） */
@@ -44,24 +44,54 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
   const draftPatientName = ref('')
   const hasSavedDraft = ref(false)
 
-  function updateDraftState() {
+  interface EncounterDraftPayload {
+    selectedPatientInfo?: PatientOption | null
+    selectedPatientInfectionAlert?: InfectionAlert | null
+    initForm?: Partial<EncounterInitForm>
+    vitals?: Partial<VitalSigns>
+    encounterMode?: EncounterMode
+    directForm?: Partial<DiagnosisFormState>
+    selectedExamList?: string[]
+    timestamp?: number
+  }
+
+  function readValidDraft(): EncounterDraftPayload | null {
     try {
       const draftStr = sessionStorage.getItem(getDraftStorageKey())
-      if (draftStr) {
-        const d = JSON.parse(draftStr)
-        if (d && d.selectedPatientInfo) {
-          draftPatientName.value = d.selectedPatientInfo.real_name || d.selectedPatientInfo.username || '就诊患者'
-          hasSavedDraft.value = true
-          return
-        }
+      if (!draftStr) return null
+      const draft = JSON.parse(draftStr) as EncounterDraftPayload
+      if (!draft || !draft.selectedPatientInfo) {
+        clearEncounterDraft()
+        return null
       }
-    } catch {}
+      if (
+        typeof draft.timestamp !== 'number' ||
+        !Number.isFinite(draft.timestamp) ||
+        Date.now() - draft.timestamp > DRAFT_TTL_MS
+      ) {
+        clearEncounterDraft()
+        return null
+      }
+      return draft
+    } catch {
+      clearEncounterDraft()
+      return null
+    }
+  }
+
+  function updateDraftState() {
+    const draft = readValidDraft()
+    if (draft?.selectedPatientInfo) {
+      draftPatientName.value = draft.selectedPatientInfo.real_name || draft.selectedPatientInfo.username || '就诊患者'
+      hasSavedDraft.value = true
+      return
+    }
     draftPatientName.value = ''
     hasSavedDraft.value = false
   }
 
   function saveEncounterDraft() {
-    const draft = {
+    const draft: EncounterDraftPayload = {
       selectedPatientInfo: selectedPatientInfo.value,
       selectedPatientInfectionAlert: selectedPatientInfectionAlert.value,
       initForm: { ...initForm.value },
@@ -83,35 +113,31 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
   }
 
   function checkAndRestoreDraft(quiet = false): boolean {
-    const draftStr = sessionStorage.getItem(getDraftStorageKey())
-    if (!draftStr) return false
-    try {
-      const draft = JSON.parse(draftStr)
-      if (draft && draft.selectedPatientInfo) {
-        selectedPatientInfo.value = draft.selectedPatientInfo
-        selectedPatientInfectionAlert.value = draft.selectedPatientInfectionAlert || null
-        if (draft.selectedPatientInfo.id) {
-          void fetchPatientTimeline(draft.selectedPatientInfo.id)
-        }
-        if (draft.initForm) initForm.value = { ...initForm.value, ...draft.initForm }
-        if (draft.vitals) vitals.value = { ...vitals.value, ...draft.vitals }
-        if (draft.encounterMode) encounterMode.value = draft.encounterMode
-        if (draft.directForm) directForm.value = { ...directForm.value, ...draft.directForm }
-        if (draft.selectedExamList) selectedExamList.value = draft.selectedExamList || []
-        callbacks.setView('CREATE')
-        updateDraftState()
-        if (!quiet) {
-          ElMessage.success({
-            message: `已自动恢复患者【${draft.selectedPatientInfo.real_name || '患者'}】就诊录入草稿，可继续填写！`,
-            duration: 3500
-          })
-        }
-        return true
-      }
-    } catch (e) {
-      console.warn('Failed to parse encounter draft', e)
+    const draft = readValidDraft()
+    if (!draft || !draft.selectedPatientInfo) return false
+    selectedPatientInfo.value = draft.selectedPatientInfo
+    selectedPatientInfectionAlert.value = draft.selectedPatientInfectionAlert || null
+    if (draft.selectedPatientInfo.id) {
+      void fetchPatientTimeline(draft.selectedPatientInfo.id)
     }
-    return false
+    if (draft.initForm) initForm.value = { ...initForm.value, ...draft.initForm }
+    if (draft.vitals) vitals.value = { ...vitals.value, ...draft.vitals }
+    if (draft.encounterMode) encounterMode.value = draft.encounterMode
+    if (draft.directForm) {
+      lastGeneratedDirectSoap = ''
+      soapManuallyEdited.value = Boolean(draft.directForm.soap_content)
+      directForm.value = { ...directForm.value, ...draft.directForm }
+    }
+    if (draft.selectedExamList) selectedExamList.value = draft.selectedExamList || []
+    callbacks.setView('CREATE')
+    updateDraftState()
+    if (!quiet) {
+      ElMessage.success({
+        message: `已自动恢复患者【${draft.selectedPatientInfo.real_name || '患者'}】就诊录入草稿，可继续填写！`,
+        duration: 3500
+      })
+    }
+    return true
   }
 
   // ── 表单状态 ──
@@ -171,6 +197,33 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
     soap_content: ''
   })
   const activeRecordForFinal = ref<MedicalRecordRow | null>(null)
+  const soapManuallyEdited = ref(false)
+  let lastGeneratedDirectSoap = ''
+  let lastGeneratedFinalSoap = ''
+
+  watch(
+    () => directForm.value.soap_content,
+    (val) => {
+      if (val && val !== lastGeneratedDirectSoap) {
+        soapManuallyEdited.value = true
+      } else if (!val) {
+        soapManuallyEdited.value = false
+      }
+    },
+    { flush: 'sync' }
+  )
+
+  watch(
+    () => finalForm.value.soap_content,
+    (val) => {
+      if (val && val !== lastGeneratedFinalSoap) {
+        soapManuallyEdited.value = true
+      } else if (!val) {
+        soapManuallyEdited.value = false
+      }
+    },
+    { flush: 'sync' }
+  )
 
   // ── 患者选择与传染病预警 ──
   async function fetchPatients() {
@@ -195,6 +248,8 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
       treatment_plan: '',
       soap_content: '',
     }
+    lastGeneratedDirectSoap = ''
+    soapManuallyEdited.value = false
     selectedExamList.value = []
     vitals.value = {
       temperature: '',
@@ -240,9 +295,12 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
         }
       } catch {
         if (seq !== patientRiskSeq || initForm.value.patient_id !== pid) return
-        if (selectedPatientInfo.value) {
-          const text = `${selectedPatientInfo.value.real_name} ${selectedPatientInfo.value.user_no}`
-          selectedPatientInfectionAlert.value = scanTextForInfections(text)
+        // 院感接口瞬时报错时严禁覆盖清零已有的 CRITICAL/高危传染病预警，也不再用姓名扫描伪造安全结论
+        if (selectedPatientInfectionAlert.value?.has_risk) {
+          return
+        }
+        if (selectedPatientInfo.value?.infection_alert?.has_risk) {
+          selectedPatientInfectionAlert.value = selectedPatientInfo.value.infection_alert
         }
       }
     }
@@ -313,6 +371,8 @@ ${directForm.value.treatment_plan || '遵临床常规医嘱治疗'}
 --------------------------------------------------------------------------------
 存证机构：${auth.user?.hospital_name || '本医疗中心'} | 加密协议：AES-256-GCM | 存证底层：Hyperledger Fabric`
 
+    lastGeneratedDirectSoap = soapText
+    soapManuallyEdited.value = false
     directForm.value.soap_content = soapText
   }
 
@@ -349,6 +409,8 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
 --------------------------------------------------------------------------------
 存证机构：${rec.hospital_name || auth.user?.hospital_name || '本医疗中心'} | 加密协议：AES-256-GCM | 存证底层：Hyperledger Fabric`
 
+    lastGeneratedFinalSoap = soapText
+    soapManuallyEdited.value = false
     finalForm.value.soap_content = soapText
   }
 
@@ -411,6 +473,14 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
       treatment_plan: '',
       soap_content: ''
     }
+    lastGeneratedDirectSoap = ''
+    soapManuallyEdited.value = false
+    vitals.value = {
+      temperature: '',
+      blood_pressure: '',
+      heart_rate: '',
+      spo2: ''
+    }
 
     callbacks.setView('CREATE')
   }
@@ -444,10 +514,15 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
 
   // ── 提交：路径 A 直接确诊归档 ──
   async function submitDirectEncounter() {
+    if (submitting.value) return
     submitting.value = true
     try {
       const vitalStr = `T: ${vitals.value.temperature}℃, BP: ${vitals.value.blood_pressure} mmHg, HR: ${vitals.value.heart_rate} bpm, SpO2: ${vitals.value.spo2}%`
-      if (!directForm.value.soap_content) {
+      const isDirectManuallyEdited =
+        soapManuallyEdited.value &&
+        Boolean(directForm.value.soap_content.trim()) &&
+        directForm.value.soap_content !== lastGeneratedDirectSoap
+      if (!isDirectManuallyEdited || !directForm.value.soap_content.trim()) {
         generateDirectSOAP()
       }
 
@@ -507,6 +582,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
 
   // ── 提交：路径 B 开立医技检查单派发 ──
   async function submitInitialEncounter() {
+    if (submitting.value) return
     submitting.value = true
     try {
       const vitalStr = `T: ${vitals.value.temperature}℃, BP: ${vitals.value.blood_pressure} mmHg, HR: ${vitals.value.heart_rate} bpm, SpO2: ${vitals.value.spo2}%`
@@ -578,6 +654,8 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
       } catch {}
     }
     if (seq !== finalRiskSeq) return
+    lastGeneratedFinalSoap = ''
+    soapManuallyEdited.value = false
     finalForm.value = {
       diagnosis: clonedRow.diagnosis || clonedRow.initial_diagnosis || '',
       etiology: clonedRow.etiology || '',
@@ -589,9 +667,16 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
   }
 
   async function submitFinalEncounter() {
-    if (!activeRecordForFinal.value) return
+    if (submittingFinal.value || !activeRecordForFinal.value) return
     submittingFinal.value = true
     try {
+      const isFinalManuallyEdited =
+        soapManuallyEdited.value &&
+        Boolean(finalForm.value.soap_content.trim()) &&
+        finalForm.value.soap_content !== lastGeneratedFinalSoap
+      if (!isFinalManuallyEdited || !finalForm.value.soap_content.trim()) {
+        generateSOAPRecord()
+      }
       const p = {
         record_id: activeRecordForFinal.value.id,
         diagnosis: finalForm.value.diagnosis,
@@ -638,6 +723,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
     directForm,
     finalForm,
     activeRecordForFinal,
+    soapManuallyEdited,
     // 患者选择
     fetchPatients,
     onPatientSelect,

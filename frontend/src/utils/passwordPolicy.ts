@@ -16,15 +16,23 @@ const COMMON_WEAK_PASSWORDS = new Set([
 ])
 
 export function validatePasswordStrength(password: string): string | null {
-  const trimmed = (password || '').trim()
+  const raw = password || ''
+  const encoder = new TextEncoder()
+  if (encoder.encode(raw).length > 72) {
+    return '密码长度不能超过 72 字节（避免 Bcrypt 截断）'
+  }
+  const trimmed = raw.trim()
   if (trimmed.length < 8) {
     return '密码长度不能少于 8 个字符'
+  }
+  if (encoder.encode(trimmed).length > 72) {
+    return '密码长度不能超过 72 字节（避免 Bcrypt 截断）'
   }
   if (COMMON_WEAK_PASSWORDS.has(trimmed.toLowerCase())) {
     return '所选密码过于简单，属于常见弱密码字典，请使用更复杂的密码组合'
   }
   const hasLetter = /[A-Za-z]/.test(trimmed)
-  const hasDigit = /\d/.test(trimmed)
+  const hasDigit = /[0-9]/.test(trimmed)
   if (!hasLetter || !hasDigit) {
     return '密码必须同时包含英文字母和数字组合'
   }

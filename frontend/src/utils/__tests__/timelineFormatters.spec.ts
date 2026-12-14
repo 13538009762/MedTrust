@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import type { MedicalRecordRow } from '../../types/clinical'
 import {
   buildHistoryClueSnippet,
@@ -78,6 +78,20 @@ describe('timelineFormatters unit tests', () => {
     expect(computeVisitGapLabel('2026-11-14T08:00:00Z', '2026-11-02T08:00:00Z')).toBe('间隔 12 天')
     expect(computeVisitGapLabel('2026-11-14T08:00:00Z', '2026-11-14T07:00:00Z')).toBe('同日复诊/连续就诊')
     expect(computeVisitGapLabel(undefined, '2026-11-01T00:00:00Z')).toBe('')
+  })
+
+  it('normalizes SQL space timestamps to ISO T format for Safari compatibility', () => {
+    const spy = vi.spyOn(Date, 'parse').mockImplementation((str: string) => {
+      // Simulate Safari rejecting space-separated SQL timestamps
+      if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(str)) return Number.NaN
+      return Date.UTC(2026, 10, 14, 8, 0, 0)
+    })
+    try {
+      expect(formatRelativeVisitTime('2026-11-14 08:00:00', Date.UTC(2026, 10, 14, 12, 0, 0))).toBe('今日就诊')
+      expect(computeVisitGapLabel('2026-11-14 08:00:00', '2026-11-14 07:00:00')).toBe('同日复诊/连续就诊')
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('buildHistoryClueSnippet blocks tampered or locked nodes and formats valid nodes', () => {

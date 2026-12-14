@@ -15,14 +15,22 @@ export function useCrossAIDiagnostic(
     user_no: '',
   })
 
-  function openCrossAIDiagnostic() {
-    let pid = Number(route.query.patient_id) || 0
-    let pname = (route.query.patient_name as string) || ''
-    const firstRec = results.value?.length > 0 ? results.value[0] : undefined
+  function openCrossAIDiagnostic(targetRecord?: MedicalRecordRow) {
+    let pid = targetRecord?.patient_id || Number(route.query.patient_id) || 0
+    let pname = targetRecord?.patient_name || (route.query.patient_name as string) || ''
+    const rows = results.value || []
 
-    if (!pid && firstRec) {
-      pid = firstRec.patient_id || 0
-      pname = pname || firstRec.patient_name || ''
+    if (!pid && rows.length > 0) {
+      const uniquePids = Array.from(
+        new Set(rows.map((r) => r.patient_id).filter((id): id is number => typeof id === 'number' && id > 0))
+      )
+      if (uniquePids.length > 1) {
+        ElMessage.warning('当前检索结果包含多位患者，请先按具体患者姓名或身份证号筛选后再发起 AI 跨期病程推演')
+        return
+      }
+      if (uniquePids.length === 1) {
+        pid = uniquePids[0]
+      }
     }
 
     if (!pid) {
@@ -30,12 +38,18 @@ export function useCrossAIDiagnostic(
       return
     }
 
+    const matchedRec =
+      (targetRecord && targetRecord.patient_id === pid ? targetRecord : undefined) ||
+      rows.find((r) => r.patient_id === pid)
+
+    pname = pname || matchedRec?.patient_name || ''
+
     crossTargetPatient.value = {
       id: pid,
       real_name: pname || '就诊患者',
-      user_no: (route.query.id_card as string) || '',
-      gender: (route.query.gender as string) || firstRec?.patient_gender || undefined,
-      age: Number(route.query.age) || firstRec?.patient_age || undefined,
+      user_no: (route.query.id_card as string) || matchedRec?.patient_id_card || '',
+      gender: (route.query.gender as string) || matchedRec?.patient_gender || undefined,
+      age: Number(route.query.age) || matchedRec?.patient_age || undefined,
     }
 
     crossAIDiagnosticVisible.value = true

@@ -3,9 +3,10 @@ import { reactive, computed, nextTick } from 'vue'
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import type { CrossQueryScope } from '../useCrossQueryScope'
 
-const { listRecordsApiMock, elNotificationMock, hooks } = vi.hoisted(() => ({
+const { listRecordsApiMock, elNotificationMock, elMessageErrorMock, hooks } = vi.hoisted(() => ({
   listRecordsApiMock: vi.fn(),
   elNotificationMock: vi.fn(),
+  elMessageErrorMock: vi.fn(),
   hooks: {
     mounted: [] as Array<() => void>,
     unmounted: [] as Array<() => void>,
@@ -27,6 +28,12 @@ vi.mock('vue', async (importOriginal) => {
 
 vi.mock('element-plus', () => ({
   ElNotification: elNotificationMock,
+  ElMessage: {
+    error: elMessageErrorMock,
+    warning: vi.fn(),
+    success: vi.fn(),
+    info: vi.fn(),
+  },
 }))
 
 vi.mock('../../api', () => ({
@@ -188,6 +195,77 @@ describe('useCrossRecordQuery transition & lifecycle optimization', () => {
     route.params.scope = ''
     await flushMicrotasks()
     expect(listRecordsApiMock).toHaveBeenCalledTimes(callsAfterLocal)
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('passes only_cross_accessed: true when querying authorized scope', async () => {
+    const route = createMockRoute('authorized')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+
+    useCrossRecordQuery(route, currentScope)
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+
+    const scopedCall = listRecordsApiMock.mock.calls.find(
+      (call) => call[0] && call[0].exclude_hospital_id === 1
+    )
+    expect(scopedCall).toBeTruthy()
+    expect(scopedCall?.[0]).toMatchObject({
+      exclude_hospital_id: 1,
+      only_cross_accessed: true,
+    })
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('suppresses error toast from stale failed requests after a newer query starts', async () => {
+    let rejectFirst!: (err: Error) => void
+    listRecordsApiMock
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+      .mockResolvedValue({ code: 200, data: sampleRecords })
+
+    const route = createMockRoute('all')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope)
+
+    const p1 = q.searchCrossRecords()
+    const p2 = q.searchCrossRecords()
+    await p2
+
+    rejectFirst(new Error('stale network timeout'))
+    await p1
+
+    expect(elMessageErrorMock).not.toHaveBeenCalled()
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('merges route scope and query watches into a single search request and keys exam cache by symptoms', async () => {
+    const route = createMockRoute('all')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    vi.clearAllMocks()
+    listRecordsApiMock.mockResolvedValue({ code: 200, data: sampleRecords })
+
+    // Simultaneous scope + query transition must trigger only one scoped search (not duplicated)
+    route.path = '/doctor/query/authorized'
+    route.params.scope = 'authorized'
+    route.query = { keyword: '胸痛' }
+    await flushMicrotasks()
+
+    const scopedCalls = listRecordsApiMock.mock.calls.filter(
+      (call) => call[0] && call[0].only_cross_accessed === true
+    )
+    expect(scopedCalls).toHaveLength(1)
+
+    // Exam cache key must incorporate symptoms when exam_result and diagnosis are empty
+    const parsedA = q.getParsedExam({ id: 99, symptoms: '胸痛伴大汗' } as any)
+    const parsedB = q.getParsedExam({ id: 99, symptoms: '头晕伴恶心' } as any)
+    expect(parsedA.pureSummary).toBe('胸痛伴大汗')
+    expect(parsedB.pureSummary).toBe('头晕伴恶心')
 
     hooks.unmounted.forEach((fn) => fn())
   })

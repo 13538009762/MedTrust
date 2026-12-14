@@ -69,7 +69,7 @@ export const clinicalTemplates: ClinicalTemplate[] = [
 ]
 
 export function getIcdCode(diag?: string): string {
-  if (!diag) return 'Z00.0'
+  if (!diag || !diag.trim()) return '未编码'
   if (diag.includes('冠心') || diag.includes('冠状动脉')) return 'I25.1'
   if (diag.includes('高血压')) return 'I10'
   if (diag.includes('呼吸') || diag.includes('感冒') || diag.includes('咽')) return 'J06.9'
@@ -77,5 +77,6 @@ export function getIcdCode(diag?: string): string {
   if (diag.includes('胃炎') || diag.includes('胃溃疡') || diag.includes('消化')) return 'K29.7'
   if (diag.includes('糖尿病')) return 'E11.9'
   if (diag.includes('骨折') || diag.includes('外伤')) return 'S82.9'
-  return 'Z00.0'
+  if (diag.includes('体检') || diag.includes('健康查体') || diag.includes('常规查体')) return 'Z00.0'
+  return '未编码'
 }
