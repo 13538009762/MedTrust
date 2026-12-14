@@ -58,11 +58,12 @@ class TestBatch2_AsyncHealthAndHttpxClient(unittest.TestCase):
                 import base64
                 import hashlib
                 import hmac
+                import time
                 saved_secret = tools.MEDTRUST_JWT_SECRET
                 tools.MEDTRUST_JWT_SECRET = "batch2-async-test-secret"
                 try:
                     hdr = base64.urlsafe_b64encode(json.dumps({"alg": "HS256"}).encode()).decode().rstrip("=")
-                    pay = base64.urlsafe_b64encode(json.dumps({"role": "doctor", "user_id": 1}).encode()).decode().rstrip("=")
+                    pay = base64.urlsafe_b64encode(json.dumps({"role": "doctor", "user_id": 1, "exp": int(time.time()) + 3600}).encode()).decode().rstrip("=")
                     sig = hmac.new(tools.MEDTRUST_JWT_SECRET.encode(), f"{hdr}.{pay}".encode("ascii"), hashlib.sha256).digest()
                     doc_tok = f"{hdr}.{pay}.{base64.urlsafe_b64encode(sig).decode().rstrip('=')}"
                     ag = agent_module.MedTrustAgent()

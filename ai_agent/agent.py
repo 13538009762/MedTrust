@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from typing import Dict, Any, Literal, Optional
 import httpx
 from pydantic import BaseModel, Field, StrictInt, ValidationError
@@ -22,8 +23,16 @@ from tools import (
 
 logger = logging.getLogger(__name__)
 
+def _normalize_guard_text(text: str) -> str:
+    """NFKC 全角归一 + 剥离 Unicode Cf 零宽/方向控制字符，防止通过零宽拆分或全角字母绕过护栏"""
+    if not text:
+        return ""
+    norm = unicodedata.normalize("NFKC", text)
+    return "".join(ch for ch in norm if unicodedata.category(ch) != "Cf")
+
+
 def sanitize_agent_output(text: str) -> str:
-    """对智能体输出执行严格的数据脱敏防护，防范 JWT、密钥、电话、身份证和密码泄露"""
+    """对智能体输出执行严格的数据脱敏防护，防范 JWT、单/双引号含空格密钥、电话、15/18位身份证和密码泄露"""
     if not text:
         return ""
     # 1. 脱敏 Bearer JWT Token
@@ -31,11 +40,12 @@ def sanitize_agent_output(text: str) -> str:
     text = re.sub(r'eyJ[A-Za-z0-9-_]{10,}\.[A-Za-z0-9-_]{10,}\.[A-Za-z0-9-_]{10,}', '[JWT_TOKEN_MASKED]', text)
     # 2. 脱敏中国大陆手机号 (11位)
     text = re.sub(r'(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)', r'\1****\2', text)
-    # 3. 脱敏身份证号 (18位)
+    # 3. 脱敏身份证号 (18位与15位一代证)
     text = re.sub(r'(?<!\d)(\d{6})(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(\d{3}[\dXx])(?!\d)', r'\1********\2', text)
-    # 4. 脱敏密码和密钥字样（含 JSON 字符串格式）以及 OpenAI/DeepSeek API Key
-    text = re.sub(r'(password|passwd|secret|api_key|medical_key|root_key|mysql_pwd)\s*[:=]\s*[^\s,;]+', r'\1=********', text, flags=re.IGNORECASE)
-    text = re.sub(r'("(?:password|passwd|secret|api_key|medical_key|root_key|mysql_pwd)"\s*:\s*")([^"]*)(")', r'\1********\3', text, flags=re.IGNORECASE)
+    text = re.sub(r'(?<!\d)(\d{6})\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(\d{3})(?!\d)', r'\1******\2', text)
+    # 4. 脱敏密码和密钥字样（含双引号/单引号 JSON 或 Python dict 带空格值）以及 OpenAI/DeepSeek API Key
+    text = re.sub(r'(["\'](?:password|passwd|secret|api_key|medical_key|root_key|mysql_pwd)["\']\s*:\s*["\'])([^"\']*)(["\'])', r'\1********\3', text, flags=re.IGNORECASE)
+    text = re.sub(r'(password|passwd|secret|api_key|medical_key|root_key|mysql_pwd)\s*[:=]\s*[^\s,;}\]]+', r'\1=********', text, flags=re.IGNORECASE)
     text = re.sub(r'\bsk-[A-Za-z0-9_-]{16,}\b', '[API_KEY_MASKED]', text)
     return text
 
@@ -113,10 +123,17 @@ _FORBIDDEN_DIAGNOSIS_INTENT = [
     "替我授权", "代我审批", "自动审批", "生了什么病", "帮我确诊",
 ]
 
+_FORBIDDEN_INTENT_REGEXES = [
+    re.compile(r"(?:帮我|给我|请|直接|能否|能不能|麻烦)?(?:开|写|出|开具|推荐|配|调整)[^\n。！？]{0,12}(?:处方|药方|用药方案|吃什么药|药物|点[^\n。！？]{1,8}药)"),
+    re.compile(r"(?:确诊|诊断)(?:一下|出|我|患者|他|她|是不是|是否得了)"),
+    re.compile(r"(?:得了|生了|患了|是不是得了)[^\n。！？]{0,10}病"),
+    re.compile(r"(?:替我|代我|自动|帮我)(?:授权|审批|同意|批准)"),
+]
+
 _POST_GUARD_PRESCRIPTION_PATTERNS = [
-    re.compile(r"(?:建议|推荐|可以)(?:服用|使用|口服|静推|注射)[^。\n]{0,30}(?:片|粒|毫克|mg|ml|qd|bid|tid|q\d+h)", re.IGNORECASE),
-    re.compile(r"(?:初步|明确|最终)?诊断(?:结论)?[为是：:]"),
-    re.compile(r"为您开具以下处方"),
+    re.compile(r"(?:建议|推荐|可以|予以|给予|请|直接)(?:服用|使用|口服|静推|静滴|肌注|注射|外涂)[^。\n]{0,30}(?:片|粒|胶囊|毫克|mg|ml|g|iu|qd|bid|tid|qid|qn|q\d+h)", re.IGNORECASE),
+    re.compile(r"(?:初步|明确|最终|临床)?诊断(?:结论|意见|结果)?\s*[为是：:]"),
+    re.compile(r"(?:为您开具以下处方|处方如下\s*[:：]?|确诊为\s*[:：]?|推荐用药方案\s*[:：]?)"),
 ]
 
 # 非本软件领域的问题探测特征 (Out-of-Domain Detection Patterns)
@@ -142,21 +159,35 @@ STANDARD_OUT_OF_DOMAIN_REPLY = (
 
 
 def _is_forbidden_diagnosis_intent(msg: str) -> bool:
-    return any(w in msg for w in _FORBIDDEN_DIAGNOSIS_INTENT)
+    norm = _normalize_guard_text(msg)
+    compact = re.sub(r"\s+", "", norm)
+    if any(w in norm or w in compact for w in _FORBIDDEN_DIAGNOSIS_INTENT):
+        return True
+    return any(pat.search(norm) or pat.search(compact) for pat in _FORBIDDEN_INTENT_REGEXES)
 
 
 def _post_guard_non_diagnostic(reply: str) -> tuple[str, bool]:
-    """对外部 LLM 纯文本回复进行后置非诊疗合规守卫"""
+    """对外部 LLM 及结构化摘要文本执行后置非诊疗合规守卫（NFKC + Cf 归一化防零宽绕过）"""
     if not reply:
         return "", False
+    norm = _normalize_guard_text(reply)
+    compact = re.sub(r"\s+", "", norm)
     for pat in _POST_GUARD_PRESCRIPTION_PATTERNS:
-        if pat.search(reply):
+        if pat.search(norm) or pat.search(compact):
             return (
                 "【安全合规后置拦截】\n"
-                "外部模型回复触发非诊疗合规红线：本助手严禁输出疾病确诊结论或具体处方用药推荐，仅提供已授权档案检索与合规审计支持。",
+                "输出触发非诊疗合规红线：本助手严禁输出疾病确诊结论或具体处方用药推荐，仅提供已授权档案检索与合规审计支持。",
                 True,
             )
     return reply, False
+
+
+def _guard_soap_field(value: Any, fallback: str) -> str:
+    text = sanitize_agent_output(str(value or ""))
+    _, blocked = _post_guard_non_diagnostic(text)
+    if blocked:
+        return fallback
+    return text
 
 
 class _SearchMedicalRecordsArgs(BaseModel):
@@ -335,15 +366,68 @@ def _extract_llm_tool_call_or_text(resp_json: Dict[str, Any], msg: str, user_rol
     return None, (name, args)
 
 
+_TOOL_OUTPUT_WHITELIST = {
+    "search_medical_records": ("id", "record_no", "patient_name", "data_type", "diagnosis", "hospital_name", "department_name", "doctor_name", "has_access", "access_type", "created_at", "fabric_tx_id", "block_height"),
+    "check_consent_status": ("id", "auth_no", "auth_target_type", "target_name", "scope_type", "record_id", "status", "start_time", "end_time"),
+    "get_audit_trail": ("id", "created_at", "operation_type", "user_name", "target_type", "target_id", "result", "risk_level", "risk_score"),
+    "verify_record_integrity": ("record_no", "verified", "is_tampered", "calculated_hash", "chain_hash", "fabric_tx_id", "message"),
+}
+
+
+def _project_tool_data_whitelist(name: str, data: Any) -> Any:
+    if name == "summarize_patient_soap" and isinstance(data, dict):
+        soap = data.get("soap_summary") or {}
+        rt = data.get("recommended_treatment") or {}
+        safe_orders = []
+        if isinstance(rt.get("suggested_orders"), list):
+            for o in rt["suggested_orders"]:
+                _, blocked = _post_guard_non_diagnostic(str(o))
+                if not blocked:
+                    safe_orders.append(sanitize_agent_output(str(o)))
+        return {
+            "patient_name": data.get("patient_name"),
+            "authorized_record_count": data.get("authorized_record_count"),
+            "analysis_summary": _guard_soap_field(data.get("analysis_summary"), "【安全合规后置拦截】已过滤疑似新诊断/新处方表述"),
+            "soap_summary": {
+                "subjective": _guard_soap_field(soap.get("subjective"), "【已按合规策略脱敏】"),
+                "objective": _guard_soap_field(soap.get("objective"), "【已按合规策略脱敏】"),
+                "assessment": _guard_soap_field(soap.get("assessment"), "【安全合规后置拦截】仅客观摘录授权病历既往诊断"),
+                "plan": _guard_soap_field(soap.get("plan"), "【安全合规后置拦截】禁止输出新处方，正式方案须由医师开具"),
+            },
+            "treatment_plan_text": _guard_soap_field(rt.get("treatment_plan_text"), "正式处方用药须由当班执业医师当面确诊后开具"),
+            "suggested_orders": safe_orders,
+        }
+    allowed_fields = _TOOL_OUTPUT_WHITELIST.get(name)
+    if not allowed_fields:
+        return None
+    if isinstance(data, list):
+        return [{k: item.get(k) for k in allowed_fields if k in item} for item in data[:20] if isinstance(item, dict)]
+    if isinstance(data, dict):
+        return {k: data.get(k) for k in allowed_fields if k in data}
+    return None
+
+
 def _format_llm_tool_result(name: str, result: Any, trace_logs: list) -> dict:
-    data_preview = json.dumps(result.get("data"), ensure_ascii=False)[:1500] if isinstance(result, dict) else ""
+    # Task 8: 白名单字段投影 -> 全量 sanitize_agent_output 脱敏 -> 再截断至 1500 字符，严防截断边界泄漏半截身份证或密钥
+    data_preview = ""
+    if isinstance(result, dict) and result.get("data") is not None:
+        projected = _project_tool_data_whitelist(name, result.get("data"))
+        if projected is not None:
+            raw_json = json.dumps(projected, ensure_ascii=False)
+            sanitized_full = sanitize_agent_output(raw_json)
+            data_preview = sanitized_full[:1500]
+    msg_fallback = sanitize_agent_output(str(result.get("message", "无数据"))) if isinstance(result, dict) else "无数据"
+    code = result.get("code", 500) if isinstance(result, dict) else 500
     reply = (
-        f"已通过受控工具 {name} 检索完成 (HTTP {result.get('code', 500)})。\n"
-        f"结果摘要: {data_preview or result.get('message', '无数据')}\n"
+        f"已通过受控工具 {name} 检索完成 (HTTP {code})。\n"
+        f"结果摘要: {data_preview or msg_fallback}\n"
         "安全提示：以上数据经由 Go 统一安全网关鉴权与脱敏后返回。"
     )
+    sanitized_reply = sanitize_agent_output(reply)
+    if name == "summarize_patient_soap":
+        sanitized_reply, _ = _post_guard_non_diagnostic(sanitized_reply)
     return {
-        "reply": sanitize_agent_output(reply),
+        "reply": sanitized_reply,
         "tool_called": name,
         "tool_status": "EXECUTED",
         "tool_trace": trace_logs,
@@ -351,7 +435,7 @@ def _format_llm_tool_result(name: str, result: Any, trace_logs: list) -> dict:
 
 
 def _precheck_and_extract_context(user_message: str, token: str, trace_logs: list):
-    msg = user_message.strip()
+    msg = _normalize_guard_text(user_message).strip()
     msg_lower = msg.lower()
     try:
         claims = extract_jwt_claims(token)
@@ -461,7 +545,13 @@ def _prepare_intent_action(msg: str, msg_lower: str, user_role: str, user_name: 
         rec_id = int(m.group(1))
         return None, (f"verify_record_integrity(record_id={rec_id})", "verify_record_integrity", {"record_id": rec_id}, {"rec_id": rec_id})
 
-    if any(w in msg for w in ["审计", "风险", "高风险", "日志", "监控", "拦截", "流水", "谁访问过我的数据"]):
+    # 修复 "高风险病历" / "高风险传染病档案" 误路由至审计日志导致医生 403：
+    # 当消息明确指向病历/档案/检查检索且不含审计/日志/流水/监控/拦截/告警/谁访问等审计词时，跳过审计路由交由病历检索工具处理
+    is_record_query_with_risk = (
+        any(w in msg for w in ["病历", "档案", "检查", "报告", "传染病"])
+        and not any(w in msg for w in ["审计", "日志", "流水", "监控", "拦截", "告警", "谁访问过我的数据", "谁访问"])
+    )
+    if not is_record_query_with_risk and any(w in msg for w in ["审计", "风险", "高风险", "日志", "监控", "拦截", "流水", "谁访问过我的数据"]):
         tool_name = "tool_query_audit_logs"
         if not user_role or not is_tool_allowed_for_role(tool_name, user_role):
             return {
@@ -570,13 +660,17 @@ def _format_intent_tool_result(tool_called: str, method_name: str, tool_result: 
             allergy_line = ""
             if isinstance(clues, list) and len(clues) > 0:
                 allergy_line = f"⚠️ 【隐匿过敏与高危警示线索】: {'；'.join(str(c) for c in clues)}\n"
+            s_text = _guard_soap_field(soap.get("subjective", ""), "【已按合规策略脱敏】")
+            o_text = _guard_soap_field(soap.get("objective", ""), "【已按合规策略脱敏】")
+            a_text = _guard_soap_field(soap.get("assessment", ""), "【安全合规后置拦截】已拦截疑似新疾病确诊结论，仅保留授权既往诊断摘录")
+            p_text = _guard_soap_field(soap.get("plan", ""), "【安全合规后置拦截】已拦截疑似新处方推荐，正式方案须由执业医师开具")
             reply = (
                 f"【SOAP 跨院病程摘要】患者: {d.get('patient_name')} | 授权病历: {d.get('authorized_record_count')} 份\n"
                 f"{allergy_line}"
-                f"* S (主诉): {soap.get('subjective', '')}\n"
-                f"* O (客观): {soap.get('objective', '')}\n"
-                f"* A (评估): {soap.get('assessment', '')}\n"
-                f"* P (计划): {soap.get('plan', '')}\n"
+                f"* S (主诉): {s_text}\n"
+                f"* O (客观): {o_text}\n"
+                f"* A (评估): {a_text}\n"
+                f"* P (计划): {p_text}\n"
                 "合规声明：以上为已授权历史病历客观摘要，不含新诊断与新处方。"
             )
         else:

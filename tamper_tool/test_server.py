@@ -27,6 +27,8 @@ class TestTamperServerSecurity(unittest.TestCase):
             self.assertEqual(resp_ok.get_json(), [])
             sql_executed = mock_cur.execute.call_args[0][0]
             self.assertIn("LIMIT 200", sql_executed)
+            self.assertNotIn("LEFT JOIN medical_files", sql_executed)
+            self.assertIn("LOWER(f.file_name) LIKE '%.pdf'", sql_executed)
             mock_conn.close.assert_called_once()
 
     def test_mutating_endpoints_require_session_token(self):
@@ -65,6 +67,36 @@ class TestTamperServerSecurity(unittest.TestCase):
         )
         expected = hashlib.sha256(expected_raw.encode("utf-8")).hexdigest()
         self.assertEqual(got, expected)
+
+    def test_dns_rebinding_host_and_origin_rejected_with_403(self):
+        resp_bad_host = self.client.get(
+            "/api/records",
+            headers={"Host": "evil.attacker.com:8090", "X-Tamper-Token": server.TAMPER_SESSION_TOKEN},
+        )
+        self.assertEqual(resp_bad_host.status_code, 403, "untrusted Host must be rejected with 403")
+
+        resp_bad_origin = self.client.post(
+            "/api/attack",
+            headers={"Origin": "http://evil.attacker.com", "X-Tamper-Token": server.TAMPER_SESSION_TOKEN},
+        )
+        self.assertEqual(resp_bad_origin.status_code, 403, "untrusted Origin must be rejected with 403")
+
+    def test_tamper_cli_production_guard_no_or_id_1_and_html_escaped_hash(self):
+        import os
+        import inspect
+        import tamper_cli
+
+        rec = {"record_no": "REC-CLI-01", "treatment_plan": "每日<5g & 监测"}
+        self.assertEqual(
+            tamper_cli.compute_hash(rec, "fh123"),
+            server.compute_hash(rec, "fh123"),
+            "tamper_cli.compute_hash must match Go/server HTML-escaped JSON hash",
+        )
+        src = inspect.getsource(tamper_cli)
+        self.assertNotIn("OR id = 1", src, "tamper_cli must not use dangerous OR id = 1 fallback")
+        with patch.dict(os.environ, {"APP_ENV": "production"}):
+            with self.assertRaises(SystemExit):
+                tamper_cli.main()
 
 
 if __name__ == "__main__":

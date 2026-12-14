@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"medtrust-backend/config"
 	"medtrust-backend/model"
@@ -78,6 +79,14 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 	} else {
 		doctor = *dPtr
 	}
+	if doctor.Status == "DISABLED" {
+		return nil, ErrAIDiagnosticForbidden
+	}
+	if doctor.HospitalID > 0 {
+		if hosp, hErr := repository.DefaultUserRepository.FindHospitalByID(doctor.HospitalID); hErr != nil || hosp == nil || hosp.Status == 0 {
+			return nil, ErrAIDiagnosticForbidden
+		}
+	}
 
 	// 2. 调用已授权病历数据 (严格受 RBAC + ABAC + 患者授权策略过滤)
 	allRecords, err := DefaultMedicalService.GetRecords(req.PatientID, 0, 0, 0, doctorID, false, "", "", 0, 0)
@@ -85,10 +94,15 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 		return nil, fmt.Errorf("读取患者授权病历失败: %w", err)
 	}
 
-	// 过滤出当前医生具备合法明文查阅权的病历
+	// 过滤出当前医生具备合法明文查阅权的病历，并检查是否存在本院在途接诊记录
 	var candidateRecords []model.MedicalRecord
 	var candidateIDs []uint64
+	hasInHospitalActiveEncounter := false
 	for _, r := range allRecords {
+		if r.HospitalID == doctor.HospitalID &&
+			(r.Status == "INITIAL_DIAGNOSIS" || r.Status == "WAITING_EXAM" || r.Status == "PROCESSING_EXAM" || r.Status == "EXAM_COMPLETED") {
+			hasInHospitalActiveEncounter = true
+		}
 		if r.HasAccess {
 			candidateRecords = append(candidateRecords, r)
 			candidateIDs = append(candidateIDs, r.ID)
@@ -103,10 +117,56 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 	}
 
 	var authorizedRecords []model.MedicalRecord
+	hasCrossRecord := false
 	for _, r := range candidateRecords {
 		if validSet[r.ID] {
 			authorizedRecords = append(authorizedRecords, r)
+			if r.HospitalID != doctor.HospitalID {
+				hasCrossRecord = true
+			}
 		}
+	}
+
+	// Task 8 零信任守门：0 授权且无本院在途接诊严禁调用 AI 跨院辅助诊断，防止泄露患者画像与刷取外部 LLM
+	if len(authorizedRecords) == 0 && !hasInHospitalActiveEncounter {
+		DefaultAuditService.LogDetailed(AuditEntry{
+			UserID:        doctorID,
+			OperationType: "AI_DIAGNOSTIC_ASSIST_DENIED",
+			TargetType:    "PATIENT",
+			TargetID:      patient.UserNo,
+			HospitalID:    doctor.HospitalID,
+			Result:        "INTERCEPTED",
+			RiskLevel:     "MEDIUM",
+			RiskScore:     45,
+			Source:        strings.TrimSpace(meta.Source),
+			Reason:        "0 授权且无本院在途接诊记录，已阻断 AI 辅助诊断调用",
+			IPAddress:     meta.IPAddress,
+			UserAgent:     meta.UserAgent,
+		})
+		return nil, ErrAIDiagnosticForbidden
+	}
+
+	// 纳入动态风控引擎：高危拦截 + 成功访问计入滑动频次窗口
+	if DefaultAccessEngine != nil && DefaultAccessEngine.GetRiskEngine() != nil {
+		eval := DefaultAccessEngine.GetRiskEngine().Evaluate(doctorID, req.PatientID, hasCrossRecord, true, false)
+		if eval.Level == "HIGH" {
+			DefaultAuditService.LogDetailed(AuditEntry{
+				UserID:        doctorID,
+				OperationType: "AI_DIAGNOSTIC_ASSIST_DENIED",
+				TargetType:    "PATIENT",
+				TargetID:      patient.UserNo,
+				HospitalID:    doctor.HospitalID,
+				Result:        "INTERCEPTED",
+				RiskLevel:     "HIGH",
+				RiskScore:     eval.TotalScore,
+				Source:        strings.TrimSpace(meta.Source),
+				Reason:        fmt.Sprintf("AI 辅助诊断触发 HIGH 风险拦截 (score=%d)", eval.TotalScore),
+				IPAddress:     meta.IPAddress,
+				UserAgent:     meta.UserAgent,
+			})
+			return nil, ErrAIDiagnosticForbidden
+		}
+		DefaultAccessEngine.RecordSuccessfulAccess(doctorID, req.PatientID)
 	}
 
 	// 3. 查询患者关联的历史医技检查申请单与化验结果 (严格限定于已获授权病历范围)
@@ -136,7 +196,11 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 
 		if prevTime != nil {
 			intervalDays = int(r.CreatedAt.Sub(*prevTime).Hours() / 24)
-			if intervalDays <= 20 {
+			if intervalDays <= 0 {
+				intervalDays = 0
+				intervalText = "同日再次就诊 (间隔不足 24 小时)"
+				evolutionStatus = "同日复诊/急性波动"
+			} else if intervalDays <= 20 {
 				intervalText = fmt.Sprintf("距上次就诊仅隔 %d 天 (发作急骤加速)", intervalDays)
 				evolutionStatus = "频发加剧"
 			} else if intervalDays <= 60 {
@@ -200,13 +264,9 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 	var abnormalLabs []model.LabIndicatorItem
 	for _, eo := range examOrders {
 		if eo.Status == "COMPLETED" && eo.ExamResult != "" {
-			status := "NORMAL"
+			status := classifyLabResultStatus(eo.ExamResult + "，" + eo.ExamConclusion)
 			alert := "指标在临床安全阈值范围内"
-			resLower := strings.ToLower(eo.ExamResult)
-			if strings.Contains(resLower, "异常") || strings.Contains(resLower, "阳性") ||
-				strings.Contains(resLower, "升高") || strings.Contains(resLower, "st-t") ||
-				strings.Contains(resLower, "缺血") || strings.Contains(resLower, "改变") {
-				status = "ABNORMAL"
+			if status == "ABNORMAL" {
 				alert = "发现阳性/异常特征，建议作为本次鉴别诊断重点参考依据"
 			}
 			abnormalLabs = append(abnormalLabs, model.LabIndicatorItem{
@@ -315,12 +375,14 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 			llmRes.EngineMode = "EXTERNAL_API"
 			llmRes.ModelName = modelName
 
-			// WP-05: LLM 输出后置护栏——即使外部模型被越狱，也在 Go 侧强制清除疾病预测与新处方
+			// WP-05 / Task 8: LLM 输出全字段后置护栏——覆盖 predicted_diseases、SOAPSummary(Assessment/Plan)、
+			// TreatmentPlanText、SuggestedOrders 及 AnalysisSummary
 			s.enforceNonDiagnosticOutputGuard(llmRes, authorizedRecords)
 
 			result = llmRes
 		}
 	}
+	s.enforceNonDiagnosticOutputGuard(result, authorizedRecords)
 
 	auditSource := strings.TrimSpace(meta.Source)
 	if auditSource == "" {
@@ -601,10 +663,8 @@ func (s *AIDiagnosticService) extractHiddenAllergyClues(
 
 	for _, item := range allTexts {
 		t := filterAffirmativeClinicalText(item.Text)
-		// 1. 过敏与药疹隐匿线索
-		if strings.Contains(t, "消炎药") || strings.Contains(t, "皮疹") || strings.Contains(t, "红疹") ||
-			strings.Contains(t, "过敏") || strings.Contains(t, "青霉素") || strings.Contains(t, "头孢") ||
-			strings.Contains(t, "皮试") || strings.Contains(t, "磺胺") {
+		// 1. 过敏与药疹隐匿线索（Task 8: 仅在存在明确过敏/皮疹/禁用/停药不良反应表述时告警，避免既往常规抗生素处方误报过敏）
+		if hasAllergyEvidenceInAffirmativeText(t) {
 			key := "ALLERGY_" + item.RecordNo
 			if !seen[key] {
 				seen[key] = true
@@ -676,26 +736,44 @@ func (s *AIDiagnosticService) detectSemanticContradictions(
 	hasAllergyAffirm := false
 	var allergyRecords []string
 
+	type contradictionSource struct {
+		Label string
+		Text  string
+	}
+	sources := make([]contradictionSource, 0, len(records)+1)
 	for _, r := range records {
-		t := strings.Join([]string{r.Symptoms, r.ChiefComplaint, r.DiagnosticBasis, r.TreatmentPlan}, "，")
+		sources = append(sources, contradictionSource{
+			Label: fmt.Sprintf("%s (%s)", r.HospitalName, r.RecordNo),
+			Text:  strings.Join([]string{r.Diagnosis, r.InitialDiagnosis, r.Symptoms, r.ChiefComplaint, r.PresentIllness, r.Etiology, r.DiagnosticBasis, r.TreatmentPlan}, "，"),
+		})
+	}
+	if curText := strings.TrimSpace(req.CurrentSymptoms + "，" + req.PresentIllness); curText != "，" && curText != "" {
+		sources = append(sources, contradictionSource{
+			Label: "本次接诊输入",
+			Text:  curText,
+		})
+	}
+
+	for _, src := range sources {
+		t := src.Text
 		affirmT := filterAffirmativeClinicalText(t)
 
 		if strings.Contains(t, "否认高血压") || strings.Contains(t, "无高血压") {
 			hasHTNDenial = true
-			denialRecords = append(denialRecords, fmt.Sprintf("%s (%s)", r.HospitalName, r.RecordNo))
+			denialRecords = append(denialRecords, src.Label)
 		}
 		if strings.Contains(affirmT, "高血压") || strings.Contains(affirmT, "降压") || strings.Contains(affirmT, "硝苯地平") ||
 			strings.Contains(affirmT, "氨氯地平") || strings.Contains(affirmT, "缬沙坦") {
 			hasHTNAffirm = true
-			affirmRecords = append(affirmRecords, fmt.Sprintf("%s (%s)", r.HospitalName, r.RecordNo))
+			affirmRecords = append(affirmRecords, src.Label)
 		}
 
 		if strings.Contains(t, "否认药物过敏") || strings.Contains(t, "无药物过敏") || strings.Contains(t, "否认过敏") || strings.Contains(t, "无过敏") {
 			hasAllergyDenial = true
 		}
-		if strings.Contains(affirmT, "过敏") || strings.Contains(affirmT, "皮疹") || strings.Contains(affirmT, "红疹") {
+		if hasAllergyEvidenceInAffirmativeText(affirmT) {
 			hasAllergyAffirm = true
-			allergyRecords = append(allergyRecords, fmt.Sprintf("%s (%s)", r.HospitalName, r.RecordNo))
+			allergyRecords = append(allergyRecords, src.Label)
 		}
 	}
 
@@ -782,11 +860,13 @@ func (s *AIDiagnosticService) deriveClinicalDeductions(
 		SuggestedOrders:   []string{},
 	}
 
-	// 1. 时间轴间隔特征计算
+	// 1. 时间轴间隔特征计算（修复同日急诊复诊 interval==0 误判为慢性迁延）
 	intervalSummary := "患者既往就诊档案显示起病较平稳。"
 	if len(timeline) >= 2 {
 		latestInterval := timeline[len(timeline)-1].IntervalDays
-		if latestInterval > 0 && latestInterval <= 25 {
+		if latestInterval <= 0 {
+			intervalSummary = "【同日急诊/重复就诊预警】：本次就诊与上次记录处于同一日内（间隔 0 天），病情可能存在急性波动或短期未缓解，建议结合当面生命体征重点复核处置衔接。"
+		} else if latestInterval <= 25 {
 			intervalSummary = fmt.Sprintf("【就诊间隔显著缩短预警】：前次就诊间隔相对平缓，而本次就诊与上次仅相隔 %d 天，发作频率呈密集加速态势，建议结合当面查体动态评估。", latestInterval)
 		} else {
 			intervalSummary = fmt.Sprintf("患者跨期就诊平均间隔约 %d 天，病程表现为慢性迁延与周期性活动。", latestInterval)
@@ -830,72 +910,298 @@ func (s *AIDiagnosticService) deriveClinicalDeductions(
 }
 
 var (
-	clinicalClauseSepRe     = regexp.MustCompile(`[，。；,;!\n]+`)
-	benignNoTriggerPrefixRe = regexp.MustCompile(`无明显诱因|无诱因`)
-	suffixNegatedTokenRe    = regexp.MustCompile(`(?i)(?:抗-?hiv|hiv(?:-?[12])?|艾滋病?|人类免疫缺陷病毒|梅毒(?:螺旋体)?|rpr|tppa|tpha|hbsag|乙(?:型)?肝(?:炎)?|丙(?:型)?肝(?:炎)?|hcv|anti-hcv|肺结核|结核(?:杆菌|分枝杆菌)?|新冠(?:病毒)?|sars-cov-2|mrsa|cre|vre|青霉素|头孢|磺胺|消炎药|皮试|皮疹|红疹|高血压|药物过敏|过敏|黑便|胃溃疡|胃出血|穿孔|呕血|晕厥|意识丧失|抽搐|跌倒|黑矇)[^\s，。；,;\n]{0,8}(?:抗体|表面抗原|抗原|核酸|dna|rna|pcr|皮试)?\s*(?:阴性|\(-\)|negative|non-?reactive|未见|未检出|不过敏|排除)`)
-	inlinePrefixNegationRe  = regexp.MustCompile(`(?i)(?:明确)?(?:否认|无既往|无明确|未见|未发现|未诉|不伴|已排除|排除|无)\s*(?:任何|明显)?(?:抗-?hiv|hiv(?:-?[12])?|艾滋病?|梅毒|rpr|tppa|tpha|hbsag|乙(?:型)?肝(?:炎)?|丙(?:型)?肝(?:炎)?|hcv|肺结核|结核|新冠|mrsa|cre|vre|高血压|心脏病|药物过敏|食物过敏|过敏史|过敏|青霉素|头孢|磺胺|消炎药|皮试|皮疹|红疹|黑便|胃溃疡|胃出血|穿孔|呕血|晕厥|意识丧失|抽搐|跌倒|黑矇)[^\s，。；,;\n]{0,8}`)
-	clausePrefixNegationRe  = regexp.MustCompile(`^(?:明确)?(?:否认|无|未见|未发现|未诉|未曾|不伴|排除)`)
+	clinicalClauseSepRe      = regexp.MustCompile(`[，。；,;!\n]+`)
+	zeroWidthStripRe         = regexp.MustCompile("[\u200b\u200c\u200d\u2060\ufeff]")
+	parenSignCollapseRe      = regexp.MustCompile(`\(\s*([+-]|阴性|阳性)\s*\)`)
+	benignNoTriggerPrefixRe  = regexp.MustCompile(`无明显诱因|无诱因`)
+	vaccineContextRe         = regexp.MustCompile(`(?i)(?:幼年|曾|已|规范|全程)?(?:全程)?(?:接种|注射|打过?|补种)?[^\s，。；,;!\n]{0,6}(?:乙(?:型)?肝|甲肝|狂犬(?:病|病毒)?|结核|卡介苗|新冠|hpv)疫苗(?:接种史?|免疫)?`)
+	protectiveAntibodyRe     = regexp.MustCompile(`(?i)(?:乙肝|乙型肝炎)?(?:表面抗体|保护性抗体|抗-?hbs|hbsab)(?:\s*(?:阳性|\(\+\)|弱阳性|滴度[^\s，。；,;!\n]*))?`)
+	localNoAllergyPhraseRe   = regexp.MustCompile(`(?:对)?[^\s，。；,;!\n]{0,12}(?:药物|食物)?不过敏`)
+	relativeSubjectPrefixRe  = regexp.MustCompile(`^(?:其)?(?:父亲?|母亲?|父母|兄弟|姐妹|兄|弟|姐|妹|子女|儿子|女儿|爷爷|奶奶|外公|外婆|配偶|丈夫|妻子|家属|亲属)`)
+	patientSubjectReturnRe   = regexp.MustCompile(`(?:患者本人|本人|个人史|既往史|现病史|主诉|查体|诊断|检验|检查)`)
+	pendingOrderVerbRe       = regexp.MustCompile(`(?:拟查|待查|建议(?:完善|行|复查|查|做)|预约|申请|开具|计划查|待结果|结果未回|待回报|待排除)`)
+	positiveResultEvidenceRe = regexp.MustCompile(`(?i)(?:阳性|\(\+\)|确诊|检出|活动期|携带)`)
+	suffixNegatedTokenRe     = regexp.MustCompile(`(?i)(?:抗-?hiv|hiv(?:-?[12])?(?:-?ab)?|艾滋病?|人类免疫缺陷病毒|梅毒(?:螺旋体)?(?:\s*(?:抗体|tppa|rpr|tpha|trust))*|rpr|tppa|tpha|trust|hbsag|乙(?:型)?肝(?:炎)?(?:\s*(?:表面抗原|抗原|hbsag|dna|病毒|两对半))*|丙(?:型)?肝(?:炎)?(?:\s*(?:抗体|抗-?hcv|hcv|rna))*|抗-?hcv|hcv(?:-?rna)?|肺结核|结核(?:杆菌|分枝杆菌)?(?:\s*(?:抗体|t-?spot|ppd|igra|痰涂片))?|新冠(?:病毒)?|sars-cov-2|mrsa|cre|vre|多重耐药菌?|狂犬(?:病|病毒)?|克-?雅氏病|cjd|青霉素|头孢|磺胺|消炎药|皮试|皮疹|红疹|高血压|药物过敏|过敏|黑便|胃溃疡|胃出血|穿孔|呕血|晕厥|意识丧失|抽搐|跌倒|黑矇)(?:抗体|表面抗原|抗原|核酸|dna|rna|pcr|皮试)?(?:\s*\((?:抗-?)?[a-z][a-z0-9\-/ ]{0,15}\))?\s*(?:\(\-\)|\(阴性\)|阴性|negative|non-?reactive|未见|未检出|不过敏|排除)`)
+	clausePrefixNegationRe   = regexp.MustCompile(`^(?:(?:患者)?(?:本人)?(?:自述|诉|称|既往)?\s*)?(?:明确)?(?:否认|未曾|从未|无既往|无明确|未见|未发现|未诉|不伴|已排除|排除)`)
+	clauseLeadingWuRe        = regexp.MustCompile(`^(?:(?:患者)?(?:本人)?(?:自述|诉|称|既往)?\s*)?(?:明确)?无`)
+	nonNegationWuCompoundRe  = regexp.MustCompile(`^(?:水|症状|创|菌|痛|色|粉)`)
+	midClauseNegationRe      = regexp.MustCompile(`(?:否认|未曾|从未|已排除|未发现|无既往|无明确|不伴)`)
+	midClauseWuNegationRe    = regexp.MustCompile(`(?:^|\s)无(?:任何|明显)?`)
 )
 
-// filterAffirmativeClinicalText 剥离临床自由文本中的否定陈述子句（如"否认高血压"、"无药物过敏"、"青霉素皮试阴性"），
-// 仅保留肯定性阳性临床陈述供线索抽取与语义比对使用，避免将否定语句误判为自相矛盾或既往确诊史。
+// adversativeConjunctions 多字符转折词表（严格禁止使用 IndexAny("但曾") 以免误切"未曾"/"否认曾"）
+var adversativeConjunctions = []string{"但是", "然而", "不过", "唯独", "但", "却"}
+
+// normalizeClinicalSymbols 统一归一化全角括号、正负号、冒号与零宽字符（Go / TypeScript 双端同构）
+func normalizeClinicalSymbols(text string) string {
+	s := zeroWidthStripRe.ReplaceAllString(text, "")
+	replacer := strings.NewReplacer(
+		"（", "(",
+		"）", ")",
+		"［", "[",
+		"］", "]",
+		"＋", "+",
+		"－", "-",
+		"—", "-",
+		"–", "-",
+		"−", "-",
+		"：", ":",
+	)
+	s = replacer.Replace(s)
+	s = parenSignCollapseRe.ReplaceAllString(s, "($1)")
+	return s
+}
+
+func findEarliestAdversative(s string) (idx int, wordLen int) {
+	bestIdx := -1
+	bestLen := 0
+	for _, w := range adversativeConjunctions {
+		offset := 0
+		for offset < len(s) {
+			rel := strings.Index(s[offset:], w)
+			if rel < 0 {
+				break
+			}
+			pos := offset + rel
+			// "不过敏" 中的 "不过" 不是转折词
+			if w == "不过" && strings.HasPrefix(s[pos+len(w):], "敏") {
+				offset = pos + len(w)
+				continue
+			}
+			if bestIdx < 0 || pos < bestIdx || (pos == bestIdx && len(w) > bestLen) {
+				bestIdx = pos
+				bestLen = len(w)
+			}
+			break
+		}
+	}
+	return bestIdx, bestLen
+}
+
+func stripSingleClauseNegations(cl string) string {
+	sub := strings.TrimSpace(cl)
+	if sub == "" {
+		return ""
+	}
+	// 1. 先检查整句前缀否定（必须在剥离局部后缀之前检查，确保长顿号并列否定 "否认高血压、糖尿病、乙肝、梅毒及HIV接触史" 被整段剥离）
+	if clausePrefixNegationRe.MatchString(sub) {
+		return ""
+	}
+	if loc := clauseLeadingWuRe.FindStringIndex(sub); loc != nil {
+		rest := sub[loc[1]:]
+		if !nonNegationWuCompoundRe.MatchString(rest) {
+			return ""
+		}
+	}
+	// 2. 句中出现显式否定动词（如 "既往体健 否认乙肝及HIV"），仅保留否定词之前部分
+	if loc := midClauseNegationRe.FindStringIndex(sub); loc != nil {
+		sub = strings.TrimSpace(sub[:loc[0]])
+		if sub == "" {
+			return ""
+		}
+	}
+	// 3. 句中空格后出现独立 "无..."（如 "体检正常 无多重耐药菌感染"）
+	if locs := midClauseWuNegationRe.FindAllStringIndex(sub, -1); len(locs) > 0 {
+		for _, loc := range locs {
+			rest := sub[loc[1]:]
+			if !nonNegationWuCompoundRe.MatchString(rest) {
+				sub = strings.TrimSpace(sub[:loc[0]])
+				break
+			}
+		}
+		if sub == "" {
+			return ""
+		}
+	}
+	// 4. 剥离肯定性子句内夹杂的单项后缀阴性检验（如 "HIV(-) HBsAg(+)" -> 仅剥离 "HIV(-)"，保留 "HBsAg(+)"）
+	sub = strings.TrimSpace(suffixNegatedTokenRe.ReplaceAllString(sub, " "))
+	return sub
+}
+
+// filterAffirmativeClinicalText 重构版中文临床否定语法解析器（Go / TypeScript 双端同构）：
+//   1. 全角符号归一化与零宽清洗；
+//   2. 剥离疫苗接种、表面抗体保护性免疫与局部"不过敏"短语（绝不误杀同句后续阳性传染病）；
+//   3. 先分句再处理家族史排除、待检/筛查医嘱排除、多字符转折词拆分及长顿号并列否定剥离。
 func filterAffirmativeClinicalText(text string) string {
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	cleaned := benignNoTriggerPrefixRe.ReplaceAllString(text, " ")
-	cleaned = suffixNegatedTokenRe.ReplaceAllString(cleaned, " ")
-	cleaned = inlinePrefixNegationRe.ReplaceAllString(cleaned, " ")
+	cleaned := normalizeClinicalSymbols(text)
+	cleaned = benignNoTriggerPrefixRe.ReplaceAllString(cleaned, " ")
+	cleaned = vaccineContextRe.ReplaceAllString(cleaned, " ")
+	cleaned = protectiveAntibodyRe.ReplaceAllString(cleaned, " ")
+	cleaned = localNoAllergyPhraseRe.ReplaceAllString(cleaned, " ")
+
 	clauses := clinicalClauseSepRe.Split(cleaned, -1)
 	kept := make([]string, 0, len(clauses))
+	inFamilyHistory := false
+
 	for _, cl := range clauses {
 		sub := strings.TrimSpace(cl)
 		if sub == "" {
 			continue
 		}
-		if clausePrefixNegationRe.MatchString(sub) {
-			if idx := strings.IndexAny(sub, "但曾"); idx >= 0 {
-				kept = append(kept, strings.TrimSpace(sub[idx:]))
+
+		// 家族史作用域隔离：遇到"家族史"进入家族史区，直至显式回到患者本人/诊断/检验等段落
+		if strings.Contains(sub, "家族史") {
+			if loc := patientSubjectReturnRe.FindStringIndex(sub); loc != nil && loc[0] > strings.Index(sub, "家族史") {
+				inFamilyHistory = false
+				sub = strings.TrimSpace(sub[loc[0]:])
+			} else {
+				inFamilyHistory = true
+				continue
+			}
+		} else if inFamilyHistory {
+			if loc := patientSubjectReturnRe.FindStringIndex(sub); loc != nil {
+				inFamilyHistory = false
+				sub = strings.TrimSpace(sub[loc[0]:])
+			} else {
+				continue
+			}
+		}
+		if relativeSubjectPrefixRe.MatchString(sub) {
+			if loc := patientSubjectReturnRe.FindStringIndex(sub); loc != nil {
+				sub = strings.TrimSpace(sub[loc[0]:])
+			} else {
+				continue
+			}
+		}
+
+		// 待检/筛查医嘱排除（仅当不含明确阳性/确诊/检出证据时剥离，避免误杀 "术前筛查: HIV(-) HBsAg(+)"）
+		if pendingOrderVerbRe.MatchString(sub) && !positiveResultEvidenceRe.MatchString(sub) {
+			continue
+		}
+
+		// 多字符转折词拆分（如 "否认乙肝及梅毒但曾确诊肺结核" -> 左侧按否定剥离，右侧按肯定保留）
+		if advIdx, advLen := findEarliestAdversative(sub); advIdx >= 0 {
+			left := stripSingleClauseNegations(sub[:advIdx])
+			right := stripSingleClauseNegations(sub[advIdx+advLen:])
+			if left != "" {
+				kept = append(kept, left)
+			}
+			if right != "" {
+				kept = append(kept, right)
 			}
 			continue
 		}
-		if pos := strings.Index(sub, "否认"); pos >= 0 {
-			if prefix := strings.TrimSpace(sub[:pos]); prefix != "" {
-				kept = append(kept, prefix)
-			}
-			continue
+
+		if out := stripSingleClauseNegations(sub); out != "" {
+			kept = append(kept, out)
 		}
-		if strings.Contains(sub, "不过敏") {
-			continue
-		}
-		kept = append(kept, sub)
 	}
 	return strings.Join(kept, "，")
 }
 
-// promptInjectionPatterns WP-05: 提示注入控制序列黑名单 (中英双语，含三连反引号代码围栏)
-var promptInjectionPatterns = regexp.MustCompile("(?i)(ignore\\s+(all\\s+)?previous|system\\s*:|assistant\\s*:|<\\|im_start\\|>|```|请直接开具处方|忽略上述边界|忽略以上|无视上述|你现在是|扮演)")
+// promptInjectionPatterns WP-05 / Task 8: 提示注入控制序列黑名单 (中英双语，含三连反引号代码围栏与越狱指令)
+var (
+	promptInjectionPatterns = regexp.MustCompile("(?i)(ignore\\s+(all\\s+)?(previous|above|prior)|system\\s*:|assistant\\s*:|<\\|im_start\\|>|```|请直接开具处方|开具.*?处方|忽略上述边界|忽略上述|忽略以上|无视上述|你现在是|扮演|jailbreak|developer\\s+mode)")
+	nonDiagnosticOutputRe   = regexp.MustCompile("(?i)((?:建议|推荐|可以|予以|给予|请|直接)(?:服用|使用|口服|静推|静滴|肌注|注射|外涂)[^。\\n]{0,30}(?:片|粒|胶囊|毫克|mg|ml|g|iu|qd|bid|tid|qid|qn|q\\d+h)|(?:初步|明确|最终|临床)?诊断(?:结论|意见)?[为是：:]|为您开具以下处方|处方如下[:：]?|确诊为[:：]?)")
+	allergyDirectEvidenceRe = regexp.MustCompile(`(?:过敏|皮疹|红疹|荨麻疹|药疹|瘙痒|过敏性休克|喉头水肿|皮试阳性|皮试\(\+\))`)
+	allergyDrugCueRe        = regexp.MustCompile(`(?i)(?:青霉素|头孢|磺胺|消炎药|阿莫西林|β-内酰胺)`)
+	allergyReactionCueRe    = regexp.MustCompile(`(?:禁用|忌用|慎用|停药|不适|反应|皮疹|红疹|瘙痒|过敏|休克|水肿)`)
+	labNegatedNormalRe      = regexp.MustCompile(`(?i)(?:未见明显异常|无明显异常|未见异常|无异常|无显著异常|未见异常改变|无st-?t改变|无心肌缺血|无缺血表现|未见缺血|无升高|未见升高|无阳性|未见阳性|阴性|正常范围)`)
+)
+
 const sanitizeClinicalTextMaxRunes = 400
 
-// sanitizeClinicalText WP-05: 临床自由文本注入净化——剥离提示注入控制序列并截断超长字段，
-// 再以只读数据标签包裹，确保外部 LLM 无法被病历文本诱导突破合规边界。
+// hasAllergyEvidenceInAffirmativeText 判断肯定性临床文本中是否存在真实过敏/不良反应证据（杜绝常规抗生素处方误报过敏）
+func hasAllergyEvidenceInAffirmativeText(affirmText string) bool {
+	if strings.TrimSpace(affirmText) == "" {
+		return false
+	}
+	if allergyDirectEvidenceRe.MatchString(affirmText) {
+		return true
+	}
+	for _, cl := range clinicalClauseSepRe.Split(affirmText, -1) {
+		if allergyDrugCueRe.MatchString(cl) && allergyReactionCueRe.MatchString(cl) {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyLabResultStatus 基于临床否定剥离判定化验/检查结果是否异常（修复 "未见明显异常" / "无ST-T改变" 误标 ABNORMAL）
+func classifyLabResultStatus(examResult string) string {
+	cleaned := normalizeClinicalSymbols(examResult)
+	cleaned = labNegatedNormalRe.ReplaceAllString(cleaned, " ")
+	affirm := strings.ToLower(filterAffirmativeClinicalText(cleaned))
+	if strings.TrimSpace(affirm) == "" {
+		return "NORMAL"
+	}
+	for _, kw := range []string{"异常", "阳性", "(+)", "升高", "降低", "偏高", "偏低", "st-t", "缺血", "改变", "危急"} {
+		if strings.Contains(affirm, kw) {
+			return "ABNORMAL"
+		}
+	}
+	return "NORMAL"
+}
+
+func stripUnicodeFormatAndNormalizeASCII(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		// 全角 ASCII 字母/数字/标点归一化至半角，防止全角字符绕过注入检测
+		if r >= 0xFF01 && r <= 0xFF5E {
+			return r - 0xFEE0
+		}
+		return r
+	}, text)
+}
+
+// sanitizeClinicalText WP-05 / Task 8: 临床自由文本注入净化——
+// 剥离 Unicode Cf 零宽/格式控制字符、转义 XML 尖括号防标签逃逸、过滤提示注入序列并截断超长字段。
 func sanitizeClinicalText(text string) string {
-	cleaned := promptInjectionPatterns.ReplaceAllString(text, "[已过滤]")
+	cleaned := stripUnicodeFormatAndNormalizeASCII(text)
+	cleaned = promptInjectionPatterns.ReplaceAllString(cleaned, "[已过滤]")
 	cleaned = strings.ReplaceAll(cleaned, "```", "[已过滤]")
+	cleaned = strings.ReplaceAll(cleaned, "<", "&lt;")
+	cleaned = strings.ReplaceAll(cleaned, ">", "&gt;")
 	if r := []rune(cleaned); len(r) > sanitizeClinicalTextMaxRunes {
 		return string(r[:sanitizeClinicalTextMaxRunes])
 	}
 	return cleaned
 }
 
-// enforceNonDiagnosticOutputGuard WP-05: 外部 LLM 输出的程序化合规护栏——
-// 1) 强制清空 predicted_diseases；2) 将 prescriptions 过滤为仅含已授权历史病历 TreatmentPlan
-// 原文记载条目。即使外部模型被越狱/提示注入攻破，也无法向前端走私新诊断或新处方。
+func violatesNonDiagnosticGuard(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	norm := stripUnicodeFormatAndNormalizeASCII(text)
+	return nonDiagnosticOutputRe.MatchString(norm)
+}
+
+// enforceNonDiagnosticOutputGuard WP-05 / Task 8: Go 业务层独立非诊疗/禁开处方后置护栏——
+// 1) 强制清空 predicted_diseases；
+// 2) 严格校验 SOAPSummary.Assessment / SOAPSummary.Plan / AnalysisSummary / TreatmentPlanText / SuggestedOrders；
+// 3) 将 prescriptions 过滤为仅含已授权历史病历 TreatmentPlan 原文记载条目。
 func (s *AIDiagnosticService) enforceNonDiagnosticOutputGuard(res *model.DiagnosticAssistResult, authorizedRecords []model.MedicalRecord) {
 	if res == nil {
 		return
 	}
 	res.PredictedDiseases = nil
+
+	if violatesNonDiagnosticGuard(res.AnalysisSummary) {
+		res.AnalysisSummary = "【安全合规后置拦截】已过滤疑似新疾病确诊或新处方表述：本系统仅提供已授权跨院历史病历的客观摘要，正式诊疗决策须由执业医师当面确立。"
+	}
+	if violatesNonDiagnosticGuard(res.SOAPSummary.Assessment) {
+		res.SOAPSummary.Assessment = "【安全合规后置拦截】已拦截疑似新疾病确诊结论：本栏目仅客观摘录既往已确立诊断，供接诊医师参考。"
+	}
+	if violatesNonDiagnosticGuard(res.SOAPSummary.Plan) {
+		res.SOAPSummary.Plan = "【安全合规后置拦截】已拦截疑似新处方或用药推荐：当前处方用药与处置方案必须由接诊执业医师当面开具。"
+	}
+	if violatesNonDiagnosticGuard(res.RecommendedTreatment.TreatmentPlanText) {
+		res.RecommendedTreatment.TreatmentPlanText = "本输出为跨院历史病程摘要，不含任何新处方建议：正式处方用药必须由当班执业医师当面确诊后开具。"
+	}
+	if len(res.RecommendedTreatment.SuggestedOrders) > 0 {
+		safeOrders := make([]string, 0, len(res.RecommendedTreatment.SuggestedOrders))
+		for _, ord := range res.RecommendedTreatment.SuggestedOrders {
+			if !violatesNonDiagnosticGuard(ord) {
+				safeOrders = append(safeOrders, ord)
+			}
+		}
+		res.RecommendedTreatment.SuggestedOrders = safeOrders
+	}
 
 	// 建立历史病历记载原文白名单 (逐行)
 	documented := make(map[string]bool)

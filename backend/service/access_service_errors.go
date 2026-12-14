@@ -60,6 +60,8 @@ var (
 	ErrEncounterAlreadyCompleted = errors.New("状态冲突：该就诊病历已完成终审归档并锚定上链，严禁重复覆写")
 	// ErrInvalidRestrictionTarget 解除医生限制操作目标非法（非 RESTRICTED 执业医生）
 	ErrInvalidRestrictionTarget = errors.New("权限拦截：仅允许解除处于受限 (RESTRICTED) 状态的执业医生限制，禁止解封停用 (DISABLED) 或非医生账号")
+	// ErrAIDiagnosticForbidden 0 授权且无本院在途接诊，或账号受限/高危拦截 AI 跨院辅助诊断
+	ErrAIDiagnosticForbidden = errors.New("零信任权限拦截：您尚未取得该患者的有效病历授权且无本院在途接诊记录，禁止调用 AI 跨院辅助诊断")
 )
 
 // ClampAuthDays 将请求的授权天数规范化到 [1, MaxAuthDays]。

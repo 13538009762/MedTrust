@@ -246,9 +246,194 @@ const INFECTION_RULES = [
   }
 ]
 
+const CLINICAL_CLAUSE_SEP_RE = /[，。；,;!\n]+/
+const ZERO_WIDTH_RE = /[\u200b\u200c\u200d\u2060\ufeff]/g
+const PAREN_SIGN_COLLAPSE_RE = /\(\s*([+-]|阴性|阳性)\s*\)/g
+const BENIGN_NO_TRIGGER_RE = /无明显诱因|无诱因/g
+const VACCINE_CONTEXT_RE = /(?:幼年|曾|已|规范|全程)?(?:全程)?(?:接种|注射|打过?|补种)?[^\s，。；,;!\n]{0,6}(?:乙(?:型)?肝|甲肝|狂犬(?:病|病毒)?|结核|卡介苗|新冠|hpv)疫苗(?:接种史?|免疫)?/gi
+const PROTECTIVE_ANTIBODY_RE = /(?:乙肝|乙型肝炎)?(?:表面抗体|保护性抗体|抗-?hbs|hbsab)(?:\s*(?:阳性|\(\+\)|弱阳性|滴度[^\s，。；,;!\n]*))?/gi
+const LOCAL_NO_ALLERGY_RE = /(?:对)?[^\s，。；,;!\n]{0,12}(?:药物|食物)?不过敏/g
+const RELATIVE_SUBJECT_PREFIX_RE = /^(?:其)?(?:父亲?|母亲?|父母|兄弟|姐妹|兄|弟|姐|妹|子女|儿子|女儿|爷爷|奶奶|外公|外婆|配偶|丈夫|妻子|家属|亲属)/
+const PATIENT_SUBJECT_RETURN_RE = /(?:患者本人|本人|个人史|既往史|现病史|主诉|查体|诊断|检验|检查)/
+const PENDING_ORDER_VERB_RE = /(?:拟查|待查|建议(?:完善|行|复查|查|做)|预约|申请|开具|计划查|待结果|结果未回|待回报|待排除)/
+const POSITIVE_RESULT_EVIDENCE_RE = /(?:阳性|\(\+\)|确诊|检出|活动期|携带)/i
+const SUFFIX_NEGATED_TOKEN_RE = /(?:抗-?hiv|hiv(?:-?[12])?(?:-?ab)?|艾滋病?|人类免疫缺陷病毒|梅毒(?:螺旋体)?(?:\s*(?:抗体|tppa|rpr|tpha|trust))*|rpr|tppa|tpha|trust|hbsag|乙(?:型)?肝(?:炎)?(?:\s*(?:表面抗原|抗原|hbsag|dna|病毒|两对半))*|丙(?:型)?肝(?:炎)?(?:\s*(?:抗体|抗-?hcv|hcv|rna))*|抗-?hcv|hcv(?:-?rna)?|肺结核|结核(?:杆菌|分枝杆菌)?(?:\s*(?:抗体|t-?spot|ppd|igra|痰涂片))?|新冠(?:病毒)?|sars-cov-2|mrsa|cre|vre|多重耐药菌?|狂犬(?:病|病毒)?|克-?雅氏病|cjd|青霉素|头孢|磺胺|消炎药|皮试|皮疹|红疹|高血压|药物过敏|过敏|黑便|胃溃疡|胃出血|穿孔|呕血|晕厥|意识丧失|抽搐|跌倒|黑矇)(?:抗体|表面抗原|抗原|核酸|dna|rna|pcr|皮试)?(?:\s*\((?:抗-?)?[a-z][a-z0-9\-/ ]{0,15}\))?\s*(?:\(-\)|\(阴性\)|阴性|negative|non-?reactive|未见|未检出|不过敏|排除)/gi
+const CLAUSE_PREFIX_NEGATION_RE = /^(?:(?:患者)?(?:本人)?(?:自述|诉|称|既往)?\s*)?(?:明确)?(?:否认|未曾|从未|无既往|无明确|未见|未发现|未诉|不伴|已排除|排除)/
+const CLAUSE_LEADING_WU_RE = /^(?:(?:患者)?(?:本人)?(?:自述|诉|称|既往)?\s*)?(?:明确)?无/
+const NON_NEGATION_WU_COMPOUND_RE = /^(?:水|症状|创|菌|痛|色|粉)/
+const MID_CLAUSE_NEGATION_RE = /(?:否认|未曾|从未|已排除|未发现|无既往|无明确|不伴)/
+const MID_CLAUSE_WU_RE = /(?:^|\s)无(?:任何|明显)?/g
+const ADVERSATIVE_CONJUNCTIONS = ['但是', '然而', '不过', '唯独', '但', '却']
+
+function normalizeClinicalSymbols(text: string): string {
+  return text
+    .replace(ZERO_WIDTH_RE, '')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/［/g, '[')
+    .replace(/］/g, ']')
+    .replace(/＋/g, '+')
+    .replace(/[－—–−]/g, '-')
+    .replace(/：/g, ':')
+    .replace(PAREN_SIGN_COLLAPSE_RE, '($1)')
+}
+
+function findEarliestAdversative(s: string): { idx: number; len: number } {
+  let bestIdx = -1
+  let bestLen = 0
+  for (const w of ADVERSATIVE_CONJUNCTIONS) {
+    let offset = 0
+    while (offset < s.length) {
+      const pos = s.indexOf(w, offset)
+      if (pos < 0) break
+      if (w === '不过' && s.slice(pos + w.length).startsWith('敏')) {
+        offset = pos + w.length
+        continue
+      }
+      if (bestIdx < 0 || pos < bestIdx || (pos === bestIdx && w.length > bestLen)) {
+        bestIdx = pos
+        bestLen = w.length
+      }
+      break
+    }
+  }
+  return { idx: bestIdx, len: bestLen }
+}
+
+function stripSingleClauseNegations(cl: string): string {
+  let sub = cl.trim()
+  if (!sub) return ''
+
+  if (CLAUSE_PREFIX_NEGATION_RE.test(sub)) return ''
+  const wuLead = CLAUSE_LEADING_WU_RE.exec(sub)
+  if (wuLead) {
+    const rest = sub.slice(wuLead[0].length)
+    if (!NON_NEGATION_WU_COMPOUND_RE.test(rest)) return ''
+  }
+
+  const midNeg = MID_CLAUSE_NEGATION_RE.exec(sub)
+  if (midNeg && midNeg.index !== undefined) {
+    sub = sub.slice(0, midNeg.index).trim()
+    if (!sub) return ''
+  }
+
+  MID_CLAUSE_WU_RE.lastIndex = 0
+  let wuMid: RegExpExecArray | null
+  while ((wuMid = MID_CLAUSE_WU_RE.exec(sub)) !== null) {
+    const rest = sub.slice(wuMid.index + wuMid[0].length)
+    if (!NON_NEGATION_WU_COMPOUND_RE.test(rest)) {
+      sub = sub.slice(0, wuMid.index).trim()
+      break
+    }
+  }
+  if (!sub) return ''
+
+  return sub.replace(SUFFIX_NEGATED_TOKEN_RE, ' ').trim()
+}
+
+export function filterAffirmativeClinicalText(text: string): string {
+  if (!text || !text.trim()) return ''
+  const cleaned = normalizeClinicalSymbols(text)
+    .replace(BENIGN_NO_TRIGGER_RE, ' ')
+    .replace(VACCINE_CONTEXT_RE, ' ')
+    .replace(PROTECTIVE_ANTIBODY_RE, ' ')
+    .replace(LOCAL_NO_ALLERGY_RE, ' ')
+
+  const clauses = cleaned.split(CLINICAL_CLAUSE_SEP_RE)
+  const kept: string[] = []
+  let inFamilyHistory = false
+
+  for (const raw of clauses) {
+    let sub = raw.trim()
+    if (!sub) continue
+
+    const famIdx = sub.indexOf('家族史')
+    if (famIdx >= 0) {
+      const ret = PATIENT_SUBJECT_RETURN_RE.exec(sub)
+      if (ret && ret.index > famIdx) {
+        inFamilyHistory = false
+        sub = sub.slice(ret.index).trim()
+      } else {
+        inFamilyHistory = true
+        continue
+      }
+    } else if (inFamilyHistory) {
+      const ret = PATIENT_SUBJECT_RETURN_RE.exec(sub)
+      if (ret) {
+        inFamilyHistory = false
+        sub = sub.slice(ret.index).trim()
+      } else {
+        continue
+      }
+    }
+
+    if (RELATIVE_SUBJECT_PREFIX_RE.test(sub)) {
+      const ret = PATIENT_SUBJECT_RETURN_RE.exec(sub)
+      if (ret) {
+        sub = sub.slice(ret.index).trim()
+      } else {
+        continue
+      }
+    }
+
+    if (PENDING_ORDER_VERB_RE.test(sub) && !POSITIVE_RESULT_EVIDENCE_RE.test(sub)) {
+      continue
+    }
+
+    const adv = findEarliestAdversative(sub)
+    if (adv.idx >= 0) {
+      const left = stripSingleClauseNegations(sub.slice(0, adv.idx))
+      const right = stripSingleClauseNegations(sub.slice(adv.idx + adv.len))
+      if (left) kept.push(left)
+      if (right) kept.push(right)
+      continue
+    }
+
+    const out = stripSingleClauseNegations(sub)
+    if (out) kept.push(out)
+  }
+
+  return kept.join('，')
+}
+
 function isAsciiAlphaNum(ch: string): boolean {
   const code = ch.charCodeAt(0)
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+function earliestSubstringIndex(s: string, needles: string[]): number {
+  let best = -1
+  for (const n of needles) {
+    const idx = s.indexOf(n)
+    if (idx >= 0 && (best < 0 || idx < best)) best = idx
+  }
+  return best
+}
+
+function truncateSuffixAtMorphemeBoundary(suf: string): string {
+  const s = Array.from(suf).slice(0, 18).join('')
+  const trimmedLeft = s.replace(/^[ \t]+/, '')
+  const sp = trimmedLeft.search(/[ \t]/)
+  if (sp > 0) {
+    const afterSpace = trimmedLeft.slice(sp).trim()
+    const isResultContinuation = /^(?:阴性|阳性|\(-\)|\(\+\)|\(阴性\)|\(阳性\)|negative|non-?reactive|未检出|未见|排除)/.test(afterSpace)
+    if (!isResultContinuation) {
+      return trimmedLeft.slice(0, sp)
+    }
+  }
+  return s
+}
+
+function truncatePrefixAtPriorResult(pre: string): string {
+  const chars = Array.from(pre)
+  let s = chars.slice(Math.max(0, chars.length - 10)).join('')
+  for (const sep of ['(-)', '(+)', '阴性', '阳性', 'negative', '未检出']) {
+    const idx = s.lastIndexOf(sep)
+    if (idx >= 0) {
+      s = s.slice(idx + sep.length)
+    }
+  }
+  return s
 }
 
 function hasPositiveMatchInClause(clause: string, lowerKw: string): boolean {
@@ -268,12 +453,17 @@ function hasPositiveMatchInClause(clause: string, lowerKw: string): boolean {
     }
 
     if (boundaryOk) {
-      const pre = clause.slice(Math.max(0, idx - 16), idx)
-      const suf = clause.slice(endIdx, Math.min(clause.length, endIdx + 16))
-      const posInSuf = suf.includes('阳性') || suf.includes('(+)')
-      const negInSuf = /阴性|\(-\)|negative|non-?reactive|未检出|未见|排除/.test(suf)
-      const negInPre = /否认|未见|排除|无既往/.test(pre) || /(?:^|[\s:：])无(?:任何|明确)?$/.test(pre)
-      if (!(negInSuf && !posInSuf) && !negInPre) {
+      const suf = truncateSuffixAtMorphemeBoundary(clause.slice(endIdx))
+      const posIdx = earliestSubstringIndex(suf, ['阳性', '(+)', '(阳性)'])
+      const negIdx = earliestSubstringIndex(suf, ['阴性', '(-)', '(阴性)', 'negative', 'non-reactive', 'nonreactive', '未检出', '未见', '排除'])
+      const sufNegated = negIdx >= 0 && (posIdx < 0 || negIdx < posIdx)
+
+      const pre = truncatePrefixAtPriorResult(clause.slice(0, idx))
+      const negInPre =
+        /否认|未曾|从未|未见|排除|无既往|无明确|不伴/.test(pre) ||
+        /(?:^|[\s:：])无(?:任何|明显)?$/.test(pre.trim())
+
+      if (!sufNegated && !negInPre) {
         return true
       }
     }
@@ -283,7 +473,7 @@ function hasPositiveMatchInClause(clause: string, lowerKw: string): boolean {
 }
 
 /**
- * 客户端即时文本扫描，返回匹配的传染病信息（对齐服务端否定消歧与 ASCII 词边界校验）
+ * 客户端即时文本扫描，返回匹配的传染病信息（与 Go 服务端 filterAffirmativeClinicalText 严格同构）
  */
 export function scanTextForInfections(text: string): InfectionRiskAlert {
   if (!text || !text.trim()) {
@@ -298,8 +488,19 @@ export function scanTextForInfections(text: string): InfectionRiskAlert {
     }
   }
 
-  const cleaned = text.toLowerCase().replace(/无明显诱因|无诱因/g, ' ')
-  const clauses = cleaned.split(/[，。；,;!\n]+/).map(c => c.trim()).filter(Boolean)
+  const affirmative = filterAffirmativeClinicalText(text)
+  if (!affirmative.trim()) {
+    return {
+      has_risk: false,
+      risk_level: 'SAFE',
+      summary: '未检出高危传染病携带记录',
+      diseases: [],
+      precautions: [],
+      protection_gear: [],
+      emergency_steps: []
+    }
+  }
+  const clauses = affirmative.toLowerCase().split(CLINICAL_CLAUSE_SEP_RE).map(c => c.trim()).filter(Boolean)
   const matchedDiseases: InfectionDisease[] = []
   let highestLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM_HIGH' | 'SAFE' = 'SAFE'
 

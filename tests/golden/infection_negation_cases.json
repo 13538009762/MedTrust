@@ -1,0 +1,130 @@
+[
+  {
+    "id": "G01_long_conjunction_denial",
+    "description": "长并列顿号否定：否认高血压、糖尿病、乙肝、梅毒及HIV接触史",
+    "text": "既往体健，否认高血压、糖尿病、乙肝、梅毒及HIV接触史，无输血史",
+    "expect_has_risk": false,
+    "expect_diseases_contains": [],
+    "forbid_diseases_contains": ["乙型病毒性肝炎", "梅毒", "艾滋病"]
+  },
+  {
+    "id": "G02_weiceng_negation",
+    "description": "“未曾”前缀否定：患者自述未曾感染HIV与肺结核",
+    "text": "患者自述未曾感染HIV，未曾患肺结核或丙型肝炎",
+    "expect_has_risk": false,
+    "expect_diseases_contains": [],
+    "forbid_diseases_contains": ["艾滋病", "肺结核", "丙型病毒性肝炎"]
+  },
+  {
+    "id": "G03_fullwidth_negative_parens",
+    "description": "全角括号阴性符号：HIV（-）、HBsAg（－）、TPPA（阴性）",
+    "text": "术前四项检查：HIV（-），HBsAg（－），抗-HCV（-），梅毒TPPA（阴性）",
+    "expect_has_risk": false,
+    "expect_diseases_contains": [],
+    "forbid_diseases_contains": ["艾滋病", "乙型病毒性肝炎", "丙型病毒性肝炎", "梅毒"]
+  },
+  {
+    "id": "G04_adjacent_cross_neg_pos",
+    "description": "邻近交叉阴阳性：HIV(-) HBsAg(+) 仅报HBV不误报HIV",
+    "text": "术前筛查：HIV(-) HBsAg(+)",
+    "expect_has_risk": true,
+    "expect_diseases_contains": ["乙型病毒性肝炎"],
+    "forbid_diseases_contains": ["艾滋病"]
+  },
+  {
+    "id": "G05_adjacent_cross_pos_neg",
+    "description": "邻近交叉阳阴性：HIV(+) HBsAg(-) 仅报HIV不误报HBV/HCV",
+    "text": "急诊检验回报：HIV(+) HBsAg(-) 抗-HCV(-)",
+    "expect_has_risk": true,
+    "expect_diseases_contains": ["艾滋病"],
+    "forbid_diseases_contains": ["乙型病毒性肝炎", "丙型病毒性肝炎"]
+  },
+  {
+    "id": "G06_allergy_neg_mixed_positive",
+    "description": "“不过敏”同句混排阳性传染病：青霉素不过敏 既往确诊HIV阳性",
+    "text": "青霉素不过敏 既往确诊HIV阳性 规律服药",
+    "expect_has_risk": true,
+    "expect_diseases_contains": ["艾滋病"],
+    "forbid_diseases_contains": []
+  },
+  {
+    "id": "G07_compound_denial_then_adversative_tb_and_syphilis",
+    "description": "复合否定+多字符转折词“但”+“不过敏”后接TPPA阳性",
+    "text": "否认高血压、糖尿病、乙肝及HIV接触史，但3年前确诊活动性肺结核；青霉素不过敏 既往TPPA阳性",
+    "expect_has_risk": true,
+    "expect_diseases_contains": ["肺结核", "梅毒"],
+    "forbid_diseases_contains": ["乙型病毒性肝炎", "艾滋病"]
+  },
+  {
+    "id": "G08_indexany_ceng_false_positive_trap",
+    "description": "防 IndexAny(\"但曾\") 误切“曾”字：否认曾感染乙肝及丙肝",
+    "text": "否认曾感染乙肝及丙肝，未曾接触肺结核患者",
+    "expect_has_risk": false,
+    "expect_diseases_contains": [],
+    "forbid_diseases_contains": ["乙型病毒性肝炎", "丙型病毒性肝炎", "肺结核"]
+  },
+  {
+    "id": "G09_adversative_multichar_danshi",
+    "description": "多字符转折词“但是”后跟真实阳性丙肝",
+    "text": "否认乙肝及梅毒病史，但是2024年外院确诊慢性丙肝感染",
+    "expect_has_risk": true,
+    "expect_diseases_contains": ["丙型病毒性肝炎"],
+    "forbid_diseases_contains": ["乙型病毒性肝炎", "梅毒"]
+  },
+  {
+    "id": "G10_hbv_vaccine_and_surface_antibody",
+    "description": "乙肝疫苗接种史与表面抗体(抗-HBs)阳性属于保护性免疫，不误报HBV携带",
+    "text": "幼年全程接种乙肝疫苗，体检示乙肝表面抗体阳性，抗-HBs(+)，乙肝表面抗原阴性",
+    "expect_has_risk": false,
+    "expect_diseases_contains": [],
+    "forbid_diseases_contains": ["乙型病毒性肝炎"]
+  },
+  {
+    "id": "G11_family_history_exclusion",
+    "description": "家族史排除：父母有乙肝/肺结核，患者本人否认传染病史",
+    "text": "家族史：父亲有慢性乙肝病史，母亲20年前患肺结核；患者本人否认肝炎、结核及HIV感染史",
+    "expect_has_risk": false,
+    "expect_diseases_contains": [],
+    "forbid_diseases_contains": ["乙型病毒性肝炎", "肺结核", "艾滋病"]
+  },
+  {
+    "id": "G12_pending_screening_order_text",
+    "description": "待检/筛查医嘱表述不触发阳性告警",
+    "text": "拟查术前四项（HIV、乙肝、丙肝、梅毒）排查，建议完善肺结核筛查，待结果回报",
+    "expect_has_risk": false,
+    "expect_diseases_contains": [],
+    "forbid_diseases_contains": ["艾滋病", "乙型病毒性肝炎", "丙型病毒性肝炎", "梅毒", "肺结核"]
+  },
+  {
+    "id": "G13_ascii_word_boundary_creatinine",
+    "description": "ASCII 词边界防误报：Creatinine(含cre) 不触发 CRE",
+    "text": "血肌酐 Serum Creatinine 72 umol/L 正常，无多重耐药菌感染",
+    "expect_has_risk": false,
+    "expect_diseases_contains": [],
+    "forbid_diseases_contains": ["多重耐药"]
+  },
+  {
+    "id": "G14_true_mdr_cre_positive",
+    "description": "真实超级细菌感染：痰培养检出 CRE 多重耐药菌",
+    "text": "痰培养结果：检出耐碳青霉烯肺炎克雷伯菌（CRE），药敏提示多重耐药菌定植",
+    "expect_has_risk": true,
+    "expect_diseases_contains": ["多重耐药"],
+    "forbid_diseases_contains": []
+  },
+  {
+    "id": "G15_fullwidth_positive_multi_pathogen",
+    "description": "全角阳性符号与多病原体并发：HIV（＋）合并空洞型肺结核",
+    "text": "诊断：HIV抗体（＋），合并空洞型肺结核活动期",
+    "expect_has_risk": true,
+    "expect_diseases_contains": ["艾滋病", "肺结核"],
+    "forbid_diseases_contains": []
+  },
+  {
+    "id": "G16_rabies_vaccine_not_disease",
+    "description": "狂犬病疫苗接种预防不误报狂犬病",
+    "text": "3年前犬咬伤后已规范全程接种狂犬病疫苗，未发病；本次因普通上感就诊",
+    "expect_has_risk": false,
+    "expect_diseases_contains": [],
+    "forbid_diseases_contains": ["狂犬病"]
+  }
+]

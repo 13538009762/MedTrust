@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 import inspect
 import os
@@ -87,27 +88,32 @@ app.add_middleware(
 
 agent = MedTrustAgent()
 
-# V-08: 滑动窗口限流保护，防止已登录/异常令牌高频刷取外部付费 LLM 接口
+# V-08 / Task 8: OrderedDict LRU (8192 桶上限) + time.monotonic() 单调时钟滑动窗口限流保护
 AI_CHAT_RATE_LIMIT = int(os.environ.get("AI_CHAT_RATE_LIMIT", "30"))
 AI_CHAT_RATE_WINDOW = int(os.environ.get("AI_CHAT_RATE_WINDOW", "60"))
-_rate_limit_buckets: Dict[str, List[float]] = {}
+AI_CHAT_RATE_MAX_BUCKETS = 8192
+_rate_limit_buckets: "OrderedDict[str, List[float]]" = OrderedDict()
 _rate_limit_lock = threading.Lock()
 
 
 def _check_rate_limit(subject_key: str) -> bool:
-    now = time.time()
+    now = time.monotonic()
     cutoff = now - AI_CHAT_RATE_WINDOW
     with _rate_limit_lock:
         timestamps = [ts for ts in _rate_limit_buckets.get(subject_key, []) if ts > cutoff]
         if len(timestamps) >= AI_CHAT_RATE_LIMIT:
             _rate_limit_buckets[subject_key] = timestamps
+            _rate_limit_buckets.move_to_end(subject_key)
             return False
         timestamps.append(now)
         _rate_limit_buckets[subject_key] = timestamps
-        if len(_rate_limit_buckets) > 4096:
+        _rate_limit_buckets.move_to_end(subject_key)
+        if len(_rate_limit_buckets) > AI_CHAT_RATE_MAX_BUCKETS:
             stale_keys = [k for k, v in _rate_limit_buckets.items() if not v or v[-1] <= cutoff]
             for k in stale_keys:
                 _rate_limit_buckets.pop(k, None)
+            while len(_rate_limit_buckets) > AI_CHAT_RATE_MAX_BUCKETS:
+                _rate_limit_buckets.popitem(last=False)
         return True
 
 

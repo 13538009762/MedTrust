@@ -4,9 +4,17 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"medtrust-backend/model"
 	"medtrust-backend/repository"
+)
+
+const (
+	// DeidentifiedPrecautionLevel DD-03 统一脱敏高危防护等级（不按呼吸道/血源拆分，防侧信道反推病原体）
+	DeidentifiedPrecautionLevel = "LEVEL_3_ENHANCED_PRECAUTION"
+	// DeidentifiedPrecautionBanner DD-03 统一脱敏临床规范院感防护提示
+	DeidentifiedPrecautionBanner = "存在需加强院感防护的高风险记录（具体病原体已脱敏）；请严格执行标准预防与院感防控流程，按实际暴露风险配置手套及眼面防护，涉及空气传播风险或气溶胶操作时按规范采取相应呼吸防护"
 )
 
 type InfectionRule struct {
@@ -264,12 +272,72 @@ func initInfectionRules() []InfectionRule {
 	}
 }
 
-func isASCIIAlphaNumByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+func isASCIIAlphaNumRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
 }
 
-// findPositiveKeywordMatch 在否定剥离后的肯定性子句中定位传染病关键词，兼顾 ASCII 词边界与邻近否定窗口保护
+func earliestSubstringIndex(s string, needles []string) int {
+	best := -1
+	for _, n := range needles {
+		if idx := strings.Index(s, n); idx >= 0 && (best < 0 || idx < best) {
+			best = idx
+		}
+	}
+	return best
+}
+
+// truncateSuffixAtMorphemeBoundary 截断关键词右侧邻近窗口至当前检验项/词素边界，
+// 防止 "HIV(-) HBsAg(+)" 中右侧 HBsAg 的 (+) 污染左侧 HIV 的阴性判定。
+func truncateSuffixAtMorphemeBoundary(suf string) string {
+	const maxSuffixRunes = 18
+	runes := []rune(suf)
+	if len(runes) > maxSuffixRunes {
+		runes = runes[:maxSuffixRunes]
+	}
+	s := string(runes)
+	// 若首部含空格后接的是下一检验项目而非紧随的结果标记，则在空格处截断
+	trimmedLeft := strings.TrimLeft(s, " \t")
+	if spaceIdx := strings.IndexAny(trimmedLeft, " \t"); spaceIdx > 0 {
+		afterSpace := strings.TrimSpace(trimmedLeft[spaceIdx:])
+		isResultContinuation := strings.HasPrefix(afterSpace, "阴性") || strings.HasPrefix(afterSpace, "阳性") ||
+			strings.HasPrefix(afterSpace, "(-)") || strings.HasPrefix(afterSpace, "(+)") ||
+			strings.HasPrefix(afterSpace, "(阴性)") || strings.HasPrefix(afterSpace, "(阳性)") ||
+			strings.HasPrefix(afterSpace, "negative") || strings.HasPrefix(afterSpace, "non-reactive") ||
+			strings.HasPrefix(afterSpace, "nonreactive") || strings.HasPrefix(afterSpace, "未检出") ||
+			strings.HasPrefix(afterSpace, "未见") || strings.HasPrefix(afterSpace, "排除")
+		if !isResultContinuation {
+			s = trimmedLeft[:spaceIdx]
+		}
+	}
+	return s
+}
+
+// truncatePrefixAtPriorResult 截断关键词左侧邻近窗口至前一项检验结果之后，
+// 防止 "HIV(-) HBsAg(+)" 中左侧 HIV 的 (-) 误杀右侧 HBsAg。
+func truncatePrefixAtPriorResult(pre string) string {
+	const maxPrefixRunes = 10
+	runes := []rune(pre)
+	if len(runes) > maxPrefixRunes {
+		runes = runes[len(runes)-maxPrefixRunes:]
+	}
+	s := string(runes)
+	for _, sep := range []string{"(-)", "(+)", "阴性", "阳性", "negative", "未检出"} {
+		if idx := strings.LastIndex(s, sep); idx >= 0 {
+			s = s[idx+len(sep):]
+		}
+	}
+	return s
+}
+
+// findPositiveKeywordMatch 在否定剥离后的肯定性子句中定位传染病关键词，
+// 兼顾 ASCII 词边界、Rune 级窗口与词素截断，杜绝跨 UTF-8 字节截断及邻近交叉阴阳性误判。
 func findPositiveKeywordMatch(clause, lowerKw string) bool {
+	if lowerKw == "" {
+		return false
+	}
+	kwFirst, _ := utf8.DecodeRuneInString(lowerKw)
+	kwLast, _ := utf8.DecodeLastRuneInString(lowerKw)
+
 	offset := 0
 	for {
 		idx := strings.Index(clause[offset:], lowerKw)
@@ -281,35 +349,38 @@ func findPositiveKeywordMatch(clause, lowerKw string) bool {
 
 		// 纯/首尾 ASCII 词边界校验，避免 "cre" 误中 "creatinine" 等无关英文词
 		validBoundary := true
-		if len(lowerKw) > 0 && isASCIIAlphaNumByte(lowerKw[0]) && absIdx > 0 && isASCIIAlphaNumByte(clause[absIdx-1]) {
-			validBoundary = false
+		if isASCIIAlphaNumRune(kwFirst) && absIdx > 0 {
+			prevRune, _ := utf8.DecodeLastRuneInString(clause[:absIdx])
+			if isASCIIAlphaNumRune(prevRune) {
+				validBoundary = false
+			}
 		}
-		if len(lowerKw) > 0 && isASCIIAlphaNumByte(lowerKw[len(lowerKw)-1]) && endIdx < len(clause) && isASCIIAlphaNumByte(clause[endIdx]) {
-			validBoundary = false
+		if isASCIIAlphaNumRune(kwLast) && endIdx < len(clause) {
+			nextRune, _ := utf8.DecodeRuneInString(clause[endIdx:])
+			if isASCIIAlphaNumRune(nextRune) {
+				validBoundary = false
+			}
 		}
 
 		if validBoundary {
-			// 后缀邻近窗口检测（最多 24 字节，排除 "HBsAg 阴性" / "HIV (-)" / "TPPA未检出"）
-			sufEnd := endIdx + 24
-			if sufEnd > len(clause) {
-				sufEnd = len(clause)
-			}
-			suf := clause[endIdx:sufEnd]
-			posInSuf := strings.Contains(suf, "阳性") || strings.Contains(suf, "(+)")
-			negInSuf := strings.Contains(suf, "阴性") || strings.Contains(suf, "(-)") ||
-				strings.Contains(suf, "negative") || strings.Contains(suf, "non-reactive") ||
-				strings.Contains(suf, "未检出") || strings.Contains(suf, "未见") || strings.Contains(suf, "排除")
+			suf := truncateSuffixAtMorphemeBoundary(clause[endIdx:])
+			posIdx := earliestSubstringIndex(suf, []string{"阳性", "(+)", "(阳性)"})
+			negIdx := earliestSubstringIndex(suf, []string{"阴性", "(-)", "(阴性)", "negative", "non-reactive", "nonreactive", "未检出", "未见", "排除"})
+			sufNegated := negIdx >= 0 && (posIdx < 0 || negIdx < posIdx)
 
-			// 前缀邻近窗口检测（最多 24 字节，排除 "无明确结核" / "否认HIV"）
-			preStart := absIdx - 24
-			if preStart < 0 {
-				preStart = 0
+			pre := truncatePrefixAtPriorResult(clause[:absIdx])
+			negInPre := strings.Contains(pre, "否认") || strings.Contains(pre, "未曾") ||
+				strings.Contains(pre, "从未") || strings.Contains(pre, "未见") ||
+				strings.Contains(pre, "排除") || strings.Contains(pre, "无既往") ||
+				strings.Contains(pre, "无明确") || strings.Contains(pre, "不伴")
+			if !negInPre {
+				trimmedPre := strings.TrimSpace(pre)
+				if strings.HasSuffix(trimmedPre, "无") || strings.HasSuffix(trimmedPre, "无任何") || strings.HasSuffix(trimmedPre, "无明显") {
+					negInPre = true
+				}
 			}
-			pre := clause[preStart:absIdx]
-			negInPre := strings.Contains(pre, "否认") || strings.Contains(pre, "未见") ||
-				strings.Contains(pre, "排除") || strings.Contains(pre, "无既往")
 
-			if !(negInSuf && !posInSuf) && !negInPre {
+			if !sufNegated && !negInPre {
 				return true
 			}
 		}
@@ -487,6 +558,7 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 	}
 
 	for _, rec := range orderedRecords {
+		// Task 7 / DD-03: 停扫待检项目 ExamItems 与 ExamReason，仅扫描确诊/临床陈述与真实检验结果
 		fullText := strings.Join([]string{
 			rec.Diagnosis,
 			rec.InitialDiagnosis,
@@ -495,7 +567,6 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 			rec.Symptoms,
 			rec.Etiology,
 			rec.ExamResult,
-			rec.ExamItems,
 		}, "，")
 
 		matches := s.matchText(fullText)
@@ -523,9 +594,12 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 		}
 	}
 
-	// 扫描检验单字段
+	// 扫描检验单真实回传结果（停扫待检项目 ExamItem 与申请理由 ExamReason，杜绝待检单误报阳性）
 	for _, ord := range examOrders {
-		examText := strings.Join([]string{ord.ExamItem, ord.ExamReason, ord.ExamResult}, "，")
+		examText := strings.Join([]string{ord.ExamResult, ord.ExamConclusion}, "，")
+		if strings.TrimSpace(examText) == "" || strings.Trim(examText, "， ") == "" {
+			continue
+		}
 		matches := s.matchText(examText)
 		isAuthorizedOrder := authorizedRecordIDs == nil || (ord.RecordID > 0 && authorizedRecordIDs[ord.RecordID])
 		if !isAuthorizedOrder {
@@ -550,18 +624,17 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 
 	if len(allMatched) == 0 {
 		if hasUnauthorizedRisk {
-			banner := "⚠️ 职业暴露三级防护预警：接诊/穿刺操作请严格佩戴双层手套与护目镜（具体病原学诊断受隐私锁保护，需患者显式授权或紧急破窗后解锁）"
 			return &model.InfectionRiskAlert{
 				HasRisk:         true,
 				RiskLevel:       "DEIDENTIFIED",
-				Summary:         banner,
+				Summary:         DeidentifiedPrecautionBanner,
 				Diseases:        nil,
 				Precautions:     nil,
 				ProtectionGear:  nil,
 				EmergencySteps:  nil,
 				DetectedFrom:    []string{"既往关联受控隐私档案（未获该单明细授权，已隐去机构、单号与具体病原学病名）"},
-				PrecautionLevel: "LEVEL_3_BLOOD_BODY_FLUID",
-				BannerText:      banner,
+				PrecautionLevel: DeidentifiedPrecautionLevel,
+				BannerText:      DeidentifiedPrecautionBanner,
 			}, nil
 		}
 		return &model.InfectionRiskAlert{

@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -17,8 +18,11 @@ import tools
 
 
 def _make_jwt(secret: str, claims: dict) -> str:
+    payload_claims = dict(claims)
+    if "exp" not in payload_claims:
+        payload_claims["exp"] = int(time.time()) + 3600
     hdr = base64.urlsafe_b64encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode()).decode().rstrip("=")
-    pay = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    pay = base64.urlsafe_b64encode(json.dumps(payload_claims).encode()).decode().rstrip("=")
     sig = hmac.new(secret.encode("utf-8"), f"{hdr}.{pay}".encode("ascii"), hashlib.sha256).digest()
     return f"{hdr}.{pay}.{base64.urlsafe_b64encode(sig).decode().rstrip('=')}"
 

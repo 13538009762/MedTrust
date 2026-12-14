@@ -18,13 +18,21 @@ describe('emergencyPatientUtils unit tests', () => {
     expect(hasRealAllergy({ allergies: '暂无' })).toBe(false)
     expect(hasRealAllergy({ has_allergies: true })).toBe(true)
     expect(hasRealAllergy({ has_allergies: false })).toBe(false)
+    // Task 7 / DD-03: 常见否定/占位/转折边界
+    expect(hasRealAllergy('未登记')).toBe(false)
+    expect(hasRealAllergy('无明确药物过敏史')).toBe(false)
+    expect(hasRealAllergy('青霉素不过敏')).toBe(false)
+    expect(hasRealAllergy('否认过敏史，但对阿莫西林过敏')).toBe(true)
+    expect(hasRealAllergy('暂无药物过敏但曾青霉素皮疹')).toBe(true)
   })
 
-  it('formatProtectionLevel should format various levels to X级防护', () => {
+  it('formatProtectionLevel should format various levels to X级防护 and never downgrade DEIDENTIFIED', () => {
     expect(formatProtectionLevel()).toBe('二级防护')
     expect(formatProtectionLevel({ level: '三级' })).toBe('三级防护')
     expect(formatProtectionLevel({ level: '一级防护' })).toBe('一级防护')
     expect(formatProtectionLevel({ risk_level: 'CRITICAL' })).toBe('三级防护')
+    expect(formatProtectionLevel({ risk_level: 'DEIDENTIFIED' })).toBe('三级防护')
+    expect(formatProtectionLevel({ precaution_level: 'LEVEL_3_ENHANCED_PRECAUTION' })).toBe('三级防护')
   })
 
   it('formatInfectionSummary should replace aggressive terminology', () => {

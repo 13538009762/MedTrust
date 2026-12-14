@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 import unittest
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ import tools
 
 def _make_jwt(secret: str, role: str = "doctor", user_id: int = 101) -> str:
     hdr = base64.urlsafe_b64encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode()).decode().rstrip("=")
-    pay = base64.urlsafe_b64encode(json.dumps({"role": role, "username": "doc_test", "user_id": user_id}).encode()).decode().rstrip("=")
+    pay = base64.urlsafe_b64encode(json.dumps({"role": role, "username": "doc_test", "user_id": user_id, "exp": int(time.time()) + 3600}).encode()).decode().rstrip("=")
     signing_input = f"{hdr}.{pay}".encode("ascii")
     sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
     sig_b64 = base64.urlsafe_b64encode(sig).decode().rstrip("=")

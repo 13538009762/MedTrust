@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 import unittest
 from agent import MedTrustAgent, sanitize_agent_output
 from tools import validate_keyword, validate_record_id, validate_risk_level, extract_jwt_claims, is_tool_allowed_for_role, MEDTRUST_JWT_SECRET
@@ -9,7 +10,7 @@ from tools import validate_keyword, validate_record_id, validate_risk_level, ext
 def make_test_jwt(role: str, username: str = "test_user") -> str:
     # WP-06/Patch-02: 密钥非空后强制 HMAC-SHA256 验签，测试 token 必须用共享密钥真实签名
     header = base64.urlsafe_b64encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode()).decode().rstrip("=")
-    payload_data = json.dumps({"role": role, "username": username, "user_id": 101}).encode()
+    payload_data = json.dumps({"role": role, "username": username, "user_id": 101, "exp": int(time.time()) + 3600}).encode()
     payload = base64.urlsafe_b64encode(payload_data).decode().rstrip("=")
     signing_input = f"{header}.{payload}".encode("ascii")
     sig = hmac.new(MEDTRUST_JWT_SECRET.encode("utf-8"), signing_input, hashlib.sha256).digest()

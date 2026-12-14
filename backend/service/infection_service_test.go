@@ -1,10 +1,16 @@
 package service_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"medtrust-backend/config"
+	"medtrust-backend/model"
 	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
@@ -79,5 +85,123 @@ func TestInfectionRiskEngine_NegationAndScopeRedaction(t *testing.T) {
 	mixedAlert := svc.EvaluateDirectText(mixedText)
 	if !mixedAlert.HasRisk || len(mixedAlert.Diseases) != 1 || mixedAlert.Diseases[0].MatchedKeyword != "肺结核" {
 		t.Fatalf("混合阴阳性文本应仅命中阳性肺结核而不误报HIV/HBV: %+v", mixedAlert)
+	}
+}
+
+type infectionGoldenCase struct {
+	ID                     string   `json:"id"`
+	Description            string   `json:"description"`
+	Text                   string   `json:"text"`
+	ExpectHasRisk          bool     `json:"expect_has_risk"`
+	ExpectDiseasesContains []string `json:"expect_diseases_contains"`
+	ForbidDiseasesContains []string `json:"forbid_diseases_contains"`
+}
+
+// TestInfectionRiskEngine_DD03_SharedGoldenCorpus 加载前后端共享 16 组黄金临床语料校验 Go 院感解析器
+func TestInfectionRiskEngine_DD03_SharedGoldenCorpus(t *testing.T) {
+	corpusPath := filepath.Join("..", "..", "tests", "golden", "infection_negation_cases.json")
+	raw, err := os.ReadFile(corpusPath)
+	if err != nil {
+		t.Fatalf("failed to load shared golden corpus %s: %v", corpusPath, err)
+	}
+	var cases []infectionGoldenCase
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("failed to parse golden corpus JSON: %v", err)
+	}
+	if len(cases) < 16 {
+		t.Fatalf("expected at least 16 golden cases, got %d", len(cases))
+	}
+
+	svc := service.GetInfectionService()
+	for _, tc := range cases {
+		t.Run(tc.ID, func(t *testing.T) {
+			alert := svc.EvaluateDirectText(tc.Text)
+			if alert.HasRisk != tc.ExpectHasRisk {
+				t.Fatalf("[%s] %s: HasRisk=%v want=%v (diseases=%+v)", tc.ID, tc.Description, alert.HasRisk, tc.ExpectHasRisk, alert.Diseases)
+			}
+			var matchedNames []string
+			for _, d := range alert.Diseases {
+				matchedNames = append(matchedNames, d.Name)
+			}
+			joined := strings.Join(matchedNames, " | ")
+			for _, want := range tc.ExpectDiseasesContains {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("[%s] expected disease containing %q, got %v", tc.ID, want, matchedNames)
+				}
+			}
+			for _, forbid := range tc.ForbidDiseasesContains {
+				if strings.Contains(joined, forbid) {
+					t.Fatalf("[%s] forbidden false-positive disease containing %q matched: %v", tc.ID, forbid, matchedNames)
+				}
+			}
+		})
+	}
+}
+
+// TestInfectionRiskEngine_DD03_PendingExamItemsNotScanned_AndDeidentifiedGuidance 验证：
+//  1. 待检项目 ExamItems 与 ExamReason 不再触发误报，仅扫描真实检验结果 ExamResult；
+//  2. 未授权高危传染病统一返回 DEIDENTIFIED + LEVEL_3_ENHANCED_PRECAUTION + DD-03 临床规范防护提示（无侧信道差异）。
+func TestInfectionRiskEngine_DD03_PendingExamItemsNotScanned_AndDeidentifiedGuidance(t *testing.T) {
+	_, _ = config.LoadConfig("../config/config.yaml")
+	if _, err := repository.InitDB(); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	ts := time.Now().UnixNano()
+	patPending := model.User{UserNo: fmt.Sprintf("P_DD03_P_%d", ts), Username: fmt.Sprintf("p_dd03_p_%d", ts), RealName: "待检患者", Role: "patient", Status: "NORMAL"}
+	patLocked := model.User{UserNo: fmt.Sprintf("P_DD03_L_%d", ts), Username: fmt.Sprintf("p_dd03_l_%d", ts), RealName: "隐私锁患者", Role: "patient", Status: "NORMAL"}
+	repository.DB.Create(&patPending)
+	repository.DB.Create(&patLocked)
+	t.Cleanup(func() {
+		repository.DB.Where("patient_id IN ?", []uint64{patPending.ID, patLocked.ID}).Delete(&model.MedicalExamOrder{})
+		repository.DB.Where("patient_id IN ?", []uint64{patPending.ID, patLocked.ID}).Delete(&model.MedicalRecord{})
+		repository.DB.Delete(&patPending)
+		repository.DB.Delete(&patLocked)
+	})
+
+	// 1. 仅在 ExamItems 与 ExamReason 提及 HIV/乙肝/肺结核排查，无阳性诊断和结果 -> 必须为 SAFE
+	recPending := model.MedicalRecord{
+		RecordNo: fmt.Sprintf("REC_DD03_P_%d", ts), PatientID: patPending.ID, DoctorID: 1, HospitalID: 1,
+		Diagnosis: "普通急性上呼吸道感染", ExamItems: "HIV抗体筛查、乙肝表面抗原、肺结核T-SPOT", ExamReason: "术前常规排查HIV及乙肝",
+		ExamResult: "", Status: "WAITING_EXAM", CreatedAt: time.Now(),
+	}
+	repository.DB.Create(&recPending)
+	ordPending := model.MedicalExamOrder{
+		OrderNo: fmt.Sprintf("ORD_DD03_P_%d", ts), RecordID: recPending.ID, PatientID: patPending.ID, DoctorID: 1, HospitalID: 1,
+		ExamItem: "HIV-Ab检测、HBsAg检测", ExamReason: "排除艾滋病与慢性乙肝", ExamResult: "", Status: "PENDING", CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	repository.DB.Create(&ordPending)
+
+	svc := service.GetInfectionService()
+	pendingAlert, err := svc.AnalyzePatientRisks(patPending.ID)
+	if err != nil {
+		t.Fatalf("AnalyzePatientRisks(patPending) failed: %v", err)
+	}
+	if pendingAlert.HasRisk {
+		t.Fatalf("【Task 7 漏洞】待检项目 ExamItems/ExamReason 触发了传染病假阳性预警: %+v", pendingAlert)
+	}
+
+	// 2. 未授权高危记录（无论血源 HIV 还是空气传播肺结核）均统一返回 DD-03 DEIDENTIFIED + LEVEL_3_ENHANCED_PRECAUTION + 规范防护提示
+	recTB := model.MedicalRecord{
+		RecordNo: fmt.Sprintf("REC_DD03_TB_%d", ts), PatientID: patLocked.ID, DoctorID: 1, HospitalID: 1,
+		Diagnosis: "活动性肺结核", Status: "COMPLETED", CreatedAt: time.Now(),
+	}
+	repository.DB.Create(&recTB)
+
+	deidAlert, err := svc.AnalyzePatientRisksWithScope(patLocked.ID, map[uint64]bool{})
+	if err != nil {
+		t.Fatalf("AnalyzePatientRisksWithScope failed: %v", err)
+	}
+	if !deidAlert.HasRisk || deidAlert.RiskLevel != "DEIDENTIFIED" {
+		t.Fatalf("预期 DEIDENTIFIED 脱敏预警，实际: %+v", deidAlert)
+	}
+	if deidAlert.PrecautionLevel != "LEVEL_3_ENHANCED_PRECAUTION" {
+		t.Fatalf("【DD-03 偏差】未授权高危 PrecautionLevel 应统一为 LEVEL_3_ENHANCED_PRECAUTION，实际: %q", deidAlert.PrecautionLevel)
+	}
+	if !strings.Contains(deidAlert.BannerText, "存在需加强院感防护的高风险记录") || !strings.Contains(deidAlert.BannerText, "空气传播风险或气溶胶操作") {
+		t.Fatalf("【DD-03 偏差】BannerText 未采用 DD-03 临床规范提示: %q", deidAlert.BannerText)
+	}
+	if len(deidAlert.Diseases) != 0 || strings.Contains(deidAlert.BannerText, "肺结核") {
+		t.Fatalf("【DD-03 泄露】DEIDENTIFIED 模式下不得暴露具体病原体或病名: %+v", deidAlert)
 	}
 }

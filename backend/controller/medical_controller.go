@@ -1019,8 +1019,8 @@ func (ctrl *MedicalController) GetPatientInfectionRisks(c *gin.Context) {
 			precautionLevel := "LEVEL_1_STANDARD"
 			bannerText := "✅ 常规标准防护：按标准预防原则执行即可，暂未发现需特殊升级防护的提示"
 			if fullAlert.HasRisk {
-				precautionLevel = "LEVEL_3_BLOOD_BODY_FLUID"
-				bannerText = "⚠️ 职业暴露三级防护预警：接诊/穿刺操作请严格佩戴双层手套与护目镜（具体病原学诊断受隐私保护，需患者授权或紧急破窗后解锁）"
+				precautionLevel = service.DeidentifiedPrecautionLevel
+				bannerText = service.DeidentifiedPrecautionBanner
 			}
 			service.DefaultAuditService.LogDetailed(service.AuditEntry{
 				UserID:        currentUserID,
@@ -1181,6 +1181,10 @@ func (ctrl *MedicalController) DiagnosticAssist(c *gin.Context) {
 		},
 	)
 	if err != nil {
+		if errors.Is(err, service.ErrAIDiagnosticForbidden) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "AI 辅助诊断执行失败: " + err.Error()})
 		return
 	}

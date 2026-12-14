@@ -30,7 +30,18 @@ TAMPERED_RECORD_1 = {
     'diagnosis': '【已被黑客恶意篡改】患者完全健康，血压心电图正常，既往药物过敏史已清空，准予青霉素输注。'
 }
 
+def _is_production_env() -> bool:
+    return os.environ.get('APP_ENV', '').strip().lower() in ('prod', 'production')
+
+
+def _guard_production():
+    if _is_production_env():
+        print('[ERROR] 生产环境 (APP_ENV=production) 严禁运行 tamper_cli 攻防演练工具！', file=sys.stderr)
+        sys.exit(1)
+
+
 def get_db():
+    _guard_production()
     return pymysql.connect(**DB_CONFIG)
 
 def compute_hash(r, file_hash=''):
@@ -56,6 +67,13 @@ def compute_hash(r, file_hash=''):
         'file_hash': str(file_hash or ''),
     }
     raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+    raw = (
+        raw.replace('<', '\\u003c')
+        .replace('>', '\\u003e')
+        .replace('&', '\\u0026')
+        .replace('\u2028', '\\u2028')
+        .replace('\u2029', '\\u2029')
+    )
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()
 
 def do_status():
@@ -88,7 +106,7 @@ def do_attack():
     cur.execute('''
         UPDATE medical_records 
         SET etiology = %s, treatment_plan = %s, diagnosis = %s 
-        WHERE record_no = 'REC20250501001' OR id = 1
+        WHERE record_no = 'REC20250501001'
     ''', (TAMPERED_RECORD_1['etiology'], TAMPERED_RECORD_1['treatment_plan'], TAMPERED_RECORD_1['diagnosis']))
     conn.close()
     print('\n' + '!' * 70)
@@ -104,7 +122,7 @@ def do_rollback():
     cur.execute('''
         UPDATE medical_records 
         SET onset_time = %s, duration = %s, symptoms = %s, chief_complaint = %s, etiology = %s, treatment_plan = %s, diagnosis = %s 
-        WHERE record_no = 'REC20250501001' OR id = 1
+        WHERE record_no = 'REC20250501001'
     ''', (
         ORIGINAL_RECORD_1['onset_time'],
         ORIGINAL_RECORD_1['duration'],
@@ -123,6 +141,7 @@ def do_rollback():
     print('=' * 70 + '\n')
 
 def main():
+    _guard_production()
     if len(sys.argv) < 2:
         print('用法:')
         print('  python tamper_cli.py status   # 查看数据库病历当前状态与哈希')

@@ -6,7 +6,8 @@ MedTrust 区块链防篡改攻防演练控制台 (Web Console)
 用于向评委与用户生动演示：当黑客攻破数据库时，区块链是如何在被打开的一瞬间即时感知并阻断篡改的。
 """
 
-import sys, os, json, hashlib, hmac, secrets
+import sys, os, json, hashlib, hmac, secrets, threading
+from urllib.parse import urlparse
 from flask import Flask, jsonify, request, render_template_string
 import pymysql
 
@@ -39,14 +40,46 @@ def _require_tamper_token():
     return None
 
 
+_SNAPSHOT_LOCK = threading.Lock()
+_ALLOWED_LOCAL_HOSTS = {'127.0.0.1', 'localhost', '::1', '[::1]'}
+
+
+def _is_allowed_local_host(raw_host: str) -> bool:
+    host = (raw_host or '').strip().lower()
+    if not host:
+        return False
+    if host.startswith('['):
+        bracket_end = host.find(']')
+        hostname = host[:bracket_end + 1] if bracket_end != -1 else host
+    else:
+        hostname = host.split(':', 1)[0]
+    return hostname in _ALLOWED_LOCAL_HOSTS
+
+
+def _is_allowed_local_origin(raw_origin: str) -> bool:
+    origin = (raw_origin or '').strip()
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    if parsed.scheme not in ('http', 'https'):
+        return False
+    return (parsed.hostname or '').lower() in {'127.0.0.1', 'localhost', '::1'}
+
+
 @app.before_request
 def _block_in_production():
     if _is_production_env():
         return jsonify({'code': 403, 'message': '生产环境 (APP_ENV=production) 严禁启用防篡改攻防演示控制台'}), 403
+    # Task 8: Host 与 Origin 本机白名单校验，防范 DNS Rebinding 跨站攻击本机靶场服务
+    if not _is_allowed_local_host(request.host):
+        return jsonify({'code': 403, 'message': '安全拦截：非本机可信 Host 头，已阻断 DNS Rebinding 探测'}), 403
+    origin = request.headers.get('Origin', '')
+    if origin and not _is_allowed_local_origin(origin):
+        return jsonify({'code': 403, 'message': '安全拦截：非本机可信 Origin 来源，禁止跨站访问攻防控制台'}), 403
     return None
 
 
-def _load_snapshots() -> dict:
+def _load_snapshots_unlocked() -> dict:
     if not os.path.exists(SNAPSHOT_FILE):
         return {}
     try:
@@ -57,29 +90,52 @@ def _load_snapshots() -> dict:
         return {}
 
 
-def _save_snapshots(snaps: dict) -> None:
-    tmp_path = f'{SNAPSHOT_FILE}.tmp'
+def _save_snapshots_unlocked(snaps: dict) -> None:
+    tmp_path = f'{SNAPSHOT_FILE}.{os.getpid()}.{threading.get_ident()}.tmp'
     with open(tmp_path, 'w', encoding='utf-8') as f:
         json.dump(snaps, f, ensure_ascii=False, indent=2)
     os.replace(tmp_path, SNAPSHOT_FILE)
 
 
+def _load_snapshots() -> dict:
+    with _SNAPSHOT_LOCK:
+        return _load_snapshots_unlocked()
+
+
+def _save_snapshots(snaps: dict) -> None:
+    with _SNAPSHOT_LOCK:
+        _save_snapshots_unlocked(snaps)
+
+
 def _capture_snapshot_if_absent(cur, rec_id: int) -> None:
     key = str(rec_id)
-    snaps = _load_snapshots()
-    if key in snaps:
-        return
-    cols = ', '.join(SNAPSHOT_FIELDS)
-    cur.execute(f'SELECT {cols} FROM medical_records WHERE id = %s', (rec_id,))
-    row = cur.fetchone()
-    if not row:
-        return
-    if isinstance(row, dict):
-        snap = {col: row.get(col) for col in SNAPSHOT_FIELDS}
-    else:
-        snap = {col: row[idx] for idx, col in enumerate(SNAPSHOT_FIELDS)}
-    snaps[key] = snap
-    _save_snapshots(snaps)
+    with _SNAPSHOT_LOCK:
+        snaps = _load_snapshots_unlocked()
+        if key in snaps:
+            return
+        cols = ', '.join(SNAPSHOT_FIELDS)
+        cur.execute(f'SELECT {cols} FROM medical_records WHERE id = %s', (rec_id,))
+        row = cur.fetchone()
+        if not row:
+            return
+        if isinstance(row, dict):
+            snap = {col: row.get(col) for col in SNAPSHOT_FIELDS}
+        else:
+            snap = {col: row[idx] for idx, col in enumerate(SNAPSHOT_FIELDS)}
+        snaps[key] = snap
+        _save_snapshots_unlocked(snaps)
+
+
+def _pop_snapshot(rec_id: int):
+    key = str(rec_id)
+    with _SNAPSHOT_LOCK:
+        snaps = _load_snapshots_unlocked()
+        snap = snaps.get(key)
+        if isinstance(snap, dict) and snap:
+            snaps.pop(key, None)
+            _save_snapshots_unlocked(snaps)
+            return snap
+        return None
 
 
 def _select_demo_target_row(cur):
@@ -841,9 +897,17 @@ def get_records():
     try:
         with conn.cursor(pymysql.cursors.DictCursor) as cur:
             cur.execute("""
-                SELECT r.*, f.file_hash, u.real_name as patient_name 
-                FROM medical_records r 
-                LEFT JOIN medical_files f ON f.record_id = r.id 
+                SELECT r.*,
+                       (
+                           SELECT f.file_hash
+                           FROM medical_files f
+                           WHERE f.record_id = r.id
+                           ORDER BY CASE WHEN LOWER(f.file_name) LIKE '%.pdf' OR LOWER(f.file_type) = 'pdf' THEN 0 ELSE 1 END,
+                                    f.id DESC
+                           LIMIT 1
+                       ) AS file_hash,
+                       u.real_name as patient_name
+                FROM medical_records r
                 LEFT JOIN users u ON u.id = r.patient_id
                 ORDER BY r.id ASC
                 LIMIT 200
@@ -926,14 +990,11 @@ def rollback():
                 return jsonify({'code': 404, 'message': '未找到需要还原的病历记录'}), 404
 
             target_id = int(target['id'])
-            snaps = _load_snapshots()
-            snap = snaps.get(str(target_id))
+            snap = _pop_snapshot(target_id)
             if isinstance(snap, dict) and snap:
                 set_clause = ', '.join(f'{col} = %s' for col in SNAPSHOT_FIELDS)
                 vals = [snap.get(col) for col in SNAPSHOT_FIELDS] + [target_id]
                 cur.execute(f'UPDATE medical_records SET {set_clause} WHERE id = %s', tuple(vals))
-                snaps.pop(str(target_id), None)
-                _save_snapshots(snaps)
                 restored_from_snapshot = True
             elif target.get('record_no') == 'REC202609001':
                 cur.execute("""

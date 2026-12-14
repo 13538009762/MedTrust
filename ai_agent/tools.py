@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time
+import weakref
 import httpx
 import requests
 from pathlib import Path
@@ -17,38 +18,44 @@ logger = logging.getLogger(__name__)
 GO_BACKEND_URL = os.getenv("GO_BACKEND_URL", "http://127.0.0.1:8080/api/v1")
 
 _async_http_client: Optional[httpx.AsyncClient] = None
-_async_http_loop_id: Optional[int] = None
+_async_http_loop_ref: Optional["weakref.ref[asyncio.AbstractEventLoop]"] = None
+
+
+def _backend_url(path: str) -> str:
+    return f"{GO_BACKEND_URL.rstrip('/')}/{path.lstrip('/')}"
 
 
 def get_async_http_client() -> httpx.AsyncClient:
-    """获取复用的全局异步 HTTP 客户端（连接池 + 禁止跟随重定向防凭证泄露）。"""
-    global _async_http_client, _async_http_loop_id
+    """获取复用的全局异步 HTTP 客户端（weakref 绑定事件循环，防循环地址复用导致的跨 loop 陈旧客户端）。"""
+    global _async_http_client, _async_http_loop_ref
     try:
-        cur_loop_id: Optional[int] = id(asyncio.get_running_loop())
+        cur_loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
     except RuntimeError:
-        cur_loop_id = None
+        cur_loop = None
 
-    if (
+    bound_loop = _async_http_loop_ref() if _async_http_loop_ref is not None else None
+    need_recreate = (
         _async_http_client is None
         or _async_http_client.is_closed
-        or (cur_loop_id is not None and _async_http_loop_id != cur_loop_id)
-    ):
+        or (cur_loop is not None and (bound_loop is not cur_loop or bound_loop.is_closed()))
+    )
+    if need_recreate:
         _async_http_client = httpx.AsyncClient(
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
             follow_redirects=False,
         )
-        _async_http_loop_id = cur_loop_id
+        _async_http_loop_ref = weakref.ref(cur_loop) if cur_loop is not None else None
     return _async_http_client
 
 
 async def close_async_http_client() -> None:
     """关闭全局异步 HTTP 客户端连接池。"""
-    global _async_http_client, _async_http_loop_id
+    global _async_http_client, _async_http_loop_ref
     if _async_http_client is not None:
         if not _async_http_client.is_closed:
             await _async_http_client.aclose()
         _async_http_client = None
-        _async_http_loop_id = None
+        _async_http_loop_ref = None
 
 
 def _read_secret_from_file(path: Path, key: str) -> str:
@@ -169,11 +176,12 @@ def extract_jwt_claims(token: str) -> Dict[str, Any]:
             raise PermissionError("JWT 载荷必须为 JSON 对象")
 
         exp = claims.get("exp")
-        if exp is not None:
-            if isinstance(exp, bool) or not isinstance(exp, (int, float)):
-                raise PermissionError("JWT exp 字段非法")
-            if exp < time.time():
-                raise PermissionError("JWT 已过期 (exp)")
+        if exp is None:
+            raise PermissionError("JWT 缺少必填过期时间字段 (exp)")
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+            raise PermissionError("JWT exp 字段非法")
+        if exp < time.time():
+            raise PermissionError("JWT 已过期 (exp)")
 
         return claims
     except PermissionError:
@@ -300,7 +308,7 @@ def tool_query_medical_records(token: str, keyword: str = "", patient_id: Option
         except ValueError as err:
             return {"code": 400, "message": str(err), "data": None}
     try:
-        resp = requests.get(f"{GO_BACKEND_URL}/medical-records", headers=headers, params=params, timeout=5, allow_redirects=False)
+        resp = requests.get(_backend_url("/medical-records"), headers=headers, params=params, timeout=5, allow_redirects=False)
         return resp.json()
     except (requests.RequestException, ValueError) as e:
         logger.warning("tool_query_medical_records failed: %s", e)
@@ -310,7 +318,7 @@ def tool_query_authorizations(token: str) -> Dict[str, Any]:
     """通过携带用户 Token 查询患者授权策略列表"""
     headers = {"Authorization": f"Bearer {token}", "X-Source": "AI_AGENT"}
     try:
-        resp = requests.get(f"{GO_BACKEND_URL}/authorizations", headers=headers, timeout=5, allow_redirects=False)
+        resp = requests.get(_backend_url("/authorizations"), headers=headers, timeout=5, allow_redirects=False)
         return resp.json()
     except (requests.RequestException, ValueError) as e:
         logger.warning("tool_query_authorizations failed: %s", e)
@@ -328,7 +336,7 @@ def tool_query_audit_logs(token: str, risk_level: str = "", operation_type: str 
         if clean_op:
             params["operation_type"] = clean_op
     try:
-        resp = requests.get(f"{GO_BACKEND_URL}/audit-logs", headers=headers, params=params, timeout=5, allow_redirects=False)
+        resp = requests.get(_backend_url("/audit-logs"), headers=headers, params=params, timeout=5, allow_redirects=False)
         return resp.json()
     except (requests.RequestException, ValueError) as e:
         logger.warning("tool_query_audit_logs failed: %s", e)
@@ -342,7 +350,7 @@ def tool_verify_integrity(token: str, record_id: int) -> Dict[str, Any]:
         return {"code": 400, "message": str(err), "data": None}
     headers = {"Authorization": f"Bearer {token}", "X-Source": "AI_AGENT"}
     try:
-        resp = requests.post(f"{GO_BACKEND_URL}/verification/{valid_id}", headers=headers, timeout=5, allow_redirects=False)
+        resp = requests.post(_backend_url(f"/verification/{valid_id}"), headers=headers, timeout=5, allow_redirects=False)
         return resp.json()
     except (requests.RequestException, ValueError) as e:
         logger.warning("tool_verify_integrity failed: %s", e)
@@ -490,7 +498,7 @@ class ControlledMedicalTools:
             return err_res
         try:
             resp = self.session.get(
-                f"{GO_BACKEND_URL}/medical-records",
+                _backend_url("/medical-records"),
                 headers=self.headers,
                 params=params,
                 timeout=10,
@@ -511,7 +519,7 @@ class ControlledMedicalTools:
         params = {"status": clean_status} if clean_status else {}
         try:
             resp = self.session.get(
-                f"{GO_BACKEND_URL}/authorizations",
+                _backend_url("/authorizations"),
                 headers=self.headers,
                 params=params,
                 timeout=10,
@@ -543,7 +551,7 @@ class ControlledMedicalTools:
             return {"code": 400, "message": str(err), "data": None}
         try:
             resp = self.session.post(
-                f"{GO_BACKEND_URL}/verification/{valid_id}",
+                _backend_url(f"/verification/{valid_id}"),
                 headers=self.headers,
                 timeout=10,
                 allow_redirects=False,
@@ -565,7 +573,7 @@ class ControlledMedicalTools:
             return {"code": 400, "message": "非法的患者 ID", "data": None}
         try:
             resp = self.session.post(
-                f"{GO_BACKEND_URL}/ai/diagnostic-assist",
+                _backend_url("/ai/diagnostic-assist"),
                 headers=self.headers,
                 json={"patient_id": valid_pid},
                 timeout=(3.05, 35),
@@ -586,7 +594,7 @@ class ControlledMedicalTools:
         params = {"risk_level": clean_risk} if clean_risk else {}
         try:
             resp = self.session.get(
-                f"{GO_BACKEND_URL}/audit-logs",
+                _backend_url("/audit-logs"),
                 headers=self.headers,
                 params=params,
                 timeout=10,
@@ -617,7 +625,7 @@ class AsyncControlledMedicalTools:
         try:
             client = get_async_http_client()
             resp = await client.get(
-                f"{GO_BACKEND_URL}/medical-records",
+                _backend_url("/medical-records"),
                 headers=self.headers,
                 params=params,
                 timeout=10.0,
@@ -637,7 +645,7 @@ class AsyncControlledMedicalTools:
         try:
             client = get_async_http_client()
             resp = await client.get(
-                f"{GO_BACKEND_URL}/authorizations",
+                _backend_url("/authorizations"),
                 headers=self.headers,
                 params=params,
                 timeout=10.0,
@@ -668,7 +676,7 @@ class AsyncControlledMedicalTools:
         try:
             client = get_async_http_client()
             resp = await client.post(
-                f"{GO_BACKEND_URL}/verification/{valid_id}",
+                _backend_url(f"/verification/{valid_id}"),
                 headers=self.headers,
                 timeout=10.0,
             )
@@ -689,7 +697,7 @@ class AsyncControlledMedicalTools:
         try:
             client = get_async_http_client()
             resp = await client.post(
-                f"{GO_BACKEND_URL}/ai/diagnostic-assist",
+                _backend_url("/ai/diagnostic-assist"),
                 headers=self.headers,
                 json={"patient_id": valid_pid},
                 timeout=httpx.Timeout(connect=3.05, read=35.0, write=10.0, pool=5.0),
@@ -709,7 +717,7 @@ class AsyncControlledMedicalTools:
         try:
             client = get_async_http_client()
             resp = await client.get(
-                f"{GO_BACKEND_URL}/audit-logs",
+                _backend_url("/audit-logs"),
                 headers=self.headers,
                 params=params,
                 timeout=10.0,
