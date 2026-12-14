@@ -27,7 +27,7 @@
 | **Stage 3** | Batch 4C | 信封 DEK AAD + 双密钥轮转 + 矢量 SVG 验证码 + 认证/缓存隔离 + **Batch 4 总检** | ~13 文件 | `[x] 已完成` | `9f1f0bc` |
 | **Stage 4** | Batch 5 | DD-02 三处收敛 + 隐私锁统一 + `tech_*` 守卫 + 风控分片去重 + 破窗/申请/密钥解锁 | ~12 文件 | `[x] 已完成（宿主机全绿，待 Docker 补跑 -race）` | `c92c023` |
 | **Stage 5** | Batch 6 | DD-03 共享黄金语料院感双端同构 + AI 三层防线（Go/Py 双端护栏）+ 靶场加固 | ~9 文件 | `[x] 已完成（宿主机全绿，待 Docker 补跑 -race）` | `a108036` |
-| **Stage 6** | Batch 7 | 前端临床去幻觉 + 跨院分页防截断 + 终诊 SOAP 实时归档 + SSE 竞态 + **全栈总验收** | ~14 文件 | `[ ] 待执行` | - |
+| **Stage 6** | Batch 7 | 前端临床去幻觉 + 跨院分页防截断 + 终诊 SOAP 实时归档 + SSE 竞态 + **全栈总验收** | ~14 文件 | `[x] 已完成（宿主机全栈全绿，Go -race 待 Docker 补跑）` | `ea6767e` |
 
 ---
 
@@ -142,24 +142,24 @@
 
 ### Stage 6（Batch 7）：前端临床去幻觉、工作流竞态同步与全栈总验收
 
-- [ ] **仅读取范围**：`frontend/src/utils/{medicalReportParser.ts,recordFormatters.ts,vitalSignsEvaluator.ts,passwordPolicy.ts,secureFileUrl.ts,timelineFormatters.ts,patientSearchUtils.ts,clinicalTemplates.ts}`, `frontend/src/composables/{useCrossRecordQuery.ts,useEncounterWorkflow.ts,useSSE.ts,useCrossAIDiagnostic.ts,useBreakGlassFlow.ts,usePatientTimeline.ts}`。
-- [ ] **Task 9 实现**：
+- [x] **仅读取范围**：`frontend/src/utils/{medicalReportParser.ts,recordFormatters.ts,vitalSignsEvaluator.ts,passwordPolicy.ts,secureFileUrl.ts,timelineFormatters.ts,patientSearchUtils.ts,clinicalTemplates.ts}`, `frontend/src/composables/{useCrossRecordQuery.ts,useEncounterWorkflow.ts,useSSE.ts,useCrossAIDiagnostic.ts,useBreakGlassFlow.ts,usePatientTimeline.ts}`。
+- [x] **Task 9 实现**：
   - `medicalReportParser.ts` 先原文分段匹配再分别 `escapeHtml` 防破坏 `&gt;`、`\bami\b` 词边界与否定过滤、修多行结论正则与 EMR 标题误解析；
   - `recordFormatters.ts` 移除含“炎”字伪造细菌白细胞升高幻觉、修短证件号 `maskIDCard`、`formatFileSize(0)`、`formatPatientName`；
   - `vitalSignsEvaluator.ts` 补生理极值边界与单纯收缩期高血压 (`165/55`) 判定及分隔符；
   - `passwordPolicy.ts`（<=72 UTF-8 字节）、`secureFileUrl.ts`（`?`/`&` + `encodeURIComponent`）、`timelineFormatters.ts`（Safari 时间格式兼容）、`patientSearchUtils.ts`、`clinicalTemplates.ts`。
-- [ ] **Task 10 实现**：
+- [x] **Task 10 实现**：
   - `useCrossRecordQuery.ts` `authorized` 显式传 `only_cross_accessed: true`、`catch` 补 `seq !== searchSeq` 守卫、合并双路由 `watch`、缓存键补 `symptoms`；
   - `useEncounterWorkflow.ts` 加 `soapManuallyEdited` 并在终诊/直诊提交时自动重生成最新 `soap_content`、院感报错保留既有 `CRITICAL` 警报、新建空白接诊清空 `vitals`、提交重入锁与草稿 30 分钟过期校验；
   - `useSSE.ts` `seq === connectSeq` 护锁 + `activeToken` 切号重连 + `±20%` 抖动；`useCrossAIDiagnostic.ts` 多患者提示与精确匹配；`useBreakGlassFlow.ts` 补防重入锁、去伪造 `REQ-` 号；`usePatientTimeline.ts` 传 `{ silent: true }` 并暴露 `timelineError`/`hasMore`。
-- [ ] **全栈终极验收门禁**：
+- [x] **全栈终极验收门禁**（宿主机全绿；因当前未启动 Docker Desktop 且宿主机无 `gcc`，`chaincode`/`backend` 已运行 `go test -count=1 ./...` 全部通过，`-race` 待 Docker 启动后补跑）：
   ```powershell
   Push-Location chaincode; go test -race ./...; Pop-Location
   Push-Location backend; go test -race ./...; Pop-Location
   pytest -p no:xonsh ai_agent tamper_tool
   Push-Location frontend; npx vue-tsc --noEmit; npx vitest run; npm run build; Pop-Location
   ```
-  提交 `git commit -m "fix(frontend): remove clinical hallucinations, fix cross-query truncation, regenerate final SOAP, and close SSE races"` 并更新进度表与 `task_plan.md`。
+  提交 `git commit -m "fix(frontend): remove clinical hallucinations, fix cross-query truncation, regenerate final SOAP, and close SSE races"`（`ea6767e`）并更新进度表与 `task_plan.md`。
 
 > **Stage 6 一键新会话启动指令（复制即用）**：
 > ```text

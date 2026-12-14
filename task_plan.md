@@ -61,5 +61,21 @@
   - [x] `router/index.ts` 隔离 `tech_*` 临床路由 + `must_change_pwd` 强制改密拦截
   - [x] 删除死组件 `ExamOrderDispatchDrawer.vue`/`BreakGlassEmergencyDialog.vue`；修复 `PersonalView` 身份证校验与 `<el-form>` 校验；修复 `AuthManagerView`/`PatientEmergencySearchView`/`useBreakGlassFlow` 弹窗脏状态；修复 `CrossRecordResultTable` 等子组件直改 `props`；禁止 SVG 上传预览
 
+### Batch 4 → Batch 7 (Stage 1–6): 核心算法加固与全栈优化闭环
+- **Status:** complete (分支 `security/hardening`)
+- **Stage 1 (Batch 4A, `ab37067`)**: 路线 A 真 Fabric CA 签发 `role=supervisor:ecert` + 链码 Fail-Closed 监管鉴权/撤销归属/账本时间/复合索引分页 + Go 双身份网关。
+- **Stage 2 (Batch 4B, `bde17d2`)**: 双哈希 v2 全归属与多附件全验真（兼容 v1 存量种子病历）+ MySQL 同事务 Outbox 防删块 + 确定性 PDF + Kubo 直连核验与补偿幂等退避。
+- **Stage 3 (Batch 4C, `9f1f0bc`)**: 信封 DEK `v2:<kek_id>` AAD 绑定与双密钥轮转 + 矢量路径 SVG 验证码 + 72 字节密码策略/锁号窗口归零/活动 PDF 沙箱拦截/安全缓存分域。
+- **Stage 4 (Batch 5, `c92c023`)**: DD-02 科室协同三处收敛 + `SINGLE PRIVATE > ALL` 隐私锁优先级统一 + 后端 `tech_*` RBAC 守卫 + 风控按医生分片与 30s 子资源合并 + 破窗异议防重锁与链上撤销 + 密钥解锁防爆破。
+- **Stage 5 (Batch 6, `a108036`)**: DD-03 16 组共享临床否定黄金语料 (`tests/golden/infection_negation_cases.json`) Go/TS 双端同构对齐 + 统一 `DEIDENTIFIED` 防护文案 + AI 零授权 403/XML 抗注入/三层非诊疗护栏 + 靶场 DNS Rebinding 防护。
+- **Stage 6 (Batch 7, `ea6767e`)**:
+  - [x] Task 9: `medicalReportParser.ts` 原文分段高亮与 `\bami\b`/否定过滤/多行结论与 EMR 标题防误解析；`recordFormatters.ts` 去细菌白细胞幻觉与短证件号脱敏/`formatFileSize(0)`/`formatPatientName`；`vitalSignsEvaluator.ts` 生理极值与单纯收缩期高血压；`passwordPolicy.ts`/`secureFileUrl.ts`/`timelineFormatters.ts`/`patientSearchUtils.ts`/`clinicalTemplates.ts`。
+  - [x] Task 10: `useCrossRecordQuery.ts` `only_cross_accessed: true` + `catch` 竞态护卫 + 合并路由 `watch` + `symptoms` 缓存键；`useEncounterWorkflow.ts` `soapManuallyEdited` 与提交实时重生成 SOAP + 保留既有高危院感警报 + 空白接诊清 `vitals` + 防重入与 30 分钟草稿过期；`useSSE.ts`/`useCrossAIDiagnostic.ts`/`useBreakGlassFlow.ts`/`usePatientTimeline.ts`。
+
 ## Next Step
-全部 Batch 1 → Batch 2 → Batch 3 已完成并通过全栈最终验收门禁（Go 12 个测试包全部 `ok`，`ai_agent` 26 passed，`tamper_tool` 4 passed，Frontend `vue-tsc --noEmit` 0 errors / Vitest 14 文件 56 passed / `npm run build` 构建成功）。
+全部 Batch 1 → Batch 7（Stages 1–6）已完成并在宿主机通过全栈验收门禁：
+- `chaincode`: `go test -count=1 -v ./...` 4/4 PASS
+- `backend`: `go test -count=1 ./...` 15/15 包全绿（含 88 条黄金路由测试）
+- `ai_agent` + `tamper_tool`: `pytest -p no:xonsh -v ai_agent tamper_tool` 47/47 PASS
+- `frontend`: `npx vue-tsc --noEmit` 0 errors / `npx vitest run` 17 文件 85 passed / `npm run build` 构建成功
+- 待办项：宿主机未安装 `gcc` 且当前未启动 Docker Desktop，启动 Docker Desktop 后可在 Linux Go 容器内一键补跑 `chaincode` 与 `backend` 的 `go test -race ./...` 最终竞态扫描。
