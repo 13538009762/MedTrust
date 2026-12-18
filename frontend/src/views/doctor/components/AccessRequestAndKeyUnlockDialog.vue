@@ -389,5 +389,4 @@ const captchaAnswerModel = computed({
   set: (val: string) => emit('update:captchaAnswer', val),
 })
 </script>
-<style scoped src="../CrossQueryView.css"></style>
 

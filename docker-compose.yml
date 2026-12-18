@@ -47,6 +47,27 @@ services:
       timeout: 3s
       retries: 5
 
+  ipfs:
+    image: ipfs/kubo:v0.30.0
+    container_name: medtrust-ipfs
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      IPFS_PROFILE: server
+    ports:
+      - "127.0.0.1:5001:5001"
+      - "127.0.0.1:8088:8080"
+    volumes:
+      - medtrust-ipfs-data:/data/ipfs
+    networks:
+      - medtrust-fabric-net
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs id >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
   ai_agent:
     build:
       context: ./ai_agent
@@ -91,10 +112,12 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-medtrust_redis_2026_change_me}
       JWT_SECRET: ${JWT_SECRET}
       AES_MASTER_KEY: ${AES_MASTER_KEY}
+      AES_PREVIOUS_MASTER_KEY: ${AES_PREVIOUS_MASTER_KEY:-}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12}
       BLOCKCHAIN_MODE: ${BLOCKCHAIN_MODE:-mock}
       FABRIC_PEER_ENDPOINT: ${FABRIC_PEER_ENDPOINT:-peer0.org1.example.com:7051}
+      IPFS_API_URL: ${IPFS_API_URL:-http://ipfs:5001}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_API_URL: ${AI_API_URL:-}
       AI_MODEL: ${AI_MODEL:-deepseek-chat}
@@ -107,6 +130,8 @@ services:
       mysql:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      ipfs:
         condition: service_healthy
     networks:
       - medtrust-fabric-net
@@ -149,3 +174,5 @@ volumes:
     name: medtrust-mysql-data
   medtrust-redis-data:
     name: medtrust-redis-data
+  medtrust-ipfs-data:
+    name: medtrust-ipfs-data

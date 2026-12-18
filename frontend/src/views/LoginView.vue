@@ -1,417 +1,390 @@
 <template>
   <div class="login-container">
-    <!-- 左侧：满屏企业级深蓝临床架构幕 (.hero-area) -->
-    <aside class="hero-area" aria-label="MedTrust 医疗数据可信共享平台说明">
-      <!-- 极克制建筑线框底纹（纯细线，无发光无旋转） -->
-      <svg class="hero-blueprint" viewBox="0 0 640 420" fill="none" aria-hidden="true">
-        <g stroke="rgba(148, 163, 184, 0.08)" stroke-width="1">
-          <line x1="0" y1="70" x2="640" y2="70" />
-          <line x1="0" y1="140" x2="640" y2="140" />
-          <line x1="0" y1="210" x2="640" y2="210" />
-          <line x1="0" y1="280" x2="640" y2="280" />
-          <line x1="0" y1="350" x2="640" y2="350" />
-          <line x1="160" y1="0" x2="160" y2="420" />
-          <line x1="320" y1="0" x2="320" y2="420" />
-          <line x1="480" y1="0" x2="480" y2="420" />
-        </g>
-        <!-- 右上角极淡临床十字与账本节点几何示意 -->
-        <g stroke="rgba(186, 230, 253, 0.1)" stroke-width="1">
-          <rect x="440" y="34" width="160" height="160" rx="2" />
-          <rect x="480" y="74" width="80" height="80" rx="2" />
-          <line x1="520" y1="54" x2="520" y2="174" />
-          <line x1="460" y1="114" x2="580" y2="114" />
-          <rect x="476" y="70" width="8" height="8" fill="rgba(186, 230, 253, 0.12)" />
-          <rect x="556" y="70" width="8" height="8" fill="rgba(186, 230, 253, 0.12)" />
-          <rect x="476" y="150" width="8" height="8" fill="rgba(186, 230, 253, 0.12)" />
-          <rect x="556" y="150" width="8" height="8" fill="rgba(186, 230, 253, 0.12)" />
-        </g>
-      </svg>
-
-      <!-- 左栏顶部企业标识栏（与右栏顶栏严格 72px 等高对齐） -->
-      <header class="hero-header">
-        <div class="brand-lockup">
-          <img src="/emblem.png" class="brand-emblem" alt="MedTrust 徽标" />
-          <div class="brand-titles">
-            <span class="brand-name">MedTrust</span>
-            <span class="brand-sep" aria-hidden="true"></span>
-            <span class="brand-full-name">医疗数据区块链可信共享平台 2.0</span>
-          </div>
-        </div>
-      </header>
-
-      <!-- 左栏主体：核心定位 + 2x2 结构化业务能力矩阵 -->
-      <div class="hero-body">
-        <div class="hero-intro">
-          <div class="hero-kicker">
-            <span class="kicker-bar" aria-hidden="true"></span>
-            <span>跨机构医疗数据可信基础设施</span>
-          </div>
-          <h1 class="hero-title">安全可控的跨院临床数据共享底座</h1>
-          <p class="hero-subtitle">
-            围绕多院区医联体诊疗协同与合规监管需求，构建链下密文隔离存储与联盟链账本锚定体系，保障病历授权调阅、全链路防篡改核验与急诊破窗访问全程可信可溯。
-          </p>
-        </div>
-
-        <div class="capability-matrix" role="list" aria-label="核心架构能力">
-          <div
-            v-for="item in capabilities"
-            :key="item.code"
-            class="capability-cell"
-            role="listitem"
-          >
-            <div class="cell-head">
-              <span class="cell-code mono">{{ item.code }}</span>
-              <span class="cell-spec mono">{{ item.spec }}</span>
-            </div>
-            <h2 class="cell-title">{{ item.title }}</h2>
-            <p class="cell-desc">{{ item.desc }}</p>
-          </div>
+    <!-- 顶部通栏导航 -->
+    <header class="top-nav">
+      <div class="nav-brand">
+        <img src="/emblem.png" class="brand-logo" alt="MedTrust 徽标" />
+        <div class="brand-text">
+          <span class="brand-name">MedTrust</span>
+          <span class="brand-sep" aria-hidden="true"></span>
+          <span class="brand-sub">医疗数据可信共享平台 2.0</span>
         </div>
       </div>
 
-      <!-- 左栏底部状态栏（与右栏底栏严格 56px 等高对齐） -->
-      <footer class="hero-footer">
-        <div class="consortium-strip">
-          <span class="consortium-label">医联体互认机构</span>
-          <span class="consortium-divider" aria-hidden="true"></span>
-          <span class="consortium-names">第一人民医院（总院） / 省立中心医院 / 协和医学中心</span>
-        </div>
+      <div class="nav-center" aria-hidden="true">
+        <span class="center-line"></span>
+        <span class="center-title">统一身份认证中心</span>
+        <span class="center-line"></span>
+      </div>
 
+      <div class="nav-right">
         <div
-          class="chain-status-inline"
-          :class="chainConnected ? 'is-online' : 'is-standby'"
+          class="chain-pill"
+          :class="chainConnected ? 'is-live' : 'is-standby'"
           :title="chainStatusTitle"
         >
-          <span class="status-dot" aria-hidden="true"></span>
-          <span class="status-text">{{ chainStatusText }}</span>
+          <span class="chain-dot" aria-hidden="true"></span>
+          <span class="chain-text">{{ chainStatusText }}</span>
         </div>
-      </footer>
-    </aside>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <button type="button" class="nav-link-btn" @click="handleForgotPwd">
+          资质与密码申诉
+        </button>
+      </div>
+    </header>
 
-    <!-- 右侧：满屏纯净白昼认证工作区 (.login-glass-card) -->
-    <main class="login-glass-card" aria-label="统一身份认证与患者自主建档">
-      <!-- 右栏顶部辅助栏（与左栏顶栏严格 72px 等高对齐） -->
-      <header class="auth-topbar">
-        <span class="auth-topbar-title">统一身份认证中心</span>
-        <div class="auth-topbar-actions">
-          <span class="compliance-tag">等保三级合规网关</span>
-          <span class="topbar-sep" aria-hidden="true"></span>
-          <button type="button" class="topbar-link-btn" @click="handleForgotPwd">
-            资质与密码申诉
+    <!-- 中央主体：左视觉叙事 + 右悬浮磨砂认证舱 -->
+    <div class="main-content">
+      <!-- 左侧 Hero 区域（靠上布局，让底部现代医院园区实景完整呈现） -->
+      <section class="hero-area" aria-label="平台简介与核心能力">
+        <div class="hero-eyebrow">
+          <span class="eyebrow-dot" aria-hidden="true"></span>
+          <span>Hyperledger Fabric 联盟链 · IPFS 密文隔离存证</span>
+        </div>
+
+        <h1 class="hero-title">
+          医疗数据可信共享，<br />
+          始于每一次严谨授权。
+        </h1>
+
+        <p class="hero-subtitle">
+          面向跨院区医联体临床协同，以链下密文隔离存储与联盟链账本锚定守护患者隐私，让每一次病历调阅都有据可查、可信可控。
+        </p>
+
+        <!-- 三列磨砂瓷白特性卡（克制矢量图标，高对比度易读） -->
+        <div class="feature-grid" role="list" aria-label="核心安全与业务能力">
+          <article
+            v-for="item in featureCards"
+            :key="item.title"
+            class="feature-card"
+            role="listitem"
+          >
+            <div class="feature-icon" :class="item.tone" aria-hidden="true">
+              <el-icon><component :is="item.icon" /></el-icon>
+            </div>
+            <h2 class="feature-title">{{ item.title }}</h2>
+            <p class="feature-desc">{{ item.desc }}</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- 右侧悬浮磨砂白瓷登录/建档舱 (.login-glass-card) -->
+      <main class="login-glass-card" aria-label="身份认证与患者自主建档">
+        <!-- 顶部真实功能模式切换分段胶囊 -->
+        <div class="mode-segmented" role="tablist" aria-label="认证模式切换">
+          <button
+            type="button"
+            role="tab"
+            class="seg-btn"
+            :class="{ 'is-active': mode === 'login' }"
+            :aria-selected="mode === 'login'"
+            @click="switchToLogin"
+          >
+            <el-icon><User /></el-icon>
+            <span>账号登录</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="seg-btn"
+            :class="{ 'is-active': mode === 'register' }"
+            :aria-selected="mode === 'register'"
+            @click="switchToRegister"
+          >
+            <el-icon><Edit /></el-icon>
+            <span>患者建档</span>
           </button>
         </div>
-      </header>
 
-      <!-- 右栏核心表单区（精准居中，固定舒适阅读宽度） -->
-      <div class="auth-main">
-        <div class="auth-form-shell">
-          <!-- 企业级下划线模式切换栏 -->
-          <div class="auth-tabs" role="tablist" aria-label="认证模式切换">
-            <button
-              type="button"
-              role="tab"
-              class="auth-tab"
-              :class="{ 'is-active': mode === 'login' }"
-              :aria-selected="mode === 'login'"
-              @click="switchToLogin"
-            >
-              账号密码登录
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="auth-tab"
-              :class="{ 'is-active': mode === 'register' }"
-              :aria-selected="mode === 'register'"
-              @click="switchToRegister"
-            >
-              患者自主建档
-            </button>
-          </div>
+        <transition name="card-fade" mode="out-in">
+          <!-- 登录模式 -->
+          <div v-if="mode === 'login'" key="login-mode" class="auth-body">
+            <div class="card-header">
+              <h2>欢迎登录</h2>
+              <p>使用机构执业账号或个人健康档案账号登录 MedTrust</p>
+            </div>
 
-          <transition name="form-fade" mode="out-in">
-            <!-- 登录模式 -->
-            <div v-if="mode === 'login'" key="login-mode" class="auth-stage">
-              <div class="stage-header">
-                <h2>欢迎登录</h2>
-                <p>请使用医院分配的执业账号或个人健康档案账号登录系统</p>
+            <form class="auth-form" @submit.prevent="handleLogin">
+              <div class="field-block">
+                <label class="field-label" for="login-username">账号</label>
+                <el-form-item class="bare-item">
+                  <el-input
+                    id="login-username"
+                    v-model="username"
+                    placeholder="请输入账号名 / 执业医生证号 / 健康档案号"
+                    :prefix-icon="User"
+                    size="large"
+                    clearable
+                    autocomplete="username"
+                  />
+                </el-form-item>
               </div>
 
-              <form class="login-form" @submit.prevent="handleLogin">
-                <div class="field-group">
-                  <label class="field-label" for="login-username">登录账号</label>
-                  <el-form-item class="compact-form-item">
-                    <el-input
-                      id="login-username"
-                      v-model="username"
-                      placeholder="请输入账号名 / 执业医生证号 / 档案账号"
-                      :prefix-icon="User"
-                      size="large"
-                      clearable
-                      autocomplete="username"
-                    />
-                  </el-form-item>
-                </div>
+              <div class="field-block">
+                <label class="field-label" for="login-password">密码</label>
+                <el-form-item class="bare-item">
+                  <el-input
+                    id="login-password"
+                    v-model="password"
+                    type="password"
+                    placeholder="请输入系统登录密码"
+                    :prefix-icon="Lock"
+                    size="large"
+                    show-password
+                    autocomplete="current-password"
+                  />
+                </el-form-item>
+              </div>
 
-                <div class="field-group">
-                  <label class="field-label" for="login-password">登录密码</label>
-                  <el-form-item class="compact-form-item">
+              <div class="field-block">
+                <label class="field-label" for="login-captcha">安全验证码</label>
+                <el-form-item class="bare-item">
+                  <div class="captcha-wrapper">
                     <el-input
-                      id="login-password"
-                      v-model="password"
-                      type="password"
-                      placeholder="请输入系统登录密码"
-                      :prefix-icon="Lock"
+                      id="login-captcha"
+                      v-model="captchaAnswer"
+                      placeholder="请输入计算结果"
+                      :prefix-icon="Finished"
                       size="large"
-                      show-password
-                      autocomplete="current-password"
+                      class="captcha-input"
+                      autocomplete="off"
                     />
-                  </el-form-item>
-                </div>
-
-                <div class="field-group">
-                  <label class="field-label" for="login-captcha">图形安全验证码</label>
-                  <el-form-item class="compact-form-item">
-                    <div class="captcha-wrapper">
-                      <el-input
-                        id="login-captcha"
-                        v-model="captchaAnswer"
-                        placeholder="请输入右侧算式结果"
-                        :prefix-icon="Finished"
-                        size="large"
-                        class="captcha-input"
-                        autocomplete="off"
+                    <div
+                      class="captcha-img-container"
+                      role="button"
+                      tabindex="0"
+                      aria-label="刷新图形验证码"
+                      title="点击刷新验证码"
+                      @click="fetchCaptcha"
+                      @keydown.enter.prevent="fetchCaptcha"
+                      @keydown.space.prevent="fetchCaptcha"
+                    >
+                      <img
+                        v-if="captchaImg"
+                        :src="captchaImg"
+                        alt="验证码"
+                        class="captcha-img"
                       />
-                      <div
-                        class="captcha-img-container"
-                        role="button"
-                        tabindex="0"
-                        aria-label="刷新图形验证码"
-                        title="点击刷新验证码"
-                        @click="fetchCaptcha"
-                        @keydown.enter.prevent="fetchCaptcha"
-                        @keydown.space.prevent="fetchCaptcha"
-                      >
-                        <img
-                          v-if="captchaImg"
-                          :src="captchaImg"
-                          alt="验证码"
-                          class="captcha-img"
-                        />
-                        <span v-else-if="captchaLoading" class="captcha-loading">
-                          <el-icon class="is-loading"><Loading /></el-icon>
-                          加载中
-                        </span>
-                        <span v-else class="captcha-loading is-retry">
-                          <el-icon><Refresh /></el-icon>
-                          点击刷新
-                        </span>
-                      </div>
+                      <span v-else-if="captchaLoading" class="captcha-loading">
+                        <el-icon class="is-loading"><Loading /></el-icon>
+                        加载中
+                      </span>
+                      <span v-else class="captcha-loading is-retry">
+                        <el-icon><Refresh /></el-icon>
+                        点击刷新
+                      </span>
                     </div>
-                  </el-form-item>
-                </div>
-
-                <div class="form-aux-row">
-                  <el-checkbox v-model="rememberUsername" size="small">记住账号</el-checkbox>
-                  <el-link
-                    type="info"
-                    :underline="false"
-                    class="forgot-link"
-                    @click="handleForgotPwd"
-                  >
-                    忘记密码 / 资质申诉？
-                  </el-link>
-                </div>
-
-                <el-button
-                  type="primary"
-                  class="login-btn"
-                  :loading="loading"
-                  native-type="submit"
-                >
-                  安 全 登 录
-                </el-button>
-              </form>
-
-              <div class="auth-role-note">
-                <span class="role-note-label">支持接入角色：</span>
-                <span>执业医生、医技科室、就诊患者、监管专员、系统管理员</span>
+                  </div>
+                </el-form-item>
               </div>
 
+              <div class="form-aux-row">
+                <el-checkbox v-model="rememberUsername">记住账号</el-checkbox>
+                <button type="button" class="forgot-link-btn" @click="handleForgotPwd">
+                  忘记密码？
+                </button>
+              </div>
+
+              <el-button
+                type="primary"
+                class="login-btn"
+                :loading="loading"
+                native-type="submit"
+              >
+                <span class="btn-content">
+                  <span>安全登录</span>
+                  <el-icon v-if="!loading" class="btn-arrow"><Right /></el-icon>
+                </span>
+              </el-button>
+            </form>
+
+            <div class="card-footer">
               <div class="register-footer">
-                <span>还没有个人健康档案账户？</span>
-                <el-link class="purple-link" :underline="false" @click="switchToRegister">
+                <span>还没有个人健康档案？</span>
+                <el-link class="accent-link" :underline="false" @click="switchToRegister">
                   立即自主注册建档
                 </el-link>
               </div>
-              <div class="doctor-tip-footer">
-                执业医生及监管账号涉及临床资质核验，须由所属医院管理员统一录入开设。
-              </div>
+              <p class="role-caption">
+                支持执业医生、医技科室、就诊患者与监管专员登录；临床执业及监管账号由医院管理员核验开设。
+              </p>
+            </div>
+          </div>
+
+          <!-- 患者自主建档模式 -->
+          <div v-else key="register-mode" class="auth-body auth-body--register">
+            <div class="card-header card-header--compact">
+              <h2>患者自主建档注册</h2>
+              <p>创建个人跨院电子健康档案访问账号</p>
             </div>
 
-            <!-- 患者自主建档注册模式 -->
-            <div v-else key="register-mode" class="auth-stage auth-stage--register">
-              <div class="stage-header stage-header--compact">
-                <h2>患者自主建档注册</h2>
-                <p>创建个人跨院医疗可信共享健康档案账号</p>
+            <div class="reg-notice" role="note">
+              <el-icon class="notice-icon"><InfoFilled /></el-icon>
+              <span>仅限就诊患者自主建档；临床执业医生及监管专员账号须由医院管理员核验开设。</span>
+            </div>
+
+            <el-form
+              :model="regForm"
+              label-position="top"
+              class="auth-form reg-form"
+              @submit.prevent="handleRegister"
+            >
+              <el-row :gutter="10">
+                <el-col :span="12">
+                  <el-form-item label="真实姓名" required class="reg-form-item">
+                    <el-input
+                      v-model="regForm.real_name"
+                      placeholder="就诊人真实姓名"
+                      :prefix-icon="User"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="12">
+                  <el-form-item label="登录账号" required class="reg-form-item">
+                    <el-input
+                      v-model="regForm.username"
+                      placeholder="如 pat_wang"
+                      :prefix-icon="Edit"
+                    />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+
+              <el-row :gutter="10">
+                <el-col :span="13">
+                  <el-form-item label="居民身份证号" required class="reg-form-item">
+                    <el-input
+                      v-model="regForm.id_card"
+                      placeholder="18位居民身份证号"
+                      :prefix-icon="CreditCard"
+                      maxlength="18"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="11">
+                  <el-form-item label="联系手机号" required class="reg-form-item">
+                    <el-input
+                      v-model="regForm.phone"
+                      placeholder="11位手机号"
+                      :prefix-icon="Iphone"
+                      maxlength="11"
+                    />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+
+              <p class="reg-tip">
+                用于跨院防重名精准索引档案，急诊破窗时实时推送知情预警。
+              </p>
+
+              <el-row :gutter="10">
+                <el-col :span="12">
+                  <el-form-item label="设置密码" required class="reg-form-item">
+                    <el-input
+                      v-model="regForm.password"
+                      type="password"
+                      placeholder="至少8位含字母数字"
+                      :prefix-icon="Lock"
+                      show-password
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="12">
+                  <el-form-item label="确认密码" required class="reg-form-item">
+                    <el-input
+                      v-model="regForm.confirm_password"
+                      type="password"
+                      placeholder="再次输入密码"
+                      :prefix-icon="Lock"
+                      show-password
+                    />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+
+              <!-- 实时密码强度校验条 -->
+              <div class="pwd-meter" aria-live="polite">
+                <div class="pwd-track">
+                  <span
+                    v-for="idx in 3"
+                    :key="idx"
+                    class="pwd-seg"
+                    :class="idx <= passwordStrength.level ? `is-${passwordStrength.tone}` : ''"
+                  ></span>
+                </div>
+                <div class="pwd-meta">
+                  <span class="pwd-checks">
+                    <span :class="{ 'is-met': passwordStrength.hasMinLen }">至少 8 位</span>
+                    <span :class="{ 'is-met': passwordStrength.hasLetter }">含字母</span>
+                    <span :class="{ 'is-met': passwordStrength.hasDigit }">含数字</span>
+                  </span>
+                  <span class="pwd-grade" :class="`is-${passwordStrength.tone}`">
+                    {{ passwordStrength.label }}
+                  </span>
+                </div>
               </div>
 
-              <div class="reg-notice-strip" role="note">
-                <el-icon class="notice-icon"><InfoFilled /></el-icon>
-                <span>
-                  <strong>仅限就诊患者自主建档：</strong>临床执业医生及监管专员账号须核验执业资质，由医疗机构管理员统一开设。
-                </span>
-              </div>
-
-              <el-form
-                :model="regForm"
-                label-position="top"
-                class="login-form reg-form"
-                @submit.prevent="handleRegister"
+              <el-button
+                type="primary"
+                class="login-btn"
+                :loading="regLoading"
+                native-type="submit"
               >
-                <el-row :gutter="12">
-                  <el-col :span="12">
-                    <el-form-item label="真实姓名" required class="reg-form-item">
-                      <el-input
-                        v-model="regForm.real_name"
-                        placeholder="就诊人真实姓名"
-                        :prefix-icon="User"
-                      />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :span="12">
-                    <el-form-item label="登录账号名" required class="reg-form-item">
-                      <el-input
-                        v-model="regForm.username"
-                        placeholder="如 pat_wang"
-                        :prefix-icon="Edit"
-                      />
-                    </el-form-item>
-                  </el-col>
-                </el-row>
+                完成自主建档
+              </el-button>
+            </el-form>
 
-                <el-row :gutter="12">
-                  <el-col :span="13">
-                    <el-form-item label="居民身份证号" required class="reg-form-item">
-                      <el-input
-                        v-model="regForm.id_card"
-                        placeholder="请输入18位居民身份证号"
-                        :prefix-icon="CreditCard"
-                        maxlength="18"
-                      />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :span="11">
-                    <el-form-item label="联系手机号" required class="reg-form-item">
-                      <el-input
-                        v-model="regForm.phone"
-                        placeholder="请输入11位手机号"
-                        :prefix-icon="Iphone"
-                        maxlength="11"
-                      />
-                    </el-form-item>
-                  </el-col>
-                </el-row>
-                <div class="reg-field-note">
-                  身份证号用于跨院防重名精准索引，手机号用于接收急诊破窗知情预警。
-                </div>
-
-                <el-row :gutter="12">
-                  <el-col :span="12">
-                    <el-form-item label="登录密码" required class="reg-form-item">
-                      <el-input
-                        v-model="regForm.password"
-                        type="password"
-                        placeholder="≥8位，含字母与数字"
-                        :prefix-icon="Lock"
-                        show-password
-                      />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :span="12">
-                    <el-form-item label="确认密码" required class="reg-form-item">
-                      <el-input
-                        v-model="regForm.confirm_password"
-                        type="password"
-                        placeholder="请再次输入密码"
-                        :prefix-icon="Lock"
-                        show-password
-                      />
-                    </el-form-item>
-                  </el-col>
-                </el-row>
-
-                <!-- 密码策略实时校核条 -->
-                <div class="pwd-policy-bar" aria-live="polite">
-                  <div class="pwd-segments">
-                    <span
-                      v-for="idx in 3"
-                      :key="idx"
-                      class="pwd-seg"
-                      :class="idx <= passwordStrength.level ? `is-${passwordStrength.tone}` : ''"
-                    ></span>
-                  </div>
-                  <div class="pwd-policy-meta">
-                    <span class="pwd-checks">
-                      <span :class="{ 'is-met': passwordStrength.hasMinLen }">至少8位</span>
-                      <span :class="{ 'is-met': passwordStrength.hasLetter }">含字母</span>
-                      <span :class="{ 'is-met': passwordStrength.hasDigit }">含数字</span>
-                    </span>
-                    <span class="pwd-status" :class="`is-${passwordStrength.tone}`">
-                      {{ passwordStrength.label }}
-                    </span>
-                  </div>
-                </div>
-
-                <el-button
-                  type="primary"
-                  class="login-btn"
-                  :loading="regLoading"
-                  native-type="submit"
-                >
-                  立 即 完 成 自 主 建 档
-                </el-button>
-              </el-form>
-
-              <div class="register-footer">
-                <span>已有健康档案账号？</span>
-                <el-link class="purple-link" :underline="false" @click="switchToLogin">
-                  返回系统登录
-                </el-link>
-              </div>
+            <div class="register-footer register-footer--reg">
+              <span>已有健康档案账号？</span>
+              <el-link class="accent-link" :underline="false" @click="switchToLogin">
+                返回系统登录
+              </el-link>
             </div>
-          </transition>
-        </div>
+          </div>
+        </transition>
+      </main>
+    </div>
+
+    <!-- 底部通栏磨砂状态栏 -->
+    <footer class="bottom-bar">
+      <div class="bottom-left">
+        <span class="bottom-strong">互认医联体</span>
+        <span class="bottom-dot" aria-hidden="true">·</span>
+        <span>第一人民医院（总院） / 省立中心医院 / 协和医学中心</span>
       </div>
 
-      <!-- 右栏底部版权与鉴权声明栏（与左栏底栏严格 56px 等高对齐） -->
-      <footer class="auth-bottombar">
-        <span>&copy; 2026 MedTrust 医疗数据可信共享平台</span>
-        <span class="auth-badges-plain">
-          <el-icon><CircleCheck /></el-icon>
-          <span>密码学可信鉴权</span>
-          <span class="plain-dot" aria-hidden="true">·</span>
-          <span>X.509 机构认证</span>
-        </span>
-      </footer>
-    </main>
+      <div class="bottom-center">
+        <span>密码学可信鉴权 · X.509 机构认证 · 等保三级合规</span>
+      </div>
+
+      <div class="bottom-right">
+        <span>MedTrust 医疗数据可信共享平台 · v2.0</span>
+        <span class="bottom-sep" aria-hidden="true">|</span>
+        <button type="button" class="bottom-link-btn" @click="handleForgotPwd">
+          安全合规说明
+        </button>
+      </div>
+    </footer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
+import type { Component } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   User,
   Lock,
-  CircleCheck,
+  Share,
   CreditCard,
   Iphone,
   Edit,
   Finished,
   Loading,
   Refresh,
+  FirstAidKit,
   InfoFilled,
+  Right,
 } from '@element-plus/icons-vue'
 import { ElMessage, ElNotification, ElMessageBox } from 'element-plus'
 import { getCaptchaApi, loginApi, registerApi, getBlockchainStatusApi } from '../api'
@@ -423,11 +396,11 @@ import {
   extractApiErrorMessage,
 } from '../utils/passwordPolicy'
 
-interface CapabilityItem {
-  code: string
-  spec: string
+interface FeatureCardItem {
   title: string
   desc: string
+  icon: Component
+  tone: 'tone-blue' | 'tone-teal' | 'tone-coral'
 }
 
 interface RegisterFormState {
@@ -473,30 +446,24 @@ const regForm = ref<RegisterFormState>({
   confirm_password: '',
 })
 
-const capabilities: CapabilityItem[] = [
+const featureCards: FeatureCardItem[] = [
   {
-    code: '01',
-    spec: 'AES-256-GCM / IPFS',
-    title: '链下密文隔离存储',
-    desc: '病历文本与影像附件经端侧对称加密后写入分布式 IPFS 节点，防止明文暴露并避免账本膨胀。',
+    title: '端侧密文与链下隔离',
+    desc: 'AES-256-GCM 端侧加密写入 IPFS，明文绝不暴露。',
+    icon: Lock,
+    tone: 'tone-blue',
   },
   {
-    code: '02',
-    spec: 'Hyperledger Fabric 2.5',
     title: '联盟链不可篡改存证',
-    desc: '数据哈希指纹、患者授权策略与全生命周期操作实时上链锚定，支持监管端动态一致性核验。',
+    desc: '数据指纹与授权实时锚定 Fabric，全程可核验。',
+    icon: Share,
+    tone: 'tone-teal',
   },
   {
-    code: '03',
-    spec: 'Break-Glass Audit',
-    title: '急诊破窗闭环监管',
-    desc: '急危重症抢救即时放行跨院病历调阅，同步向患者推送知情预警并生成事后审计复核工单。',
-  },
-  {
-    code: '04',
-    spec: 'RBAC / X.509',
-    title: '多角色统一安全网关',
-    desc: '按医院、科室及角色权限边界统一收口接口鉴权，兼顾临床调阅效率与患者隐私合规。',
+    title: '急诊破窗与知情闭环',
+    desc: '急危重症即时放行，同步患者预警与监管审计。',
+    icon: FirstAidKit,
+    tone: 'tone-coral',
   },
 ]
 
@@ -504,13 +471,13 @@ const chainConnected = computed<boolean>(() => Boolean(chainStatus.value?.connec
 
 const chainStatusText = computed<string>(() => {
   if (!chainStatus.value) {
-    return 'Fabric 联盟链 · 运行就绪'
+    return 'Fabric 联盟链就绪'
   }
-  const modeLabel = chainStatus.value.mode === 'mock' ? '联盟链沙箱已连接' : 'Fabric 联盟链已连接'
+  const label = chainStatus.value.mode === 'mock' ? '联盟链沙箱已连接' : 'Fabric 联盟链已连接'
   if (chainStatus.value.latest_block > 0) {
-    return `${modeLabel} · 区块 #${chainStatus.value.latest_block}`
+    return `${label} · 区块 #${chainStatus.value.latest_block}`
   }
-  return chainStatus.value.connected ? modeLabel : 'Fabric 联盟链待命'
+  return chainStatus.value.connected ? label : 'Fabric 联盟链待命'
 })
 
 const chainStatusTitle = computed<string>(() => {
@@ -518,7 +485,7 @@ const chainStatusTitle = computed<string>(() => {
     return 'Hyperledger Fabric 联盟链可信存证通道'
   }
   const network = chainStatus.value.network || 'medtrust-channel'
-  return `通道 ${network} · 当前区块高度 #${chainStatus.value.latest_block}`
+  return `通道 ${network} · 最新区块高度 #${chainStatus.value.latest_block}`
 })
 
 const passwordStrength = computed<PasswordStrengthState>(() => {
@@ -531,7 +498,7 @@ const passwordStrength = computed<PasswordStrengthState>(() => {
     return {
       level: 0,
       tone: 'idle',
-      label: '待设置密码',
+      label: '待设置',
       hasMinLen: false,
       hasLetter: false,
       hasDigit: false,
@@ -543,7 +510,7 @@ const passwordStrength = computed<PasswordStrengthState>(() => {
     return {
       level: 1,
       tone: 'weak',
-      label: '强度偏弱',
+      label: '偏弱',
       hasMinLen,
       hasLetter,
       hasDigit,
@@ -781,444 +748,475 @@ async function handleRegister(): Promise<void> {
 
 <style scoped>
 /* ==========================================================================
-   MedTrust 2.0 · 满屏企业级非对称双栏认证门户 (Edge-to-Edge Enterprise Split)
-   无浮空留白 · 无光球/渐变字/赛博特效 · 顶底严格水平对齐的机构级网格
+   MedTrust 2.0 · 现代医院实景地平线 × 悬浮磨砂认证舱
+   - 真实建筑摄影底图 + 克制深海天际对比度稳定层（零科幻全息与霓虹特效）
+   - 顶部通栏导航 + 左侧三列高对比磨砂特性卡 + 右侧磨砂瓷白登录舱 + 底部通栏状态条
    ========================================================================== */
 .login-container {
+  position: relative;
   min-height: 100vh;
   width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 56%) minmax(460px, 44%);
-  background-color: #ffffff;
-  overflow-x: hidden;
-}
-
-/* ==========================================================================
-   左栏：企业级临床藏青蓝架构区 (.hero-area)
-   ========================================================================== */
-.hero-area {
-  position: relative;
+  background-color: #0e3157;
+  background-image: url('/images/login-campus-bg.jpg');
+  background-size: cover;
+  background-position: center bottom;
+  background-repeat: no-repeat;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  background: linear-gradient(180deg, #0b1f33 0%, #0e2842 58%, #0a1b2d 100%);
-  color: #f8fafc;
-  border-right: 1px solid #1e3a57;
-  overflow: hidden;
+  overflow-x: hidden;
+  font-family: var(--mt-font-sans, -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-.hero-blueprint {
+/* 顶部极轻压暗与左上天际文字对比度稳定层（不遮挡底部现代医院实景） */
+.login-container::before {
+  content: '';
   position: absolute;
-  top: 72px;
-  right: 0;
-  width: min(640px, 100%);
-  height: auto;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(6, 26, 52, 0.56) 0%, rgba(6, 26, 52, 0.16) 15%, rgba(6, 26, 52, 0) 32%),
+    radial-gradient(ellipse 58% 52% at 22% 30%, rgba(6, 25, 48, 0.34) 0%, rgba(6, 25, 48, 0) 74%);
   pointer-events: none;
   z-index: 0;
 }
 
-.hero-header,
-.hero-body,
-.hero-footer {
+.top-nav,
+.main-content,
+.bottom-bar {
   position: relative;
-  z-index: 1;
+  z-index: 2;
 }
 
-/* 左栏顶栏：72px 固定高度，与右栏顶栏严丝合缝对齐 */
-.hero-header {
-  height: 72px;
-  padding: 0 48px;
-  display: flex;
+/* ==========================================================================
+   顶部通栏导航
+   ========================================================================== */
+.top-nav {
+  height: 68px;
+  padding: 0 clamp(24px, 4vw, 56px);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  gap: 16px;
   flex-shrink: 0;
 }
 
-.brand-lockup {
+.nav-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
+  justify-self: start;
 }
 
-.brand-emblem {
+.brand-logo {
   width: 34px;
   height: 34px;
   object-fit: contain;
   flex-shrink: 0;
+  filter: drop-shadow(0 2px 6px rgba(4, 18, 38, 0.35));
 }
 
-.brand-titles {
+.brand-text {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
 }
 
 .brand-name {
   font-size: 20px;
   font-weight: 800;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.02em;
   color: #ffffff;
 }
 
 .brand-sep {
   width: 1px;
   height: 15px;
-  background: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.32);
 }
 
-.brand-full-name {
+.brand-sub {
   font-size: 14px;
   font-weight: 500;
-  color: #cbd5e1;
-  letter-spacing: 0.2px;
-}
-
-/* 左栏中部主体 */
-.hero-body {
-  flex: 1;
-  width: 100%;
-  padding: 40px clamp(40px, 4.5vw, 72px);
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  max-width: 880px;
-  margin: 0 auto;
-}
-
-.hero-intro {
-  margin-bottom: 36px;
-}
-
-.hero-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #7dd3fc;
-  letter-spacing: 0.5px;
-  margin-bottom: 14px;
-}
-
-.kicker-bar {
-  width: 24px;
-  height: 2px;
-  background: #38bdf8;
-  display: inline-block;
-}
-
-.hero-title {
-  font-size: clamp(28px, 2.4vw, 36px);
-  font-weight: 700;
-  color: #ffffff;
-  line-height: 1.26;
-  letter-spacing: -0.4px;
-  margin: 0 0 16px 0;
-}
-
-.hero-subtitle {
-  font-size: 14.5px;
-  line-height: 1.72;
-  color: #cbd5e1;
-  margin: 0;
-  max-width: 600px;
-}
-
-/* 2x2 企业级结构化细线能力矩阵（IBM Carbon / 金融政企风格） */
-.capability-matrix {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-  border-left: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.capability-cell {
-  padding: 20px 22px;
-  border-right: 1px solid rgba(255, 255, 255, 0.12);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.015);
-  transition: background-color 0.18s ease;
-}
-
-.capability-cell:hover {
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.cell-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.cell-code {
-  font-size: 12px;
-  font-weight: 700;
-  color: #38bdf8;
-}
-
-.cell-spec {
-  font-size: 11px;
-  color: #94a3b8;
-  letter-spacing: 0.2px;
-}
-
-.cell-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: #f8fafc;
-  margin: 0 0 6px 0;
-  line-height: 1.35;
-}
-
-.cell-desc {
-  font-size: 12.5px;
-  line-height: 1.62;
-  color: #94a3b8;
-  margin: 0;
-}
-
-/* 左栏底栏：56px 固定高度，与右栏底栏水平对齐 */
-.hero-footer {
-  min-height: 56px;
-  padding: 12px 48px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(7, 20, 34, 0.35);
-  flex-shrink: 0;
-}
-
-.consortium-strip {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-}
-
-.consortium-label {
-  color: #94a3b8;
-  font-weight: 500;
+  color: rgba(241, 245, 249, 0.92);
   white-space: nowrap;
 }
 
-.consortium-divider {
-  width: 1px;
-  height: 12px;
-  background: rgba(255, 255, 255, 0.18);
+.nav-center {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  justify-self: center;
 }
 
-.consortium-names {
-  color: #e2e8f0;
+.center-line {
+  width: 42px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.center-title {
+  font-size: 13.5px;
   font-weight: 500;
+  color: rgba(248, 250, 252, 0.92);
+  letter-spacing: 0.6px;
+  white-space: nowrap;
 }
 
-.chain-status-inline {
+.nav-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  justify-self: end;
+}
+
+.chain-pill {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: rgba(9, 32, 56, 0.56);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   font-size: 12px;
-  color: #cbd5e1;
+  font-weight: 500;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.status-dot {
+.chain-pill.is-live {
+  background: rgba(6, 56, 52, 0.58);
+  border-color: rgba(110, 231, 183, 0.38);
+}
+
+.chain-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
-.chain-status-inline.is-online .status-dot {
-  background: #10b981;
+.chain-pill.is-live .chain-dot {
+  background: #34d399;
 }
 
-.chain-status-inline.is-standby .status-dot {
-  background: #38bdf8;
+.chain-pill.is-standby .chain-dot {
+  background: #7dd3fc;
 }
 
-/* ==========================================================================
-   右栏：满屏纯净白昼认证工作区 (.login-glass-card)
-   ========================================================================== */
-.login-glass-card {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  background: #ffffff;
-  min-width: 0;
-}
-
-/* 右栏顶栏：72px，与左栏顶栏齐平 */
-.auth-topbar {
-  height: 72px;
-  padding: 0 40px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid #eef2f6;
-  flex-shrink: 0;
-}
-
-.auth-topbar-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: #334155;
-}
-
-.auth-topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 12.5px;
-}
-
-.compliance-tag {
-  color: #475569;
-  font-weight: 500;
-}
-
-.topbar-sep {
+.nav-divider {
   width: 1px;
-  height: 12px;
-  background: #cbd5e1;
+  height: 13px;
+  background: rgba(255, 255, 255, 0.28);
 }
 
-.topbar-link-btn {
+.nav-link-btn {
   appearance: none;
-  background: transparent;
   border: none;
-  padding: 0;
+  background: transparent;
+  padding: 4px 2px;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--mt-primary, #0369a1);
+  color: rgba(248, 250, 252, 0.92);
   cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.16s ease;
 }
 
-.topbar-link-btn:hover {
-  color: var(--mt-primary-hover, #075985);
+.nav-link-btn:hover {
+  opacity: 0.78;
   text-decoration: underline;
 }
 
-/* 右栏居中表单工作区 */
-.auth-main {
+/* ==========================================================================
+   中央主舞台：左视觉区（上偏留出医院建筑景深） + 右悬浮认证舱
+   ========================================================================== */
+.main-content {
   flex: 1;
-  padding: 28px 40px;
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: clamp(14px, 2.6vh, 30px) clamp(28px, 4.5vw, 64px) clamp(18px, 3vh, 36px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(32px, 5vw, 84px);
+  box-sizing: border-box;
+}
+
+/* 左侧 Hero 区域（垂直略偏上，不遮挡左下现代医院建筑） */
+.hero-area {
+  flex: 1;
+  max-width: 608px;
+  align-self: flex-start;
+  padding-top: clamp(18px, 4.5vh, 52px);
+  min-width: 0;
+}
+
+.hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 13px;
+  border-radius: 9999px;
+  background: rgba(8, 30, 56, 0.48);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(186, 230, 253, 0.26);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #e0f2fe;
+  margin-bottom: 18px;
+}
+
+.eyebrow-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #38bdf8;
+  flex-shrink: 0;
+}
+
+.hero-title {
+  font-size: clamp(32px, 3vw, 44px);
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.24;
+  letter-spacing: -0.025em;
+  margin: 0 0 16px 0;
+  text-shadow: 0 2px 16px rgba(6, 24, 48, 0.28);
+}
+
+.hero-subtitle {
+  font-size: 14.5px;
+  line-height: 1.72;
+  color: rgba(241, 245, 249, 0.92);
+  margin: 0 0 28px 0;
+  max-width: 520px;
+  text-shadow: 0 1px 8px rgba(6, 24, 48, 0.22);
+}
+
+/* 三列通透深海蓝毛玻璃特性卡（与实景天际融为一体、高对比度易读） */
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.feature-card {
+  padding: 18px 16px 16px;
+  border-radius: 15px;
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(191, 219, 254, 0.1) 42%,
+    rgba(12, 38, 72, 0.38) 100%
+  );
+  backdrop-filter: blur(20px) saturate(1.65);
+  -webkit-backdrop-filter: blur(20px) saturate(1.65);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    0 14px 32px -12px rgba(4, 18, 38, 0.34),
+    0 2px 8px rgba(4, 18, 38, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.1);
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.22s ease;
+}
+
+.feature-card:hover {
+  transform: translateY(-2px);
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(191, 219, 254, 0.14) 42%,
+    rgba(14, 44, 82, 0.44) 100%
+  );
+  border-color: rgba(186, 230, 253, 0.48);
+  box-shadow:
+    0 18px 38px -10px rgba(4, 18, 38, 0.42),
+    0 4px 12px rgba(4, 18, 38, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.48);
+}
+
+.feature-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
+  font-size: 17px;
+  margin-bottom: 12px;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
-.auth-form-shell {
-  width: 100%;
-  max-width: 412px;
+.feature-icon.tone-blue {
+  background: rgba(56, 189, 248, 0.22);
+  border: 1px solid rgba(125, 211, 252, 0.38);
+  color: #bae6fd;
 }
 
-/* 企业级下划线标签页切换 */
-.auth-tabs {
-  display: flex;
-  gap: 28px;
-  border-bottom: 1px solid #e2e8f0;
-  margin-bottom: 24px;
+.feature-icon.tone-teal {
+  background: rgba(45, 212, 191, 0.2);
+  border: 1px solid rgba(94, 234, 212, 0.36);
+  color: #99f6e4;
 }
 
-.auth-tab {
-  position: relative;
-  appearance: none;
-  background: transparent;
-  border: none;
-  padding: 0 2px 12px;
-  font-family: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  color: #64748b;
-  cursor: pointer;
-  transition: color 0.16s ease;
+.feature-icon.tone-coral {
+  background: rgba(251, 113, 133, 0.22);
+  border: 1px solid rgba(253, 164, 175, 0.38);
+  color: #fecdd3;
 }
 
-.auth-tab:hover {
-  color: #0f172a;
+.feature-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.35;
+  margin: 0 0 6px 0;
+  text-shadow: 0 1px 4px rgba(5, 20, 42, 0.28);
 }
 
-.auth-tab.is-active {
-  color: var(--mt-primary, #0369a1);
+.feature-desc {
+  font-size: 12px;
+  line-height: 1.58;
+  color: rgba(232, 242, 255, 0.88);
+  margin: 0;
+  text-shadow: 0 1px 3px rgba(5, 20, 42, 0.24);
 }
 
-.auth-tab.is-active::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: var(--mt-primary, #0369a1);
+/* ==========================================================================
+   右侧悬浮磨砂白瓷登录舱 (.login-glass-card)
+   ========================================================================== */
+.login-glass-card {
+  width: clamp(410px, 31vw, 452px);
+  flex-shrink: 0;
+  padding: 28px 32px 24px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.93);
+  backdrop-filter: blur(24px) saturate(1.35);
+  -webkit-backdrop-filter: blur(24px) saturate(1.35);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 24px 56px -14px rgba(8, 34, 66, 0.24),
+    0 6px 18px -4px rgba(8, 34, 66, 0.08);
+  box-sizing: border-box;
 }
 
-.stage-header {
+/* 顶部真实功能分段胶囊 */
+.mode-segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 4px;
+  background: rgba(15, 23, 42, 0.06);
+  border-radius: 12px;
   margin-bottom: 22px;
 }
 
-.stage-header--compact {
-  margin-bottom: 14px;
+.seg-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
 }
 
-.stage-header h2 {
+.seg-btn:hover {
+  color: #0f172a;
+}
+
+.seg-btn.is-active {
+  background: #ffffff;
+  color: var(--mt-primary, #0369a1);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08), 0 0.5px 1px rgba(15, 23, 42, 0.05);
+}
+
+.card-header {
+  margin-bottom: 20px;
+}
+
+.card-header--compact {
+  margin-bottom: 12px;
+}
+
+.card-header h2 {
   font-size: 24px;
   font-weight: 700;
   color: #0f172a;
-  margin: 0 0 6px 0;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.02em;
+  margin: 0 0 5px 0;
+  line-height: 1.25;
 }
 
-.stage-header p {
+.card-header p {
   font-size: 13px;
   color: var(--mt-text-muted, #526071);
   margin: 0;
   line-height: 1.5;
 }
 
-/* 清晰锐利的企业级表单控件 */
-.field-group {
-  margin-bottom: 16px;
+.field-block {
+  margin-bottom: 14px;
 }
 
 .field-label {
   display: block;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: #1e293b;
   margin-bottom: 6px;
 }
 
-.compact-form-item {
+.bare-item {
   margin-bottom: 0;
 }
 
-.login-form :deep(.el-input__wrapper) {
+.auth-form :deep(.el-input__wrapper) {
   background-color: #ffffff;
-  box-shadow: 0 0 0 1px #cbd5e1 inset;
-  border-radius: 6px;
+  box-shadow: 0 0 0 1px #cbd5e1 inset !important;
+  border-radius: 10px !important;
+  padding: 2px 12px;
   transition: box-shadow 0.16s ease;
 }
 
-.login-form :deep(.el-input__wrapper:hover) {
-  box-shadow: 0 0 0 1px #64748b inset;
+.auth-form :deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px #64748b inset !important;
 }
 
-.login-form :deep(.el-input__wrapper.is-focus) {
-  box-shadow: 0 0 0 1px var(--mt-primary, #0369a1) inset, 0 0 0 3px rgba(3, 105, 161, 0.16);
+.auth-form :deep(.el-input__wrapper.is-focus) {
+  box-shadow:
+    0 0 0 1.5px var(--mt-primary, #0369a1) inset,
+    0 0 0 3.5px rgba(3, 105, 161, 0.16) !important;
 }
 
-.login-form :deep(.el-input--large .el-input__wrapper) {
-  min-height: 42px;
+.auth-form :deep(.el-input--large .el-input__wrapper) {
+  min-height: 44px;
 }
 
 .reg-form :deep(.el-input__wrapper) {
   min-height: 38px;
+  border-radius: 9px !important;
 }
 
 .captcha-wrapper {
@@ -1233,16 +1231,16 @@ async function handleRegister(): Promise<void> {
 }
 
 .captcha-img-container {
-  width: 128px;
-  height: 42px;
+  width: 152px;
+  height: 44px;
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: 10px;
   overflow: hidden;
   border: 1px solid #cbd5e1;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #f8fafc;
+  background: #f0fdf4;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
   user-select: none;
   flex-shrink: 0;
@@ -1256,7 +1254,8 @@ async function handleRegister(): Promise<void> {
 .captcha-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+  display: block;
 }
 
 .captcha-loading {
@@ -1276,42 +1275,50 @@ async function handleRegister(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 4px 0 20px;
+  margin: 4px 0 18px;
 }
 
 .form-aux-row :deep(.el-checkbox__inner) {
+  border-radius: 4px;
   border-color: #94a3b8;
-  border-radius: 3px;
 }
 
 .form-aux-row :deep(.el-checkbox__label) {
+  font-size: 13px;
   color: #334155;
   font-weight: 500;
 }
 
-.forgot-link {
-  font-size: 12.5px;
-  color: var(--mt-text-muted, #526071) !important;
+.forgot-link-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mt-primary, #0369a1);
   cursor: pointer;
 }
 
-.forgot-link:hover {
-  color: var(--mt-primary, #0369a1) !important;
+.forgot-link-btn:hover {
+  color: var(--mt-primary-hover, #075985);
+  text-decoration: underline;
 }
 
-/* 沉稳实色企业主按钮（严格保持 #0369a1 = rgb(3, 105, 161)） */
+/* 沉稳纯正临床蓝主按钮（严格保留 #0369a1 = rgb(3, 105, 161)，去掉廉价蓝青霓虹渐变） */
 .login-btn {
   width: 100%;
   height: 44px;
-  border-radius: 6px;
-  font-size: 14.5px;
+  border-radius: 10px !important;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.04em;
   background-color: var(--mt-primary, #0369a1) !important;
   border: 1px solid var(--mt-primary, #0369a1) !important;
   color: #ffffff !important;
-  box-shadow: none !important;
-  transition: background-color 0.16s ease, border-color 0.16s ease;
+  box-shadow: 0 4px 12px -2px rgba(3, 105, 161, 0.3) !important;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
 }
 
 .login-btn:hover {
@@ -1319,20 +1326,30 @@ async function handleRegister(): Promise<void> {
   border-color: var(--mt-primary-hover, #075985) !important;
 }
 
-.auth-role-note {
-  margin-top: 20px;
-  padding: 11px 13px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: #475569;
+.login-btn:active {
+  transform: scale(0.992);
 }
 
-.role-note-label {
-  font-weight: 600;
-  color: #334155;
+.btn-content {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.btn-arrow {
+  font-size: 15px;
+  transition: transform 0.16s ease;
+}
+
+.login-btn:hover .btn-arrow {
+  transform: translateX(2px);
+}
+
+.card-footer {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid #e2e8f0;
 }
 
 .register-footer {
@@ -1340,83 +1357,86 @@ async function handleRegister(): Promise<void> {
   justify-content: center;
   align-items: center;
   gap: 6px;
-  margin-top: 18px;
   font-size: 13px;
   color: var(--mt-text-muted, #526071);
 }
 
-.doctor-tip-footer {
-  text-align: center;
-  margin-top: 8px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--mt-text-muted, #526071);
+.register-footer--reg {
+  margin-top: 14px;
 }
 
-.purple-link {
+.accent-link {
   color: var(--mt-primary, #0369a1) !important;
   font-weight: 600;
+  font-size: 13px;
   cursor: pointer;
 }
 
-.purple-link:hover {
+.accent-link:hover {
   color: var(--mt-primary-hover, #075985) !important;
   text-decoration: underline;
 }
 
+.role-caption {
+  margin: 10px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.58;
+  color: var(--mt-text-muted, #526071);
+}
+
 /* ==========================================================================
-   患者自主建档区域
+   患者自主建档模式样式
    ========================================================================== */
-.reg-notice-strip {
+.reg-notice {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-left: 3px solid var(--mt-primary, #0369a1);
-  border-radius: 6px;
-  margin-bottom: 14px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: #334155;
+  gap: 7px;
+  padding: 9px 11px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: 9px;
+  margin-bottom: 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #0c4a6e;
 }
 
 .notice-icon {
   color: var(--mt-primary, #0369a1);
-  font-size: 15px;
-  margin-top: 2px;
+  font-size: 14px;
+  margin-top: 1px;
   flex-shrink: 0;
 }
 
 .reg-form-item {
-  margin-bottom: 11px;
+  margin-bottom: 10px;
 }
 
 .reg-form-item :deep(.el-form-item__label) {
-  padding-bottom: 4px;
-  font-size: 12.5px;
+  padding-bottom: 3px;
+  font-size: 12px;
   font-weight: 600;
   color: #1e293b;
   line-height: 1.25;
 }
 
-.reg-field-note {
+.reg-tip {
   font-size: 11.5px;
-  color: var(--mt-text-muted, #526071);
-  margin: -3px 0 11px;
   line-height: 1.45;
+  color: var(--mt-text-muted, #526071);
+  margin: -2px 0 10px;
 }
 
-.pwd-policy-bar {
+.pwd-meter {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
-  border-radius: 6px;
+  border-radius: 9px;
   padding: 8px 10px;
-  margin: 2px 0 16px;
+  margin: 2px 0 14px;
 }
 
-.pwd-segments {
+.pwd-track {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 5px;
@@ -1424,8 +1444,8 @@ async function handleRegister(): Promise<void> {
 }
 
 .pwd-seg {
-  height: 3px;
-  border-radius: 2px;
+  height: 3.5px;
+  border-radius: 9999px;
   background: #e2e8f0;
   transition: background-color 0.18s ease;
 }
@@ -1442,7 +1462,7 @@ async function handleRegister(): Promise<void> {
   background: #047857;
 }
 
-.pwd-policy-meta {
+.pwd-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1452,7 +1472,7 @@ async function handleRegister(): Promise<void> {
 .pwd-checks {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   color: #64748b;
 }
 
@@ -1461,143 +1481,198 @@ async function handleRegister(): Promise<void> {
   font-weight: 600;
 }
 
-.pwd-status {
+.pwd-grade {
   font-weight: 600;
   color: #64748b;
 }
 
-.pwd-status.is-weak {
+.pwd-grade.is-weak {
   color: #dc2626;
 }
 
-.pwd-status.is-medium {
+.pwd-grade.is-medium {
   color: #b45309;
 }
 
-.pwd-status.is-strong {
+.pwd-grade.is-strong {
   color: #047857;
 }
 
-/* 右栏底栏：56px，与左栏底栏齐平 */
-.auth-bottombar {
-  min-height: 56px;
-  padding: 12px 40px;
-  display: flex;
+/* 切换淡入过渡 */
+.card-fade-enter-active,
+.card-fade-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.card-fade-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 4px, 0);
+}
+
+.card-fade-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
+}
+
+/* ==========================================================================
+   底部通栏通透毛玻璃状态条
+   ========================================================================== */
+.bottom-bar {
+  min-height: 48px;
+  padding: 10px clamp(24px, 4vw, 56px);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  border-top: 1px solid #eef2f6;
+  gap: 16px;
+  background: linear-gradient(
+    180deg,
+    rgba(10, 30, 56, 0.42) 0%,
+    rgba(7, 22, 42, 0.56) 100%
+  );
+  backdrop-filter: blur(22px) saturate(1.6);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  border-top: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
   font-size: 12px;
-  color: var(--mt-text-muted, #526071);
+  color: rgba(232, 242, 255, 0.92);
   flex-shrink: 0;
 }
 
-.auth-badges-plain {
+.bottom-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  justify-self: start;
+  flex-wrap: wrap;
+}
+
+.bottom-strong {
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.bottom-dot,
+.bottom-sep {
+  color: rgba(186, 210, 238, 0.45);
+}
+
+.bottom-center {
+  justify-self: center;
+  color: rgba(226, 238, 252, 0.86);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.bottom-right {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  color: #475569;
+  gap: 9px;
+  justify-self: end;
+  color: rgba(226, 238, 252, 0.86);
+  white-space: nowrap;
 }
 
-.auth-badges-plain .el-icon {
-  color: var(--mt-primary, #0369a1);
-  font-size: 14px;
+.bottom-link-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: #7dd3fc;
+  cursor: pointer;
+  transition: color 0.16s ease;
 }
 
-.plain-dot {
-  color: #cbd5e1;
+.bottom-link-btn:hover {
+  color: #bae6fd;
+  text-decoration: underline;
 }
 
-/* 平滑无夸张的表单切换 */
-.form-fade-enter-active,
-.form-fade-leave-active {
-  transition: opacity 0.16s ease;
-}
-
-.form-fade-enter-from,
-.form-fade-leave-to {
-  opacity: 0;
+/* 减弱动态效果适配 */
+@media (prefers-reduced-motion: reduce) {
+  .feature-card,
+  .login-btn,
+  .btn-arrow,
+  .card-fade-enter-active,
+  .card-fade-leave-active {
+    transition: none !important;
+  }
 }
 
 /* ==========================================================================
    响应式适配
    ========================================================================== */
 @media (max-width: 1180px) {
-  .login-container {
-    grid-template-columns: minmax(0, 52%) minmax(420px, 48%);
-  }
-
-  .hero-header,
-  .hero-body,
-  .hero-footer {
-    padding-left: 32px;
-    padding-right: 32px;
-  }
-
-  .auth-topbar,
-  .auth-main,
-  .auth-bottombar {
-    padding-left: 28px;
-    padding-right: 28px;
-  }
-}
-
-@media (max-width: 960px) {
-  .login-container {
-    grid-template-columns: 1fr;
-  }
-
-  .hero-area {
-    border-right: none;
-    border-bottom: 1px solid #1e3a57;
-  }
-
-  .hero-body {
-    padding: 28px 24px;
-  }
-
-  .hero-intro {
-    margin-bottom: 24px;
-  }
-
-  .auth-topbar {
-    height: auto;
-    padding: 14px 24px;
-  }
-
-  .auth-main {
-    padding: 28px 24px;
-  }
-
-  .auth-bottombar {
-    padding: 14px 24px;
-  }
-}
-
-@media (max-width: 640px) {
-  .hero-header {
-    padding: 0 18px;
-  }
-
-  .brand-sep,
-  .brand-full-name {
+  .nav-center {
     display: none;
   }
 
-  .capability-matrix {
+  .top-nav {
+    grid-template-columns: 1fr auto;
+  }
+
+  .bottom-bar {
+    grid-template-columns: 1fr auto;
+  }
+
+  .bottom-center {
+    display: none;
+  }
+}
+
+@media (max-width: 1020px) {
+  .main-content {
+    flex-direction: column;
+    align-items: center;
+    gap: 28px;
+    padding-top: 12px;
+    padding-bottom: 28px;
+  }
+
+  .hero-area {
+    align-self: center;
+    padding-top: 8px;
+    max-width: 680px;
+    width: 100%;
+  }
+
+  .login-glass-card {
+    width: min(460px, 100%);
+  }
+
+  .bottom-bar {
+    grid-template-columns: 1fr;
+    text-align: center;
+    gap: 6px;
+  }
+
+  .bottom-left,
+  .bottom-right {
+    justify-self: center;
+  }
+}
+
+@media (max-width: 680px) {
+  .top-nav {
+    height: auto;
+    padding: 14px 16px;
+  }
+
+  .brand-sep,
+  .brand-sub,
+  .nav-divider,
+  .nav-link-btn {
+    display: none;
+  }
+
+  .feature-grid {
     grid-template-columns: 1fr;
   }
 
-  .hero-footer,
-  .auth-bottombar {
-    padding: 12px 18px;
-  }
-
-  .auth-topbar,
-  .auth-main {
-    padding-left: 18px;
-    padding-right: 18px;
+  .login-glass-card {
+    padding: 22px 18px 20px;
   }
 }
 </style>

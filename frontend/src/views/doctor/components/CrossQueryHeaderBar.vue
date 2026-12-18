@@ -25,7 +25,7 @@
               返回门诊列表
             </el-button>
             <h2 class="page-title">{{ scopeMeta.title }}</h2>
-            <el-tag :type="scopeMeta.tagType" effect="light" class="scope-header-tag">
+            <el-tag :type="scopeMeta.tagType" effect="light" disable-transitions class="scope-header-tag">
               {{ scopeMeta.tag }}
             </el-tag>
           </div>
@@ -130,5 +130,3 @@ defineEmits<{
 
 const router = useRouter()
 </script>
-
-<style scoped src="../CrossQueryView.css"></style>

@@ -38,6 +38,10 @@ echo    [OK] Fabric 容器集群正常运行中.
 
 :STEP_SERVICES
 echo.
+echo 0.5 检查 IPFS Kubo 分布式存储守护进程 (5001 端口)...
+call "%~dp0scripts\start_ipfs.bat"
+
+echo.
 echo 1. 正在拉起 Go 核心业务与安全网关服务 (8080 端口)...
 start "MedTrust Go Backend (Port 8080)" cmd /k call "%~dp0scripts\start_backend.bat"
 

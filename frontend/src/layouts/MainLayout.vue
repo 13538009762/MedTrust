@@ -1,11 +1,57 @@
 <template>
   <el-container class="medtrust-layout-wrapper">
-    <el-aside :width="isCollapse ? '64px' : '250px'" class="medtrust-sidebar">
-      <div class="sidebar-brand">
-        <img src="/emblem.png" class="brand-logo" alt="MedTrust 3D Emblem" />
+    <!-- 全画幅清透冰蓝光影与丝绸流光背景层（顶部丝带 + 中下部柔和极光云雾，为毛玻璃卡片提供真实透色景深） -->
+    <div class="layout-ambient-backdrop" aria-hidden="true">
+      <div class="ambient-mesh-orb orb-center-left"></div>
+      <div class="ambient-mesh-orb orb-center-right"></div>
+      <div class="ambient-mesh-orb orb-bottom-center"></div>
+      <svg class="ambient-silk-svg" viewBox="0 0 1440 360" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="mtTopWash" x1="15%" y1="0%" x2="90%" y2="100%">
+            <stop offset="0%" stop-color="#e3f0ff" stop-opacity="0.15" />
+            <stop offset="48%" stop-color="#c9e2ff" stop-opacity="0.62" />
+            <stop offset="82%" stop-color="#b6d7ff" stop-opacity="0.52" />
+            <stop offset="100%" stop-color="#dcecff" stop-opacity="0.1" />
+          </linearGradient>
+          <linearGradient id="mtSilkRibbonA" x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0.05" />
+            <stop offset="35%" stop-color="#ffffff" stop-opacity="0.72" />
+            <stop offset="70%" stop-color="#d4e8ff" stop-opacity="0.68" />
+            <stop offset="100%" stop-color="#b3d4ff" stop-opacity="0.32" />
+          </linearGradient>
+          <linearGradient id="mtSilkRibbonB" x1="10%" y1="100%" x2="95%" y2="0%">
+            <stop offset="0%" stop-color="#cbe3ff" stop-opacity="0.12" />
+            <stop offset="45%" stop-color="#a8ceff" stop-opacity="0.38" />
+            <stop offset="78%" stop-color="#ffffff" stop-opacity="0.68" />
+            <stop offset="100%" stop-color="#d8ebff" stop-opacity="0.18" />
+          </linearGradient>
+          <linearGradient id="mtSilkCrest" x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+            <stop offset="45%" stop-color="#ffffff" stop-opacity="0.85" />
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0.15" />
+          </linearGradient>
+        </defs>
+        <!-- 柔和天蓝高光云幕 -->
+        <path d="M236,0 L1440,0 L1440,245 C1240,210 1050,275 830,195 C620,120 420,185 236,130 Z" fill="url(#mtTopWash)" />
+        <!-- 主斜向丝绸流光带 1 -->
+        <path d="M320,250 C520,175 680,15 960,0 L1185,0 C930,68 780,225 510,278 C420,295 360,280 320,250 Z" fill="url(#mtSilkRibbonA)" />
+        <!-- 辅斜向丝绸流光带 2 -->
+        <path d="M560,295 C775,200 945,48 1280,0 L1440,0 L1440,125 C1210,132 1030,245 780,315 C680,342 610,325 560,295 Z" fill="url(#mtSilkRibbonB)" />
+        <!-- 精致白色高光丝线描边 -->
+        <path d="M415,245 C625,168 775,38 1045,0" fill="none" stroke="url(#mtSilkCrest)" stroke-width="2.2" />
+        <path d="M645,286 C860,182 1020,58 1345,0" fill="none" stroke="url(#mtSilkCrest)" stroke-width="1.8" />
+      </svg>
+    </div>
+
+    <!-- 左侧清透医疗导航栏 -->
+    <el-aside :width="isCollapse ? '68px' : '236px'" class="medtrust-sidebar">
+      <div class="sidebar-brand" :class="{ 'is-collapsed': isCollapse }" @click="goHome" role="button" tabindex="0" @keydown.enter.prevent="goHome">
+        <div class="brand-emblem-box">
+          <img src="/emblem.png" class="brand-logo" alt="MedTrust Emblem" />
+        </div>
         <div v-if="!isCollapse" class="brand-info">
           <span class="brand-title">MedTrust</span>
-          <span class="brand-badge">医联体可信共享 2.0</span>
+          <span class="brand-subtitle">医疗文档共享平台</span>
         </div>
       </div>
 
@@ -27,7 +73,7 @@
             </el-menu-item>
           </template>
           <template v-else>
-            <div class="menu-category" v-if="!isCollapse">医生临床工作台</div>
+            <div class="menu-category" v-if="!isCollapse">医疗文档工作台</div>
             <el-menu-item index="/doctor/records">
               <el-icon><FolderAdd /></el-icon>
               <span>就诊记录与初诊录入</span>
@@ -131,18 +177,62 @@
         </el-menu-item>
       </el-menu>
 
-      <div v-if="!isCollapse" class="sidebar-trust-footer">
-        <span class="stf-dot"></span>
-        <span class="stf-text">AES-256-GCM · Fabric 2.5 可信底座</span>
+      <!-- 侧边栏底部建筑柔光插画 + 漂浮医疗十字装饰层（绝对定位锚定底部，永不挤压上方菜单） -->
+      <div v-if="!isCollapse" class="sidebar-bottom-artwork" aria-hidden="true">
+        <div class="sidebar-campus-photo"></div>
+        <svg class="sidebar-crosses-svg" viewBox="0 0 236 220" fill="none">
+          <defs>
+            <linearGradient id="mtCrossSoft" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#9bc7ff" stop-opacity="0.46" />
+              <stop offset="100%" stop-color="#d2e7ff" stop-opacity="0.18" />
+            </linearGradient>
+            <linearGradient id="mtCrossLight" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#b7d8ff" stop-opacity="0.52" />
+              <stop offset="100%" stop-color="#e3f0ff" stop-opacity="0.16" />
+            </linearGradient>
+          </defs>
+          <!-- 右上大号半透明医疗十字 -->
+          <path d="M168 20 H182 V38 H200 V52 H182 V70 H168 V52 H150 V38 H168 Z" fill="url(#mtCrossSoft)" />
+          <!-- 右中中号半透明医疗十字 -->
+          <path d="M126 62 H134 V72 H144 V80 H134 V90 H126 V80 H116 V72 H126 Z" fill="url(#mtCrossLight)" />
+          <!-- 左上轻盈小十字点缀 -->
+          <path d="M196 86 H202 V93 H209 V99 H202 V106 H196 V99 H189 V93 H196 Z" fill="url(#mtCrossLight)" opacity="0.85" />
+          <!-- 建筑柔雾高光弧线 -->
+          <path d="M0 120 Q118 84 236 112 L236 220 L0 220 Z" fill="url(#mtCrossLight)" opacity="0.22" />
+        </svg>
+      </div>
+
+      <!-- 侧边栏底部悬浮毛玻璃可信安全徽章与版本号 -->
+      <div v-if="!isCollapse" class="sidebar-atmosphere-footer">
+        <div class="sidebar-trust-card">
+          <div class="stc-shield-badge" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <path d="M12 2L4 5.4V11.2C4 16.4 7.4 21.1 12 22.5C16.6 21.1 20 16.4 20 11.2V5.4L12 2Z" fill="url(#mtShieldGrad)" />
+              <path d="M9.2 12.2L11.1 14.1L15.2 9.8" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+              <defs>
+                <linearGradient id="mtShieldGrad" x1="4" y1="2" x2="20" y2="22.5" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#3b93ff" />
+                  <stop offset="1" stop-color="#1677ff" />
+                </linearGradient>
+              </defs>
+            </svg>
+          </div>
+          <div class="stc-copy">
+            <div class="stc-title">安全 · 可信 · 高效</div>
+            <div class="stc-sub">让医疗数据更有价值 · Fabric</div>
+          </div>
+        </div>
+        <div class="sidebar-version-bar">MedTrust v2.0.0</div>
       </div>
     </el-aside>
 
     <el-container class="main-container">
+      <!-- 顶部空气感玻璃导航栏 -->
       <el-header class="medtrust-header">
         <div class="header-left">
           <button
             type="button"
-            class="collapse-btn"
+            class="header-icon-btn collapse-btn"
             :aria-label="isCollapse ? '展开侧边导航栏' : '收起侧边导航栏'"
             :aria-expanded="!isCollapse"
             :title="isCollapse ? '展开侧边导航栏' : '收起侧边导航栏'"
@@ -150,16 +240,119 @@
           >
             <el-icon><component :is="isCollapse ? Expand : Fold" /></el-icon>
           </button>
-          <div class="header-breadcrumb" aria-label="当前工作台位置">
-            <span class="crumb-section">{{ currentSectionLabel }}</span>
-            <span class="crumb-sep">/</span>
-            <span class="crumb-current">{{ currentPageLabel }}</span>
+
+          <button
+            type="button"
+            class="header-icon-btn home-btn"
+            aria-label="返回工作台首页"
+            title="返回工作台首页"
+            @click="goHome"
+          >
+            <el-icon><HomeFilled /></el-icon>
+          </button>
+
+          <!-- 顶部克制面屑与临床子视图标签条（普通菜单不叠加；仅录入/确诊/查看病历等界面叠加，超出自动折叠至 +N 溢出菜单） -->
+          <div class="workspace-tabs-strip" role="tablist" aria-label="当前工作台位置与病例标签">
+            <span class="workspace-section-pill" @click="goHome" :title="`返回 ${currentSectionLabel}`">
+              {{ shortSectionName }}
+            </span>
+            <span class="tab-chevron-sep" aria-hidden="true">/</span>
+
+            <!-- 当前主页面胶囊（处于子视图时点击可一键返回列表） -->
+            <button
+              type="button"
+              class="workspace-tab-item workspace-root-tab"
+              :class="{ 'is-active': !hasActiveSubTab }"
+              role="tab"
+              :aria-selected="!hasActiveSubTab"
+              :title="hasActiveSubTab ? `返回 ${currentPageLabel}` : currentPageLabel"
+              @click="handleBasePageTabClick"
+            >
+              <span class="wti-label">{{ currentPageLabel }}</span>
+            </button>
+
+            <!-- 仅在打开录入/确诊/查看病历等子视图时叠加显示 -->
+            <template v-if="visibleSubTabs.length > 0">
+              <span class="tab-chevron-sep" aria-hidden="true">/</span>
+              <div
+                v-for="sub in visibleSubTabs"
+                :key="sub.id"
+                class="workspace-tab-item workspace-sub-tab"
+                :class="{ 'is-active': sub.id === workspaceTabs.activeSubTabId }"
+                role="tab"
+                :aria-selected="sub.id === workspaceTabs.activeSubTabId"
+                :title="sub.tooltip || sub.title"
+                tabindex="0"
+                @click="workspaceTabs.activateSubTab(sub.id)"
+                @keydown.enter.prevent="workspaceTabs.activateSubTab(sub.id)"
+              >
+                <span class="wti-kind-dot" :class="`kind-${sub.kind.toLowerCase()}`"></span>
+                <span class="wti-label">{{ sub.title }}</span>
+                <button
+                  type="button"
+                  class="wti-close"
+                  :aria-label="`关闭 ${sub.title}`"
+                  @click.stop="workspaceTabs.closeSubTab(sub.id)"
+                >
+                  <el-icon :size="11"><Close /></el-icon>
+                </button>
+              </div>
+            </template>
+
+            <!-- 叠加过多时自动收纳至 +N 溢出管理弹出层，严防挤压右侧系统状态栏 -->
+            <el-popover
+              v-if="overflowSubTabs.length > 0"
+              placement="bottom-start"
+              :width="276"
+              trigger="click"
+              popper-class="mt-overflow-tabs-popover"
+            >
+              <template #reference>
+                <button
+                  type="button"
+                  class="workspace-overflow-pill"
+                  :title="`还有 ${overflowSubTabs.length} 个已打开病例标签，点击切换或批量管理`"
+                >
+                  <span>+{{ overflowSubTabs.length }}</span>
+                  <el-icon :size="11"><ArrowDown /></el-icon>
+                </button>
+              </template>
+
+              <div class="overflow-tabs-panel">
+                <div class="otp-head">
+                  <span class="otp-title">已打开病例视图 ({{ currentRouteSubTabs.length }})</span>
+                  <el-button link type="danger" size="small" @click="workspaceTabs.closeAllSubTabs(routeViewKey)">
+                    全部关闭
+                  </el-button>
+                </div>
+                <div class="otp-list">
+                  <div
+                    v-for="tab in currentRouteSubTabs"
+                    :key="tab.id"
+                    class="otp-row"
+                    :class="{ 'is-active': tab.id === workspaceTabs.activeSubTabId }"
+                    @click="workspaceTabs.activateSubTab(tab.id)"
+                  >
+                    <span class="wti-kind-dot" :class="`kind-${tab.kind.toLowerCase()}`"></span>
+                    <span class="otp-row-title" :title="tab.tooltip || tab.title">{{ tab.title }}</span>
+                    <button
+                      type="button"
+                      class="wti-close"
+                      :aria-label="`关闭 ${tab.title}`"
+                      @click.stop="workspaceTabs.closeSubTab(tab.id)"
+                    >
+                      <el-icon :size="11"><Close /></el-icon>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </el-popover>
           </div>
         </div>
 
         <div class="header-right">
           <!-- 统一可信基础设施状态舱（悬停展开 Fabric / IPFS / SSE 详细遥测） -->
-          <el-popover placement="bottom-end" :width="320" trigger="hover" popper-class="trust-telemetry-popover">
+          <el-popover placement="bottom-end" :width="330" trigger="hover" popper-class="trust-telemetry-popover">
             <template #reference>
               <div
                 class="trust-telemetry-capsule"
@@ -172,19 +365,8 @@
                 @keydown.space.prevent="onChainBadgeClick"
               >
                 <span class="mini-pulse-dot" :class="chainDotClass"></span>
-                <span class="chain-badge-text">{{ shortChainLabel }}</span>
+                <span class="chain-badge-text">{{ systemStatusLabel }}</span>
                 <span v-if="chainStatus.latest_block" class="chain-block-num">#{{ chainStatus.latest_block }}</span>
-                <span class="capsule-sep"></span>
-                <span class="capsule-sub-dots" title="IPFS 密文网关与实时通知通道">
-                  <span class="sub-status-chip">
-                    <span class="sub-dot" :class="ipfsOnline ? 'dot-green' : 'dot-amber'"></span>
-                    <span class="sub-lbl">IPFS</span>
-                  </span>
-                  <span class="sub-status-chip">
-                    <span class="sub-dot" :class="isChannelOnline ? 'dot-green' : 'dot-amber'"></span>
-                    <span class="sub-lbl">SSE</span>
-                  </span>
-                </span>
               </div>
             </template>
 
@@ -221,16 +403,61 @@
             </div>
           </el-popover>
 
-          <!-- 角色标签（柔和浅底，避免抢夺视觉焦点） -->
-          <el-tag
-            :type="getRoleTagType(auth.user?.role)"
-            effect="light"
-            class="role-badge"
-          >
-            {{ getRoleName(auth.user?.role) }}
-          </el-tag>
+          <span class="header-v-sep clock-sep" aria-hidden="true"></span>
 
-          <!-- 账号执业/监管状态标签：仅当受限或停用时展示惩戒告警，避免在正常状态下与角色“执业医生”徽标叠词重复 -->
+          <!-- 实时临床时钟 -->
+          <span class="header-clock mono" :title="currentDateFull">{{ currentClockText }}</span>
+
+          <span class="header-v-sep" aria-hidden="true"></span>
+
+          <!-- 消息通知中心（接入真实通知接口 + SSE 实时事件流） -->
+          <el-popover placement="bottom-end" :width="340" trigger="click" popper-class="mt-notify-popover">
+            <template #reference>
+              <button type="button" class="header-notify-btn" aria-label="查看系统消息通知" title="消息通知中心">
+                <el-icon :size="16"><Bell /></el-icon>
+                <span class="notify-label">消息</span>
+                <span v-if="unreadNotificationCount > 0" class="notify-count-badge">
+                  {{ unreadNotificationCount > 99 ? '99+' : unreadNotificationCount }}
+                </span>
+              </button>
+            </template>
+
+            <div class="notify-popover-panel">
+              <div class="npp-head">
+                <span class="npp-title">消息通知中心</span>
+                <div class="npp-head-actions">
+                  <el-button v-if="headerNotifications.length > 0" link type="primary" size="small" @click="markAllNotificationsRead">
+                    全部已读
+                  </el-button>
+                  <el-button link size="small" @click="fetchHeaderNotifications">刷新</el-button>
+                </div>
+              </div>
+
+              <div v-if="headerNotifications.length === 0" class="npp-empty">
+                <el-icon :size="26" class="npp-empty-icon"><CircleCheck /></el-icon>
+                <span>当前暂无未处理系统消息</span>
+              </div>
+
+              <div v-else class="npp-list">
+                <button
+                  v-for="item in headerNotifications"
+                  :key="item.uid"
+                  type="button"
+                  class="npp-item"
+                  :class="{ 'is-unread': !item.read }"
+                  @click="handleNotificationClick(item)"
+                >
+                  <div class="npp-item-top">
+                    <span class="npp-item-title">{{ item.title }}</span>
+                    <span class="npp-item-time mono">{{ item.timeText }}</span>
+                  </div>
+                  <div class="npp-item-msg">{{ item.message }}</div>
+                </button>
+              </div>
+            </div>
+          </el-popover>
+
+          <!-- 账号执业/监管受限状态标签（仅受限或停用时高亮提示） -->
           <el-tag
             v-if="auth.user?.status === 'RESTRICTED' || auth.user?.status === 'DISABLED'"
             :type="auth.user?.status === 'RESTRICTED' ? 'danger' : 'info'"
@@ -241,35 +468,54 @@
             {{ auth.user?.status === 'RESTRICTED' ? '监管受限' : '已停用' }}
           </el-tag>
 
-          <!-- 用户真实姓名与所属机构科室常驻展示 -->
-          <button
-            type="button"
-            class="user-profile clickable"
-            aria-label="查看并维护个人信息"
-            title="点击查看并维护个人信息"
-            @click="router.push('/personal')"
-          >
-            <el-avatar size="small" :src="auth.user?.avatar" :style="{ backgroundColor: '#0369a1' }">
-              {{ (auth.user?.real_name || '用').charAt(0) }}
-            </el-avatar>
-            <div class="user-meta-stacked">
+          <!-- 用户身份下拉胶囊（整合个人档案、机构科室、角色徽章与安全退出） -->
+          <el-dropdown trigger="click" placement="bottom-end" @command="handleUserMenuCommand">
+            <button
+              type="button"
+              class="user-profile-pill"
+              aria-label="账户信息与快捷操作"
+              title="点击展开账户菜单"
+            >
+              <el-avatar :size="30" :src="auth.user?.avatar" class="user-avatar-circle">
+                {{ (auth.user?.real_name || '用').charAt(0) }}
+              </el-avatar>
               <span class="user-name">{{ auth.user?.real_name || auth.user?.username }}</span>
-              <span class="user-affiliation">{{ userAffiliationDisplay }}</span>
-            </div>
-          </button>
+              <el-icon class="user-chevron" :size="13"><ArrowDown /></el-icon>
+            </button>
 
-          <el-button link type="danger" @click="onLogout" aria-label="退出系统" title="退出系统" class="logout-btn">
-            <el-icon :size="18"><SwitchButton /></el-icon>
-          </el-button>
+            <template #dropdown>
+              <el-dropdown-menu class="mt-user-dropdown">
+                <div class="user-dropdown-summary">
+                  <div class="uds-top">
+                    <span class="uds-name">{{ auth.user?.real_name || auth.user?.username }}</span>
+                    <el-tag :type="getRoleTagType(auth.user?.role)" effect="light" size="small">
+                      {{ getRoleName(auth.user?.role) }}
+                    </el-tag>
+                  </div>
+                  <div class="uds-affil">{{ userAffiliationDisplay }}</div>
+                </div>
+                <el-dropdown-item command="personal" divided>
+                  <el-icon><UserFilled /></el-icon>
+                  <span>我的信息与设置</span>
+                </el-dropdown-item>
+                <el-dropdown-item v-if="canOpenChainOverview" command="overview">
+                  <el-icon><DataLine /></el-icon>
+                  <span>全网存证监控大屏</span>
+                </el-dropdown-item>
+                <el-dropdown-item command="logout" divided class="dropdown-logout-item">
+                  <el-icon><SwitchButton /></el-icon>
+                  <span>安全退出登录</span>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </el-header>
 
-      <el-main class="medtrust-main">
+      <el-main ref="mainScrollRef" class="medtrust-main">
         <div class="medtrust-main-inner">
           <router-view v-slot="{ Component }">
-            <transition name="fade-slide" mode="out-in">
-              <component :is="Component" :key="routeViewKey" />
-            </transition>
+            <component :is="Component" :key="routeViewKey" />
           </router-view>
         </div>
       </el-main>
@@ -283,29 +529,35 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Expand, Fold, SwitchButton } from '@element-plus/icons-vue'
+import { Expand, Fold, SwitchButton, HomeFilled, Bell, ArrowDown, Close, CircleCheck } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
+import { useWorkspaceTabsStore, type ClinicalSubTab } from '../stores/workspaceTabs'
 import AiAssistantDialog from '../components/AiAssistantDialog.vue'
-import { getBlockchainStatusApi, listPendingAccessRequestsApi } from '../api'
-import { useSSE } from '../composables/useSSE'
+import { getBlockchainStatusApi, listPendingAccessRequestsApi, listNotificationsApi } from '../api'
+import { useSSE, type SSENotifyEvent } from '../composables/useSSE'
+import type { BlockchainStatus, NotificationItem } from '../types'
+
+interface HeaderNotificationItem {
+  uid: string
+  type: string
+  title: string
+  message: string
+  timeText: string
+  read: boolean
+  targetPath?: string
+}
 
 const isCollapse = ref(false)
+const viewportWidth = ref(window.innerWidth)
+const mainScrollRef = ref<{ $el?: HTMLElement } | null>(null)
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const workspaceTabs = useWorkspaceTabsStore()
 const pendingCount = ref(0)
 
 const { isConnected: isSSEConnected, connect: connectSSE, disconnect: disconnectSSE, addEventListener: addSSEListener } = useSSE()
-
-interface BlockchainStatus {
-  mode: string
-  connected: boolean
-  network: string
-  chaincode: string
-  peer: string
-  latest_block: number
-  message: string
-}
 
 const chainStatusLoaded = ref(false)
 const chainStatus = ref<BlockchainStatus>({
@@ -317,6 +569,149 @@ const chainStatus = ref<BlockchainStatus>({
   latest_block: 0,
   message: '正在检测联盟链状态...',
 })
+
+// ── 实时时钟 ──
+const nowTick = ref<Date>(new Date())
+let clockTimer: ReturnType<typeof setInterval> | null = null
+
+const currentClockText = computed(() => {
+  const d = nowTick.value
+  const h = d.getHours()
+  const period = h < 12 ? '上午' : '下午'
+  const hh = String(h).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${period} ${hh}:${mm}`
+})
+
+const currentDateFull = computed(() => {
+  const d = nowTick.value
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${currentClockText.value}`
+})
+
+// ── 顶部临床子视图标签条（仅录入/确诊/查看病历等界面叠加 + 自适应防溢出折叠） ──
+const currentRouteSubTabs = computed<ClinicalSubTab[]>(() =>
+  workspaceTabs.getSubTabsForRoute(routeViewKey.value)
+)
+
+const hasActiveSubTab = computed(() =>
+  Boolean(
+    workspaceTabs.activeSubTabId &&
+      currentRouteSubTabs.value.some((t) => t.id === workspaceTabs.activeSubTabId)
+  )
+)
+
+const maxVisibleSubTabs = computed(() => {
+  if (viewportWidth.value >= 1520) return 2
+  return 1
+})
+
+const visibleSubTabs = computed<ClinicalSubTab[]>(() => {
+  const all = currentRouteSubTabs.value
+  const limit = maxVisibleSubTabs.value
+  if (all.length <= limit) return all
+
+  const active = all.find((t) => t.id === workspaceTabs.activeSubTabId)
+  if (!active) {
+    return all.slice(-limit)
+  }
+  if (limit === 1) {
+    return [active]
+  }
+  const others = all.filter((t) => t.id !== active.id)
+  return [...others.slice(-(limit - 1)), active]
+})
+
+const overflowSubTabs = computed<ClinicalSubTab[]>(() => {
+  const visibleIds = new Set(visibleSubTabs.value.map((t) => t.id))
+  return currentRouteSubTabs.value.filter((t) => !visibleIds.has(t.id))
+})
+
+function handleBasePageTabClick() {
+  if (hasActiveSubTab.value) {
+    workspaceTabs.returnToBaseList(routeViewKey.value)
+  }
+}
+
+// ── 消息通知中心状态 ──
+const headerNotifications = ref<HeaderNotificationItem[]>([])
+
+const unreadNotificationCount = computed(() => {
+  const unreadInList = headerNotifications.value.filter(n => !n.read).length
+  return Math.max(unreadInList, pendingCount.value)
+})
+
+function formatShortTime(raw?: string): string {
+  if (!raw) {
+    const d = new Date()
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  }
+  const parsed = new Date(raw)
+  if (!Number.isNaN(parsed.getTime())) {
+    return `${String(parsed.getHours()).padStart(2, '0')}:${String(parsed.getMinutes()).padStart(2, '0')}`
+  }
+  return raw.slice(11, 16) || raw.slice(0, 10)
+}
+
+function targetPathForNotifyType(type: string): string | undefined {
+  switch (type) {
+    case 'access_request':
+      return '/patient/auth'
+    case 'break_glass':
+    case 'break_glass_alert':
+      return '/patient/emergency'
+    case 'request_approved':
+      return '/doctor/query/authorized'
+    case 'request_rejected':
+      return '/doctor/query/pending'
+    default:
+      return undefined
+  }
+}
+
+async function fetchHeaderNotifications() {
+  try {
+    const res = await listNotificationsApi()
+    const items = Array.isArray(res?.data) ? (res.data as NotificationItem[]) : []
+    const apiMapped: HeaderNotificationItem[] = items.map(item => ({
+      uid: `api_${item.type}_${item.id}`,
+      type: item.type,
+      title: item.title || '系统通知',
+      message: item.message || '',
+      timeText: formatShortTime(item.created_at),
+      read: false,
+      targetPath: targetPathForNotifyType(item.type),
+    }))
+    // 合并并保留实时 SSE 推送的未读消息
+    const sseOnly = headerNotifications.value.filter(n => n.uid.startsWith('sse_'))
+    headerNotifications.value = [...sseOnly, ...apiMapped].slice(0, 20)
+  } catch {
+    // 静默兜底，不干扰主工作台
+  }
+}
+
+function appendSSENotification(event: SSENotifyEvent) {
+  const entry: HeaderNotificationItem = {
+    uid: `sse_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type: event.type,
+    title: event.title || '系统实时通知',
+    message: event.message || '',
+    timeText: formatShortTime(),
+    read: false,
+    targetPath: targetPathForNotifyType(event.type),
+  }
+  headerNotifications.value = [entry, ...headerNotifications.value].slice(0, 20)
+}
+
+function markAllNotificationsRead() {
+  headerNotifications.value = headerNotifications.value.map(item => ({ ...item, read: true }))
+}
+
+function handleNotificationClick(item: HeaderNotificationItem) {
+  item.read = true
+  if (item.targetPath && route.path !== item.targetPath) {
+    router.push(item.targetPath)
+  }
+}
 
 const displayChannelName = computed(() => {
   const net = chainStatus.value.network
@@ -343,8 +738,8 @@ const canOpenChainOverview = computed(() => {
 
 async function fetchChainStatus() {
   try {
-    const res: any = await getBlockchainStatusApi()
-    const st = (res && res.data !== undefined) ? res.data : res
+    const res = await getBlockchainStatusApi({ silent: true })
+    const st = (res && res.data !== undefined) ? res.data : (res as unknown as BlockchainStatus)
     if (st && st.mode) {
       chainStatus.value = st
     }
@@ -370,20 +765,25 @@ const chainBadgeText = computed(() => {
   if (chainStatus.value.connected) {
     return `Fabric (${displayChannelName.value}) 在线`
   }
-  return `Fabric 节点未连接`
+  return 'Fabric 节点未连接'
 })
 
-const shortChainLabel = computed(() => {
-  if (chainStatus.value.mode === 'mock') return '沙箱账本'
-  if (chainStatus.value.connected) return 'Fabric 在线'
+const systemStatusLabel = computed(() => {
+  if (chainStatus.value.mode === 'fabric' && chainStatus.value.connected) return '系统运行正常'
+  if (chainStatus.value.mode === 'mock') return '沙箱运行正常'
+  if (!chainStatusLoaded.value) return '状态检测中'
   return '链节点离线'
 })
 
+const isLabTechnician = computed(() => {
+  return auth.user?.role === 'doctor' && Boolean(auth.user?.username?.startsWith('tech_'))
+})
+
 const routeMetaMap = computed<Record<string, { section: string; title: string }>>(() => ({
-  '/doctor/records': { section: '医生临床工作台', title: '就诊记录与初诊录入' },
-  '/doctor/patient-search': { section: '医生临床工作台', title: '患者检索与急救调阅' },
+  '/doctor/records': { section: '医疗文档工作台', title: '就诊记录与初诊录入' },
+  '/doctor/patient-search': { section: '医疗文档工作台', title: '患者检索与急救调阅' },
   '/doctor/lab-center': {
-    section: isLabTechnician.value ? '医技检查工作台' : '医生临床工作台',
+    section: isLabTechnician.value ? '医技检查工作台' : '医疗文档工作台',
     title: '医技检查中心',
   },
   '/doctor/query/authorized': { section: '跨院病历查询', title: '已获授权外院病历' },
@@ -409,9 +809,51 @@ const currentSectionLabel = computed(() => {
   return routeMetaMap.value[route.path]?.section || 'MedTrust 2.0'
 })
 
+const shortSectionName = computed(() => {
+  const sec = currentSectionLabel.value
+  if (sec.includes('工作台')) return '工作台'
+  if (sec.includes('跨院')) return '跨院查询'
+  if (sec.includes('患者')) return '健康中心'
+  if (sec.includes('监管')) return '监管审计'
+  if (sec.includes('运维')) return '运维台'
+  return sec
+})
+
 const currentPageLabel = computed(() => {
   return routeMetaMap.value[route.path]?.title || '跨机构医疗数据可信共享平台'
 })
+
+const activeMenu = computed(() => {
+  if (route.path === '/doctor/cross-query' || route.path === '/doctor/query') {
+    return '/doctor/query/all'
+  }
+  if (route.path === '/doctor/query/same') {
+    return '/doctor/query/local'
+  }
+  return route.path
+})
+
+const routeViewKey = computed(() =>
+  route.name === 'doctor-query-scope' ? 'doctor-query-scope' : route.path
+)
+
+function getRoleHomePath(): string {
+  const role = auth.user?.role
+  if (role === 'doctor') {
+    return isLabTechnician.value ? '/doctor/lab-center' : '/doctor/records'
+  }
+  if (role === 'patient') return '/patient/records'
+  if (role === 'supervisor') return '/supervisor/overview'
+  if (role === 'admin') return '/admin/users'
+  return '/personal'
+}
+
+function goHome() {
+  const target = getRoleHomePath()
+  if (route.path !== target) {
+    router.push(target)
+  }
+}
 
 const chainTooltip = computed(() => {
   const net = displayChannelName.value
@@ -438,24 +880,10 @@ function onChainBadgeClick() {
   }
 }
 
-const activeMenu = computed(() => {
-  if (route.path === '/doctor/cross-query' || route.path === '/doctor/query') {
-    return '/doctor/query/all'
-  }
-  if (route.path === '/doctor/query/same') {
-    return '/doctor/query/local'
-  }
-  return route.path
-})
-
-const routeViewKey = computed(() =>
-  route.name === 'doctor-query-scope' ? 'doctor-query-scope' : route.path
-)
-
 async function checkPendingConsent() {
   if (auth.user?.role === 'patient') {
     try {
-      const res: any = await listPendingAccessRequestsApi()
+      const res = await listPendingAccessRequestsApi()
       if (res.code === 200) {
         pendingCount.value = Array.isArray(res.data) ? res.data.length : 0
       }
@@ -464,6 +892,7 @@ async function checkPendingConsent() {
 }
 
 function handleWindowResize() {
+  viewportWidth.value = window.innerWidth
   if (window.innerWidth < 1200) {
     isCollapse.value = true
   }
@@ -478,20 +907,49 @@ type IdleCallbackWindow = Window & {
   cancelIdleCallback?: (id: number) => void
 }
 
-function scheduleDoctorChunkPrefetch() {
-  if (auth.user?.role !== 'doctor' || isLabTechnician.value) return
+function scheduleRouteChunksPrefetch() {
+  const role = auth.user?.role
+  if (!role) return
   const prefetch = () => {
-    void import('../views/doctor/CrossQueryView.vue').catch(() => {})
+    if (role === 'doctor') {
+      if (isLabTechnician.value) {
+        void import('../views/doctor/LabCenterView.vue')
+          .then(() => import('../views/PersonalView.vue'))
+          .catch(() => {})
+      } else {
+        // 优先预加载跨院病历查询单页，避免并发抢占 HTTP 连接池拖慢首次点击
+        void import('../views/doctor/CrossQueryView.vue')
+          .then(() => Promise.allSettled([
+            import('../views/doctor/PatientEmergencySearchView.vue'),
+            import('../views/doctor/LabCenterView.vue'),
+            import('../views/PersonalView.vue'),
+          ]))
+          .catch(() => {})
+      }
+      return
+    }
+    void import('../views/PersonalView.vue').catch(() => {})
+    if (role === 'patient') {
+      void import('../views/patient/AuthManagerView.vue').catch(() => {})
+      void import('../views/patient/EmergencyNoticeView.vue').catch(() => {})
+    } else if (role === 'supervisor') {
+      void import('../views/supervisor/EmergencyAuditView.vue').catch(() => {})
+      void import('../views/supervisor/AuditLogView.vue').catch(() => {})
+      void import('../views/supervisor/VerifyView.vue').catch(() => {})
+    } else if (role === 'admin') {
+      void import('../views/admin/HospitalManagementView.vue').catch(() => {})
+      void import('../views/supervisor/OverviewView.vue').catch(() => {})
+    }
   }
   const win = window as IdleCallbackWindow
   if (typeof win.requestIdleCallback === 'function') {
-    prefetchIdleHandle = win.requestIdleCallback(prefetch, { timeout: 1500 })
+    prefetchIdleHandle = win.requestIdleCallback(prefetch, { timeout: 350 })
   } else {
-    prefetchFallbackTimer = setTimeout(prefetch, 800)
+    prefetchFallbackTimer = setTimeout(prefetch, 180)
   }
 }
 
-function cancelDoctorChunkPrefetch() {
+function cancelRouteChunksPrefetch() {
   const win = window as IdleCallbackWindow
   if (prefetchIdleHandle !== null && typeof win.cancelIdleCallback === 'function') {
     win.cancelIdleCallback(prefetchIdleHandle)
@@ -508,16 +966,20 @@ onMounted(() => {
   window.addEventListener('resize', handleWindowResize)
   checkPendingConsent()
   fetchChainStatus()
-  scheduleDoctorChunkPrefetch()
+  fetchHeaderNotifications()
+  scheduleRouteChunksPrefetch()
 
-  // 启动 SSE 实时业务通知通道
+  clockTimer = setInterval(() => {
+    nowTick.value = new Date()
+  }, 30_000)
+
   const token = auth.token
   if (token) {
     connectSSE(token)
   }
 
-  // 注册全局事件监听器：当收到新的调阅申请时，实时刷新待处理徽章
   removeSSEListener = addSSEListener((event) => {
+    appendSSENotification(event)
     if (event.type === 'access_request' && auth.user?.role === 'patient') {
       checkPendingConsent()
     }
@@ -525,7 +987,11 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  cancelDoctorChunkPrefetch()
+  if (clockTimer !== null) {
+    clearInterval(clockTimer)
+    clockTimer = null
+  }
+  cancelRouteChunksPrefetch()
   window.removeEventListener('resize', handleWindowResize)
   if (removeSSEListener) {
     removeSSEListener()
@@ -536,12 +1002,23 @@ onUnmounted(() => {
 
 let lastRouteRefreshAt = 0
 
-watch(() => route.path, () => {
-  const now = Date.now()
-  if (now - lastRouteRefreshAt >= 1500) {
-    lastRouteRefreshAt = now
-    checkPendingConsent()
-    fetchChainStatus()
+watch(() => route.path, (nextPath, prevPath) => {
+  const scrollEl = mainScrollRef.value?.$el
+  if (scrollEl && scrollEl.scrollTop !== 0) {
+    scrollEl.scrollTop = 0
+  }
+  // 跨院病历查询 4 个目录子项间原地切换，无需重复轮询链状态与顶部通知，避免与病历列表接口争抢连接
+  const isInPlaceCrossQuerySwitch =
+    Boolean(prevPath && prevPath.startsWith('/doctor/query/')) &&
+    nextPath.startsWith('/doctor/query/')
+  if (!isInPlaceCrossQuerySwitch) {
+    const now = Date.now()
+    if (now - lastRouteRefreshAt >= 1500) {
+      lastRouteRefreshAt = now
+      checkPendingConsent()
+      fetchChainStatus()
+      fetchHeaderNotifications()
+    }
   }
   const token = auth.token
   if (token && !isSSEConnected.value) {
@@ -565,12 +1042,6 @@ function getRoleName(role?: string) {
   return '用户'
 }
 
-import { ElMessage, ElMessageBox } from 'element-plus'
-
-const isLabTechnician = computed(() => {
-  return auth.user?.role === 'doctor' && Boolean(auth.user?.username?.startsWith('tech_'))
-})
-
 const userAffiliationDisplay = computed(() => {
   const u = auth.user
   if (!u) return ''
@@ -590,6 +1061,16 @@ const userAffiliationDisplay = computed(() => {
   }
   return u.hospital_name || '医疗联盟'
 })
+
+function handleUserMenuCommand(cmd: string) {
+  if (cmd === 'personal') {
+    router.push('/personal')
+  } else if (cmd === 'overview') {
+    router.push('/supervisor/overview')
+  } else if (cmd === 'logout') {
+    void onLogout()
+  }
+}
 
 async function onLogout() {
   try {
@@ -615,141 +1096,236 @@ async function onLogout() {
 
 <style scoped>
 .medtrust-layout-wrapper {
+  position: relative;
   height: 100vh;
   width: 100vw;
   display: flex;
   overflow: hidden;
-  background: var(--mt-bg-canvas, #f4f6f9);
+  background: linear-gradient(135deg, #e5f1ff 0%, #f1f7ff 42%, #e4effe 76%, #edf3ff 100%);
 }
+
+/* 全画幅清透极光柔雾 + 顶部丝绸流光画布层（使用零 blur 的平滑径向渐变，避免大尺寸 filter: blur(68px) 反复重绘 GPU 离屏纹理） */
+.layout-ambient-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+  contain: strict;
+}
+
+.ambient-mesh-orb {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.orb-center-left {
+  width: 720px;
+  height: 720px;
+  left: 12%;
+  top: 16%;
+  background: radial-gradient(circle, rgba(96, 165, 250, 0.24) 0%, rgba(147, 197, 253, 0.12) 42%, rgba(147, 197, 253, 0) 70%);
+}
+
+.orb-center-right {
+  width: 780px;
+  height: 780px;
+  right: -10%;
+  top: 24%;
+  background: radial-gradient(circle, rgba(129, 140, 248, 0.22) 0%, rgba(96, 165, 250, 0.12) 42%, rgba(96, 165, 250, 0) 70%);
+}
+
+.orb-bottom-center {
+  width: 840px;
+  height: 560px;
+  left: 28%;
+  bottom: -20%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.2) 0%, rgba(147, 197, 253, 0.1) 44%, rgba(147, 197, 253, 0) 72%);
+}
+
+.ambient-silk-svg {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 360px;
+  display: block;
+}
+
+/* ==========================================================================
+   左侧清透毛玻璃导航栏
+   ========================================================================== */
 .medtrust-sidebar {
-  background: #ffffff;
-  border-right: 1px solid #e8eef5;
+  position: relative;
+  z-index: 20;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(247, 251, 255, 0.92) 66%, rgba(236, 245, 255, 0.9) 100%);
+  border-right: 1px solid rgba(255, 255, 255, 0.9);
   display: flex;
   flex-direction: column;
   transition: width 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
-  box-shadow: 1px 0 8px rgba(15, 23, 42, 0.025);
-  z-index: 20;
+  box-shadow: 6px 0 28px -12px rgba(22, 74, 150, 0.12);
+  overflow: hidden;
 }
+
 .sidebar-brand {
-  height: 60px;
+  position: relative;
+  z-index: 2;
+  height: 66px;
   display: flex;
   align-items: center;
-  padding: 0 16px;
-  gap: 11px;
-  border-bottom: 1px solid #eef2f6;
+  padding: 0 20px;
+  gap: 12px;
   flex-shrink: 0;
+  cursor: pointer;
+  user-select: none;
 }
+
+.sidebar-brand.is-collapsed {
+  justify-content: center;
+  padding: 0;
+}
+
+.brand-emblem-box {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #eef6ff 0%, #dbeafe 100%);
+  border: 1px solid rgba(147, 197, 253, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px -4px rgba(22, 119, 255, 0.28);
+}
+
 .brand-logo {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   object-fit: contain;
-  filter: drop-shadow(0 2px 6px rgba(2, 132, 199, 0.22));
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-  flex-shrink: 0;
 }
-.brand-logo:hover {
+
+.sidebar-brand:hover .brand-logo {
   transform: scale3d(1.06, 1.06, 1);
 }
+
 .brand-info {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
   min-width: 0;
+  line-height: 1.2;
 }
+
 .brand-title {
   font-size: 19px;
   font-weight: 800;
-  color: #0f172a;
-  letter-spacing: -0.4px;
+  color: #0f2544;
+  letter-spacing: -0.02em;
 }
-.brand-badge {
-  font-size: 11px;
-  background: var(--mt-primary-soft, #f0f9ff);
-  color: var(--mt-primary, #0369a1);
-  border: 1px solid var(--mt-primary-border, #bae6fd);
-  padding: 2px 5px;
-  border-radius: 5px;
-  font-weight: 700;
+
+.brand-subtitle {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #6b7f99;
+  margin-top: 2px;
   white-space: nowrap;
 }
+
 .menu-category {
   font-size: 12px;
-  color: var(--mt-text-muted, #526071);
+  color: #1e3a5f;
   font-weight: 700;
-  letter-spacing: 0.4px;
-  padding: 14px 18px 6px;
-  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  padding: 10px 20px 4px;
 }
+
 .medtrust-menu {
+  position: relative;
+  z-index: 2;
   border-right: none;
   flex: 1;
-  padding: 6px 0 12px;
+  padding: 2px 0 8px;
   overflow-y: auto;
   overflow-x: hidden;
   --el-menu-bg-color: transparent;
-  --el-menu-hover-bg-color: #f4f7fa;
-  --el-menu-active-color: #0369a1;
-  --el-menu-text-color: #475569;
+  --el-menu-hover-bg-color: rgba(22, 119, 255, 0.06);
+  --el-menu-active-color: #1677ff;
+  --el-menu-text-color: #445976;
 }
+
 .medtrust-menu:not(.el-menu--collapse) :deep(.el-menu-item),
 .medtrust-menu:not(.el-menu--collapse) :deep(.el-sub-menu__title) {
-  margin: 3px 10px;
-  height: 40px;
-  line-height: 40px;
-  border-radius: 8px;
-  padding: 0 12px !important;
+  margin: 2px 12px;
+  height: 38px;
+  line-height: 38px;
+  border-radius: 10px;
+  padding: 0 14px !important;
   font-size: 13.5px;
   font-weight: 500;
-  color: #475569;
-  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+  color: #445976;
+  /* 激活态为 linear-gradient 且与右侧内容区同步直出，移除渐变过渡防止切页时双激活残影与整栏数十次重绘 */
+  transition: none !important;
 }
+
 .medtrust-menu:not(.el-menu--collapse) :deep(.el-sub-menu .el-menu-item) {
-  margin: 2px 10px 2px 18px;
-  height: 36px;
-  line-height: 36px;
+  margin: 1.5px 12px 1.5px 20px;
+  height: 34px;
+  line-height: 34px;
   padding-left: 34px !important;
   font-size: 13px;
+  color: #526782;
 }
+
 .medtrust-menu :deep(.el-menu-item:hover),
 .medtrust-menu :deep(.el-sub-menu__title:hover) {
-  background-color: #f4f7fa !important;
-  color: #0f172a !important;
+  background-color: rgba(22, 119, 255, 0.07) !important;
+  color: #1677ff !important;
 }
+
 .medtrust-menu :deep(.el-menu-item.is-active) {
-  background-color: #eff8ff !important;
-  color: #0369a1 !important;
+  background: linear-gradient(90deg, #ddeeff 0%, #edf6ff 100%) !important;
+  color: #1677ff !important;
   font-weight: 650;
-  box-shadow: inset 3px 0 0 #0369a1;
+  box-shadow: inset 3.5px 0 0 #1677ff, 0 2px 10px -4px rgba(22, 119, 255, 0.24);
 }
+
+.medtrust-menu :deep(.el-menu-item .el-icon),
+.medtrust-menu :deep(.el-sub-menu__title .el-icon) {
+  font-size: 16px;
+}
+
 .medtrust-menu.el-menu--collapse :deep(.el-menu-item),
 .medtrust-menu.el-menu--collapse :deep(.el-sub-menu__title) {
-  margin: 4px 8px;
-  height: 40px;
-  border-radius: 8px;
+  margin: 4px 10px;
+  height: 42px;
+  border-radius: 10px;
   padding: 0 !important;
   display: flex;
   align-items: center;
   justify-content: center;
 }
+
 .medtrust-menu :deep(.el-menu-item.menu-item-with-badge) {
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
   padding-right: 12px !important;
 }
+
 .menu-label-text {
   flex: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
 .nav-pill-badge {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  background-color: #dc2626;
+  background-color: #e11d48;
   color: #ffffff;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   min-width: 18px;
   height: 18px;
@@ -759,189 +1335,447 @@ async function onLogout() {
   margin-left: auto;
   flex-shrink: 0;
 }
-.sidebar-trust-footer {
-  padding: 12px 16px;
-  border-top: 1px solid #eef2f6;
+
+/* 侧边栏底部建筑柔光插画 + 漂浮医疗十字装饰（高度充足且自然向上渐隐） */
+.sidebar-bottom-artwork {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 235px;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+  contain: strict;
+}
+
+.sidebar-campus-photo {
+  position: absolute;
+  left: -12px;
+  right: -12px;
+  bottom: 22px;
+  height: 185px;
+  background-image: url('/images/login-campus-bg.jpg');
+  background-size: 255% auto;
+  background-position: 10% 100%;
+  background-repeat: no-repeat;
+  opacity: 0.42;
+  filter: grayscale(100%) brightness(1.18) contrast(0.92) sepia(100%) hue-rotate(184deg) saturate(2.15);
+  mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.48) 26%, rgba(0, 0, 0, 0.9) 68%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.48) 26%, rgba(0, 0, 0, 0.9) 68%, transparent 100%);
+}
+
+.sidebar-crosses-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* 底部毛玻璃可信安全卡片 + 版本号 */
+.sidebar-atmosphere-footer {
+  position: relative;
+  z-index: 2;
+  padding: 12px 14px 12px;
+  flex-shrink: 0;
+}
+
+.sidebar-trust-card {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  background: #fafbfd;
+  gap: 11px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 10px 26px -10px rgba(22, 85, 178, 0.18),
+    0 1px 4px rgba(15, 37, 68, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+.stc-shield-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: #eaf3ff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
 }
-.stf-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #047857;
-  box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.14);
-  flex-shrink: 0;
+
+.stc-copy {
+  min-width: 0;
 }
-.stf-text {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--mt-text-muted, #526071);
-  letter-spacing: 0.1px;
+
+.stc-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f2544;
+  letter-spacing: 0.2px;
+}
+
+.stc-sub {
+  font-size: 10.5px;
+  color: #6b7f99;
+  margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.sidebar-version-bar {
+  position: relative;
+  z-index: 2;
+  margin-top: 10px;
+  padding-left: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #7c93b0;
+  letter-spacing: 0.2px;
+}
+
+/* ==========================================================================
+   右侧主区域与顶部清透玻璃顶栏
+   ========================================================================== */
 .main-container {
+  position: relative;
+  z-index: 10;
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  background: transparent;
 }
+
 .medtrust-header {
-  height: 60px;
-  background: rgba(255, 255, 255, 0.96);
-  border-bottom: 1px solid #e8eef5;
+  height: 62px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.08) 55%, rgba(255, 255, 255, 0.24) 100%);
+  border-bottom: 1px solid rgba(203, 221, 245, 0.45);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 22px;
+  padding: 0 24px;
   overflow: hidden !important;
   white-space: nowrap !important;
   z-index: 10;
 }
+
 .header-left {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   min-width: 0;
-  flex-shrink: 1;
+  flex: 1;
+  overflow: hidden;
+  padding-right: 12px;
 }
-.collapse-btn {
-  font-size: 18px;
-  cursor: pointer;
-  color: var(--mt-text-muted, #526071);
-  border: none;
-  background: transparent;
-  padding: 0;
-  font-family: inherit;
-  width: 32px;
-  height: 32px;
-  border-radius: 7px;
+
+.header-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.84);
+  color: #526782;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: color 0.18s ease, background-color 0.18s ease;
+  font-size: 16px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.header-icon-btn:hover {
+  color: #1677ff;
+  border-color: #91caff;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 3px 10px -4px rgba(22, 119, 255, 0.25);
+}
+
+/* 工作台标签条（严格防溢出，绝不与右侧状态区冲突） */
+.workspace-tabs-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  padding-left: 2px;
+}
+
+.workspace-section-pill {
+  font-size: 13px;
+  font-weight: 500;
+  color: #5a708c;
+  cursor: pointer;
+  padding: 5px 7px;
+  border-radius: 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.workspace-section-pill:hover {
+  color: #1677ff;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.tab-chevron-sep {
+  font-size: 12px;
+  color: #a9c0dc;
+  user-select: none;
   flex-shrink: 0;
 }
-.collapse-btn:hover {
-  color: var(--mt-primary, #0369a1);
-  background-color: #f1f5f9;
+
+.workspace-tab-item {
+  position: relative;
+  appearance: none;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 550;
+  color: #4a607d;
+  background: rgba(255, 255, 255, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  min-width: 0;
+  flex-shrink: 1;
+  transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
-.header-breadcrumb {
+
+.workspace-root-tab {
+  flex-shrink: 0;
+}
+
+.workspace-tab-item:hover {
+  color: #1677ff;
+  background: rgba(255, 255, 255, 0.88);
+  border-color: #bfd9fd;
+}
+
+.workspace-tab-item.is-active {
+  color: #1677ff;
+  font-weight: 650;
+  background: linear-gradient(180deg, rgba(224, 239, 255, 0.88) 0%, rgba(238, 246, 255, 0.82) 100%);
+  border-color: rgba(160, 204, 254, 0.92);
+  box-shadow: 0 4px 12px -4px rgba(22, 119, 255, 0.22);
+}
+
+.workspace-tab-item.is-active::after {
+  content: '';
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: -1px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: #1677ff;
+}
+
+.wti-kind-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #1677ff;
+}
+
+.wti-kind-dot.kind-create {
+  background: #10b981;
+}
+
+.wti-kind-dot.kind-final {
+  background: #f59e0b;
+}
+
+.wti-kind-dot.kind-detail {
+  background: #1677ff;
+}
+
+.wti-kind-dot.kind-cross_detail {
+  background: #6366f1;
+}
+
+.wti-label {
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wti-close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #7c93b0;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.wti-close:hover {
+  background: rgba(22, 119, 255, 0.14);
+  color: #1677ff;
+}
+
+/* 超出折叠 +N 溢出管理胶囊 */
+.workspace-overflow-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(180, 213, 254, 0.9);
+  background: rgba(255, 255, 255, 0.88);
+  color: #1677ff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.workspace-overflow-pill:hover {
+  background: #eef6ff;
+  box-shadow: 0 3px 10px -4px rgba(22, 119, 255, 0.28);
+}
+
+.overflow-tabs-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.otp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #edf3fa;
+}
+
+.otp-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f2544;
+}
+
+.otp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.otp-row {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: #3b516e;
+  font-size: 12.5px;
+  font-weight: 550;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.otp-row:hover {
+  background: #f0f7ff;
+  color: #1677ff;
+}
+
+.otp-row.is-active {
+  background: #e6f2ff;
+  color: #1677ff;
+  font-weight: 650;
+}
+
+.otp-row-title {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
-}
-.crumb-section {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--mt-text-muted, #526071);
-  white-space: nowrap;
-}
-.crumb-sep {
-  font-size: 13px;
-  color: #cbd5e1;
-  user-select: none;
-}
-.crumb-current {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: #0f172a;
-  letter-spacing: -0.1px;
-  white-space: nowrap;
-  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
+/* 顶部右侧状态、时钟、通知与用户胶囊 */
 .header-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-shrink: 0;
-  overflow: hidden !important;
   white-space: nowrap !important;
-  scrollbar-width: none !important;
-  -ms-overflow-style: none !important;
 }
-.header-right::-webkit-scrollbar {
-  display: none !important;
-  width: 0 !important;
-  height: 0 !important;
-}
-.header-right > * {
+
+.header-v-sep {
+  width: 1px;
+  height: 14px;
+  background: #d2e0f2;
   flex-shrink: 0;
 }
 
 .trust-telemetry-capsule {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 12px;
+  gap: 7px;
+  padding: 5px 11px;
   border-radius: 9999px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: default;
   transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
   user-select: none;
   white-space: nowrap;
 }
+
 .trust-telemetry-capsule.is-clickable {
   cursor: pointer;
 }
+
 .trust-telemetry-capsule.badge-fabric-ok {
-  background: #f8fafc;
-  color: #334155;
-  border: 1px solid #e2e8f0;
-}
-.trust-telemetry-capsule.badge-fabric-ok:hover {
-  background: #f1f5f9;
-  border-color: #cbd5e1;
-}
-.trust-telemetry-capsule.badge-mock-dev {
-  background: #fffbeb;
-  color: #b45309;
-  border: 1px solid #fde68a;
-}
-.trust-telemetry-capsule.badge-mock-dev:hover {
-  background: #fef3c7;
-}
-.trust-telemetry-capsule.badge-fabric-err {
-  background: #fef2f2;
-  color: #b91c1c;
-  border: 1px solid #fecaca;
-}
-.trust-telemetry-capsule.badge-fabric-err:hover {
-  background: #fee2e2;
+  background: rgba(232, 250, 242, 0.85);
+  color: #047857;
+  border: 1px solid rgba(167, 243, 208, 0.85);
 }
 
-.capsule-sep {
-  width: 1px;
-  height: 12px;
-  background: #cbd5e1;
+.trust-telemetry-capsule.badge-fabric-ok:hover {
+  background: #dcfce7;
 }
-.capsule-sub-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+
+.trust-telemetry-capsule.badge-mock-dev {
+  background: rgba(255, 246, 230, 0.9);
+  color: #b45309;
+  border: 1px solid rgba(253, 226, 178, 0.9);
 }
-.sub-status-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--mt-text-muted, #526071);
-}
-.sub-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  display: inline-block;
+
+.trust-telemetry-capsule.badge-fabric-err {
+  background: rgba(255, 241, 242, 0.9);
+  color: #be123c;
+  border: 1px solid rgba(254, 205, 211, 0.9);
 }
 
 .mini-pulse-dot {
@@ -951,98 +1785,253 @@ async function onLogout() {
   display: inline-block;
   flex-shrink: 0;
 }
+
 .dot-green {
-  background-color: #059669;
-  box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.16);
-}
-.dot-amber {
-  background-color: #d97706;
-  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.16);
-}
-.dot-red {
-  background-color: #dc2626;
-  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.18);
+  background-color: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
 }
 
-.chain-badge-text {
-  letter-spacing: 0.1px;
-  white-space: nowrap;
+.dot-amber {
+  background-color: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
 }
+
+.dot-red {
+  background-color: #e11d48;
+  box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.2);
+}
+
 .chain-block-num {
   font-family: var(--mt-font-mono, monospace) !important;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
-  font-size: 11.5px;
+  font-size: 11px;
   padding: 1px 6px;
   border-radius: 9999px;
-  background: #eef2f6;
-  color: #0f172a;
-  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.82);
+  color: #0f2544;
 }
 
+.header-clock {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #445976;
+  letter-spacing: 0.1px;
+}
+
+/* 消息通知按钮 */
+.header-notify-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #3b516e;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.header-notify-btn:hover {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(203, 221, 245, 0.85);
+  color: #1677ff;
+}
+
+.notify-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 2px 6px rgba(225, 29, 72, 0.35);
+}
+
+/* 通知弹窗内容 */
+.notify-popover-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.npp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #edf3fa;
+}
+
+.npp-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f2544;
+}
+
+.npp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.npp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 12px;
+  color: #6b7f99;
+  font-size: 12.5px;
+}
+
+.npp-empty-icon {
+  color: #10b981;
+}
+
+.npp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.npp-item {
+  width: 100%;
+  text-align: left;
+  appearance: none;
+  border: 1px solid #eaf1fa;
+  background: #f8fbff;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.npp-item.is-unread {
+  background: #eef6ff;
+  border-color: #bfd9fd;
+}
+
+.npp-item:hover {
+  border-color: #91caff;
+  background: #e6f2ff;
+}
+
+.npp-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.npp-item-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f2544;
+}
+
+.npp-item-time {
+  font-size: 11px;
+  color: #6b7f99;
+  flex-shrink: 0;
+}
+
+.npp-item-msg {
+  font-size: 12px;
+  color: #445976;
+  line-height: 1.48;
+}
+
+/* 遥测弹窗 */
 .telemetry-popover-card {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
+
 .tpc-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding-bottom: 8px;
-  border-bottom: 1px solid #eef2f6;
+  border-bottom: 1px solid #edf3fa;
 }
+
 .tpc-title {
   font-size: 13px;
   font-weight: 700;
-  color: #0f172a;
+  color: #0f2544;
 }
+
 .tpc-tag {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: #f0f9ff;
-  color: var(--mt-primary, #0369a1);
-  border: 1px solid #bae6fd;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #eaf3ff;
+  color: #1677ff;
+  border: 1px solid #bdd8fe;
 }
+
 .tpc-row {
-  background: #f8fafc;
-  border: 1px solid #eef2f6;
-  border-radius: 8px;
-  padding: 8px 10px;
+  background: #f7faff;
+  border: 1px solid #eaf1fa;
+  border-radius: 10px;
+  padding: 9px 11px;
 }
+
 .tpc-row-head {
   display: flex;
   align-items: center;
   gap: 6px;
   font-size: 12.5px;
-  color: #0f172a;
+  color: #0f2544;
   margin-bottom: 3px;
 }
+
 .tpc-block {
   margin-left: auto;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
-  color: var(--mt-primary, #0369a1);
-  background: #f0f9ff;
+  color: #1677ff;
+  background: #eaf3ff;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: 5px;
 }
+
 .tpc-row-desc {
   font-size: 12px;
-  color: var(--mt-text-muted, #526071);
+  color: #526782;
   line-height: 1.45;
   word-break: break-word;
 }
+
 .tpc-footer {
   font-size: 12px;
   font-weight: 600;
-  color: var(--mt-primary, #0369a1);
+  color: #1677ff;
   text-align: right;
   padding-top: 2px;
 }
 
+/* 账号受限标签 */
 .header-user-status-tag {
   font-weight: 700;
   display: inline-flex;
@@ -1056,116 +2045,113 @@ async function onLogout() {
   border-radius: 50%;
   display: inline-block;
 }
-.dot-green-mini {
-  background: #059669;
-}
+
 .dot-red-mini {
   background: #ffffff;
 }
+
 .dot-gray-mini {
   background: #94a3b8;
 }
 
-.status-warning-tag {
-  font-weight: 700;
-}
-.user-profile {
-  display: flex;
+/* 用户头像下拉按钮 */
+.user-profile-pill {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-.user-profile.clickable {
+  padding: 4px 10px 4px 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(203, 221, 245, 0.85);
+  background: rgba(255, 255, 255, 0.88);
+  font-family: inherit;
   cursor: pointer;
-  padding: 4px 10px 4px 6px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  transition: background-color 0.18s ease, border-color 0.18s ease;
-}
-.user-profile.clickable:hover {
-  background: #f8fafc;
-  border-color: #e2e8f0;
+  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
 }
 
-.user-meta-stacked {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.25;
+.user-profile-pill:hover {
+  background: #ffffff;
+  border-color: #91caff;
+  box-shadow: 0 4px 12px -4px rgba(22, 119, 255, 0.22);
 }
+
+.user-avatar-circle {
+  background: linear-gradient(135deg, #3b93ff 0%, #1677ff 100%);
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 13px;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(22, 119, 255, 0.24);
+}
+
 .user-name {
   font-size: 13px;
   font-weight: 650;
-  color: #0f172a;
-}
-.user-affiliation {
-  font-size: 11px;
-  color: var(--mt-text-muted, #526071);
-  max-width: 170px;
-  white-space: nowrap;
+  color: #0f2544;
+  max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.logout-btn {
-  color: var(--mt-text-muted, #526071) !important;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  padding: 0 !important;
-  transition: color 0.18s ease, background-color 0.18s ease;
+
+.user-chevron {
+  color: #6b7f99;
 }
-.logout-btn:hover {
-  color: #dc2626 !important;
-  background-color: #fef2f2 !important;
+
+.user-dropdown-summary {
+  padding: 10px 14px 8px;
+  min-width: 210px;
 }
+
+.uds-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.uds-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f2544;
+}
+
+.uds-affil {
+  font-size: 11.5px;
+  color: #6b7f99;
+  margin-top: 4px;
+}
+
+.dropdown-logout-item {
+  color: #e11d48 !important;
+}
+
+/* 主滚动内容区 */
 .medtrust-main {
   flex: 1;
   padding: 0;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
-  /* 不可启用 contain: layout，否则会创建包含块并劫持后代 position: fixed 弹窗/抽屉的视口定位 */
-  background: var(--mt-bg-canvas, #f4f6f9);
+  background: transparent;
 }
+
 .medtrust-main-inner {
-  padding: 24px 26px 96px 26px;
+  position: relative;
+  padding: 16px 24px 72px 24px;
   min-height: 100%;
   overflow-x: clip;
 }
 
-/* GPU 硬件加速丝滑路由切换动效 */
-.fade-slide-enter-active {
-  transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: transform, opacity;
-}
-.fade-slide-leave-active {
-  transition: opacity 0.11s ease-in,
-              transform 0.11s ease-in;
-  will-change: transform, opacity;
-}
-.fade-slide-enter-from {
-  opacity: 0;
-  transform: translate3d(0, 6px, 0);
-}
-.fade-slide-leave-to {
-  opacity: 0;
-  transform: translate3d(0, -4px, 0);
-}
+/* 路由直出切换：避免 opacity:0 首帧白屏及 transform/opacity 破坏毛玻璃 Backdrop Root 引发的闪白 */
 
-@media (max-width: 1480px) {
+@media (max-width: 1440px) {
   .chain-block-num {
     display: none !important;
   }
 }
 
-@media (max-width: 1320px) {
-  .user-affiliation {
-    display: none !important;
-  }
-  .capsule-sep,
-  .capsule-sub-dots {
+@media (max-width: 1280px) {
+  .header-clock,
+  .clock-sep {
     display: none !important;
   }
   .header-right {
@@ -1173,23 +2159,16 @@ async function onLogout() {
   }
 }
 
-@media (max-width: 1180px) {
-  .crumb-section,
-  .crumb-sep {
+@media (max-width: 1080px) {
+  .workspace-section-pill,
+  .tab-chevron-sep {
     display: none !important;
   }
-}
-
-@media (max-width: 1024px) {
-  .role-badge {
+  .notify-label {
     display: none !important;
-  }
-  .trust-telemetry-capsule {
-    padding: 4px 9px !important;
-    font-size: 11px !important;
   }
   .medtrust-header {
-    padding: 0 14px !important;
+    padding: 0 16px !important;
   }
 }
 </style>

@@ -19,6 +19,7 @@ html, body, #app {
   padding: 0;
   width: 100%;
   height: 100%;
+  background-color: var(--medtrust-body-bg, #eef5fe);
   font-family: var(--mt-font-sans, "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;

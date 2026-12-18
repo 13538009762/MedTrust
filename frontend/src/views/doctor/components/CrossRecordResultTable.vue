@@ -5,9 +5,13 @@
       <div class="table-card-header">
         <div class="tch-left">
           <strong>跨机构就诊与医技病历列表</strong>
-          <el-tag size="small" type="info" class="ml-2">
+          <el-tag size="small" type="info" disable-transitions class="ml-2">
             当前展示 {{ filteredResults.length }} / {{ results.length }} 项
           </el-tag>
+          <span v-if="loading" class="table-sync-pill" aria-live="polite">
+            <span class="table-sync-dot"></span>
+            同步中...
+          </span>
         </div>
 
         <!-- 右侧：自定义列按钮与清空筛选 -->
@@ -27,6 +31,7 @@
             placement="bottom-end"
             :width="270"
             trigger="click"
+            :persistent="false"
             popper-class="column-setting-popover"
           >
             <template #reference>
@@ -70,19 +75,19 @@
       <div class="workbench-row classify-row">
         <span class="wb-label">快捷归类：</span>
         <el-radio-group v-model="classifyModel" size="small" class="classify-tabs">
-          <el-radio-button label="ALL">
+          <el-radio-button value="ALL">
             <span>全部档案 ({{ results.length }})</span>
           </el-radio-button>
-          <el-radio-button label="ATTENTION">
+          <el-radio-button value="ATTENTION">
             <span>重点关注 (异常/告警)</span>
           </el-radio-button>
-          <el-radio-button label="ACCESSIBLE">
+          <el-radio-button value="ACCESSIBLE">
             <span>立即可查 (已放行)</span>
           </el-radio-button>
-          <el-radio-button label="NEED_AUTH">
+          <el-radio-button value="NEED_AUTH">
             <span>待安全网关核准</span>
           </el-radio-button>
-          <el-radio-button label="EXAM_ONLY">
+          <el-radio-button value="EXAM_ONLY">
             <span>仅医技检查/切片</span>
           </el-radio-button>
         </el-radio-group>
@@ -92,7 +97,7 @@
       <div class="workbench-row filters-row">
         <div class="filter-item">
           <span class="f-lbl">调阅权限:</span>
-          <el-select :model-value="filterAuthStatus" size="small" style="width: 145px;" @update:model-value="$emit('update:filterAuthStatus', $event)">
+          <el-select :model-value="filterAuthStatus" size="small" :persistent="false" style="width: 145px;" @update:model-value="$emit('update:filterAuthStatus', $event)">
             <el-option label="全部状态" value="ALL" />
             <el-option label="本人责任病历" value="SELF" />
             <el-option label="本院同僚放行" value="HOSPITAL" />
@@ -104,7 +109,7 @@
 
         <div class="filter-item">
           <span class="f-lbl">临床指标:</span>
-          <el-select :model-value="filterClinicalStatus" size="small" style="width: 130px;" @update:model-value="$emit('update:filterClinicalStatus', $event)">
+          <el-select :model-value="filterClinicalStatus" size="small" :persistent="false" style="width: 130px;" @update:model-value="$emit('update:filterClinicalStatus', $event)">
             <el-option label="全部指标" value="ALL" />
             <el-option label="仅看阳性/异常" value="ABNORMAL" />
             <el-option label="仅看大致正常" value="NORMAL" />
@@ -113,7 +118,7 @@
 
         <div class="filter-item">
           <span class="f-lbl">防篡改状态:</span>
-          <el-select :model-value="filterTamperStatus" size="small" style="width: 125px;" @update:model-value="$emit('update:filterTamperStatus', $event)">
+          <el-select :model-value="filterTamperStatus" size="small" :persistent="false" style="width: 125px;" @update:model-value="$emit('update:filterTamperStatus', $event)">
             <el-option label="全部校验" value="ALL" />
             <el-option label="账本一致" value="SAFE" />
             <el-option label="存在篡改" value="TAMPERED" />
@@ -122,7 +127,7 @@
 
         <div class="filter-item">
           <span class="f-lbl">就诊时间:</span>
-          <el-select :model-value="filterTimeRange" size="small" style="width: 120px;" @update:model-value="$emit('update:filterTimeRange', $event)">
+          <el-select :model-value="filterTimeRange" size="small" :persistent="false" style="width: 120px;" @update:model-value="$emit('update:filterTimeRange', $event)">
             <el-option label="全部时间" value="ALL" />
             <el-option label="近 3 天" value="3D" />
             <el-option label="近 1 周" value="7D" />
@@ -173,15 +178,17 @@
       </div>
     </div>
 
-    <!-- 数据表格绑定 paginatedResults，并按自定义列显隐动态呈现 -->
-    <el-table
-      :data="paginatedResults"
-      v-loading="loading"
-      stripe
-      style="width: 100%"
-      :max-height="tableMaxHeight"
-      class="cross-query-table"
-    >
+    <!-- 数据表格绑定 paginatedResults，采用顶部细线同步指示替代全表白幕 v-loading 遮罩，彻底消除切页闪白 -->
+    <div class="cross-query-table-shell">
+      <div v-if="loading" class="table-sync-bar" aria-hidden="true"></div>
+      <el-table
+        :data="paginatedResults"
+        row-key="id"
+        stripe
+        style="width: 100%"
+        :max-height="tableMaxHeight"
+        class="cross-query-table"
+      >
       <template #empty>
         <span class="text-xs text-slate-500">
           {{ initialLoading || loading ? '正在载入跨院病历...' : '暂无符合条件的病历记录' }}
@@ -209,6 +216,7 @@
               size="small"
               type="success"
               effect="light"
+              disable-transitions
               class="tag-pill"
             >
               本人开具
@@ -218,6 +226,7 @@
               size="small"
               type="primary"
               effect="light"
+              disable-transitions
               class="tag-pill"
             >
               本院同僚
@@ -227,6 +236,7 @@
               size="small"
               type="warning"
               effect="plain"
+              disable-transitions
               class="tag-pill"
             >
               跨院机构
@@ -246,10 +256,10 @@
 
       <el-table-column v-if="isColumnVisible('data_type')" prop="data_type" label="类别" width="105">
         <template #default="{ row }">
-          <el-tag v-if="row.data_type === 'IMAGE'" size="small" type="warning" effect="light">影像切片</el-tag>
-          <el-tag v-else-if="row.data_type === 'REPORT'" size="small" type="success" effect="light">检验单</el-tag>
-          <el-tag v-else-if="row.need_exam || row.exam_items" size="small" type="primary" effect="light">含检查</el-tag>
-          <el-tag v-else size="small" type="info" effect="light">门诊病历</el-tag>
+          <el-tag v-if="row.data_type === 'IMAGE'" size="small" type="warning" effect="light" disable-transitions>影像切片</el-tag>
+          <el-tag v-else-if="row.data_type === 'REPORT'" size="small" type="success" effect="light" disable-transitions>检验单</el-tag>
+          <el-tag v-else-if="row.need_exam || row.exam_items" size="small" type="primary" effect="light" disable-transitions>含检查</el-tag>
+          <el-tag v-else size="small" type="info" effect="light" disable-transitions>门诊病历</el-tag>
         </template>
       </el-table-column>
       <el-table-column v-if="isColumnVisible('course')" label="发病与病程" width="140">
@@ -274,6 +284,7 @@
                 size="small"
                 :type="t.type"
                 effect="light"
+                disable-transitions
                 class="mr-1"
               >
                 {{ t.text }}
@@ -288,10 +299,10 @@
       </el-table-column>
       <el-table-column v-if="isColumnVisible('tamper')" label="防篡改状态" width="125" align="center">
         <template #default="{ row }">
-          <el-tag v-if="row.is_tampered" type="danger" effect="dark" class="tamper-tag-glow">
+          <el-tag v-if="row.is_tampered" type="danger" effect="dark" disable-transitions class="tamper-tag-glow">
             存在篡改
           </el-tag>
-          <el-tag v-else type="success" effect="light">
+          <el-tag v-else type="success" effect="light" disable-transitions>
             校验一致
           </el-tag>
         </template>
@@ -299,22 +310,22 @@
 
       <el-table-column v-if="isColumnVisible('auth_status')" label="调阅授权状态" width="145" align="center">
         <template #default="{ row }">
-          <el-tag v-if="row.doctor_id === userId" type="success" effect="plain" size="small">
+          <el-tag v-if="row.doctor_id === userId" type="success" effect="plain" size="small" disable-transitions>
             本人责任病历
           </el-tag>
-          <el-tag v-else-if="row.hospital_id === userHospitalId" type="primary" effect="plain" size="small">
+          <el-tag v-else-if="row.hospital_id === userHospitalId" type="primary" effect="plain" size="small" disable-transitions>
             本院同僚放行
           </el-tag>
-          <el-tag v-else-if="row.access_type === 'ALL_DOCTORS'" type="success" effect="light" size="small">
+          <el-tag v-else-if="row.access_type === 'ALL_DOCTORS'" type="success" effect="light" size="small" disable-transitions>
             全网公开 (全体可见)
           </el-tag>
-          <el-tag v-else-if="row.access_type === 'BREAK_GLASS'" type="danger" effect="dark" size="small">
+          <el-tag v-else-if="row.access_type === 'BREAK_GLASS'" type="danger" effect="dark" size="small" disable-transitions>
             24h破窗放行中
           </el-tag>
-          <el-tag v-else-if="row.has_access" type="success" effect="light" size="small">
+          <el-tag v-else-if="row.has_access" type="success" effect="light" size="small" disable-transitions>
             患者跨院已授权
           </el-tag>
-          <el-tag v-else type="info" effect="plain" size="small">
+          <el-tag v-else type="info" effect="plain" size="small" disable-transitions>
             待安全网关核准
           </el-tag>
         </template>
@@ -387,7 +398,8 @@
           </div>
         </template>
       </el-table-column>
-    </el-table>
+      </el-table>
+    </div>
 
     <!-- 表格底部：分页与快捷跳转栏 -->
     <div class="table-pagination-wrapper">
@@ -479,5 +491,4 @@ const sizeModel = computed({
   set: (val: number) => emit('update:pageSize', val),
 })
 </script>
-<style scoped src="../CrossQueryView.css"></style>
 

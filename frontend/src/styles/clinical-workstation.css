@@ -801,14 +801,13 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  will-change: transform, opacity;
-  animation: fadeIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: fadeIn 0.16s ease-out;
   padding-bottom: 24px;
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: translate3d(0, 6px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* 顶部工作台导航卡片（自适应高度防窄屏裁切，吸顶 top: 0 不被遮盖） */

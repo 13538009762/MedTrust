@@ -1,7 +1,7 @@
 /* src/assets/theme.css */
 /* ==========================================================================
-   MedTrust 2.0 · Swiss Clinical Paper 设计规范与主题体系
-   90-7-3 克制色板 · 临床档案纸感 · 触感化控件 · 高信息密度低视觉噪点
+   MedTrust 2.0 · Airy Clinical Glass 设计规范与主题体系
+   清透冰蓝白昼画布 · 现代悬浮瓷白卡片 · 柔和语义色板 · 高清晰度医疗工作台
    ========================================================================== */
 
 .el-card.is-hover-shadow {
@@ -10,51 +10,51 @@
 
 :root {
   /* ------------------------------------------------------------------------
-     1. 核心色彩体系 (Swiss Clinical Palette)
+     1. 核心色彩体系 (Airy Clinical Azure Palette)
      ------------------------------------------------------------------------ */
-  --el-color-primary: #0369a1;
-  --el-color-primary-light-3: #38bdf8;
-  --el-color-primary-light-5: #bae6fd;
-  --el-color-primary-light-7: #e0f2fe;
-  --el-color-primary-light-8: #e0f2fe;
-  --el-color-primary-light-9: #f0f9ff;
-  --el-color-primary-dark-2: #075985;
+  --el-color-primary: #1677ff;
+  --el-color-primary-light-3: #69b1ff;
+  --el-color-primary-light-5: #91caff;
+  --el-color-primary-light-7: #bae0ff;
+  --el-color-primary-light-8: #d6ebff;
+  --el-color-primary-light-9: #eef6ff;
+  --el-color-primary-dark-2: #0e63e5;
 
-  --el-color-success: #047857;
+  --el-color-success: #059669;
   --el-color-success-light-8: #d1fae5;
   --el-color-success-light-9: #ecfdf5;
-  --el-color-warning: #b45309;
+  --el-color-warning: #d97706;
   --el-color-warning-light-8: #fef3c7;
   --el-color-warning-light-9: #fffbeb;
-  --el-color-danger: #dc2626;
-  --el-color-danger-light-8: #fee2e2;
-  --el-color-danger-light-9: #fef2f2;
-  --el-color-info: #526071;
+  --el-color-danger: #e11d48;
+  --el-color-danger-light-8: #ffe4e6;
+  --el-color-danger-light-9: #fff1f2;
+  --el-color-info: #64748b;
   --el-color-info-light-8: #e2e8f0;
   --el-color-info-light-9: #f8fafc;
 
   --el-font-family: var(--mt-font-sans);
-  --el-border-radius-base: 7px;
-  --el-border-radius-small: 5px;
-  --el-border-color: #e2e8f0;
-  --el-border-color-light: #eef2f6;
-  --el-border-color-lighter: #f1f5f9;
+  --el-border-radius-base: 9px;
+  --el-border-radius-small: 7px;
+  --el-border-color: #e2ebf6;
+  --el-border-color-light: #ebf2fa;
+  --el-border-color-lighter: #f1f6fc;
 
   /* ------------------------------------------------------------------------
-     2. 现代中性画布与表面
+     2. 现代清透冰蓝画布与瓷白表面
      ------------------------------------------------------------------------ */
-  --medtrust-body-bg: #f4f6f9;
-  --medtrust-card-bg: #ffffff;
-  --medtrust-card-header-bg: #fafbfd;
-  --medtrust-sidebar-bg: #ffffff;
-  --medtrust-sidebar-text: #475569;
-  --medtrust-sidebar-active-bg: #eff8ff;
-  --medtrust-sidebar-active-text: #0369a1;
-  --medtrust-header-bg: #ffffff;
+  --medtrust-body-bg: #eef5fe;
+  --medtrust-card-bg: rgba(255, 255, 255, 0.96);
+  --medtrust-card-header-bg: transparent;
+  --medtrust-sidebar-bg: rgba(255, 255, 255, 0.95);
+  --medtrust-sidebar-text: #445976;
+  --medtrust-sidebar-active-bg: #e7f2ff;
+  --medtrust-sidebar-active-text: #1677ff;
+  --medtrust-header-bg: rgba(246, 250, 255, 0.78);
 
-  /* 边框与纸感阴影 */
-  --medtrust-border: 1px solid #e2e8f0;
-  --medtrust-border-subtle: 1px solid #eef2f6;
+  /* 边框与柔和投影 */
+  --medtrust-border: 1px solid #e2ebf6;
+  --medtrust-border-subtle: 1px solid #edf3fa;
   --medtrust-shadow-sm: var(--mt-shadow-xs);
   --medtrust-shadow-card: var(--mt-shadow-card);
   --medtrust-shadow-elevated: var(--mt-shadow-elevated);
@@ -94,76 +94,130 @@ body {
 }
 
 /* ==========================================================================
-   临床纸感实体卡片 (Swiss Clinical Paper Card)
+   清透瓷白悬浮临床卡片 (Frosted Porcelain Surface — 零离屏模糊渲染)
+   底层画布已由平滑径向渐变与丝带构成，使用高透瓷白渐变替代 GPU backdrop-filter
+   离屏模糊，可彻底消除滚动掉帧、多 RenderPass 阻塞及 D3D11 合成闪白
    ========================================================================== */
 .medtrust-content-card,
 .edms-content-card,
 .el-card {
-  background-color: var(--medtrust-card-bg) !important;
-  border: 1px solid var(--mt-border-base) !important;
-  border-radius: var(--mt-radius-md) !important;
-  box-shadow: var(--medtrust-shadow-card) !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9) 0%, rgba(248, 252, 255, 0.86) 100%) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  border-radius: var(--mt-radius-lg) !important;
+  box-shadow:
+    0 12px 32px -12px rgba(20, 76, 160, 0.11),
+    0 2px 8px rgba(15, 37, 68, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96) !important;
+}
+
+.medtrust-layout-wrapper .table-wrapper-card {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9) 0%, rgba(248, 252, 255, 0.86) 100%) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 
 .el-card.is-hover-shadow:hover,
 .el-card.is-hover-shadow:focus {
-  box-shadow: var(--medtrust-shadow-elevated) !important;
-  border-color: #cbd5e1 !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(248, 252, 255, 0.9) 100%) !important;
+  box-shadow:
+    0 16px 38px -12px rgba(20, 76, 160, 0.15),
+    0 4px 12px rgba(15, 37, 68, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98) !important;
+  border-color: rgba(191, 219, 254, 0.95) !important;
+}
+
+/* 工作台内部所有常规白底容器统一升级为清透瓷白表面（不影响登录页，禁用高开销滚动 backdrop-filter） */
+.medtrust-layout-wrapper .ws-card,
+.medtrust-layout-wrapper .ws-page-header-card,
+.medtrust-layout-wrapper .profile-card,
+.medtrust-layout-wrapper .hero-header,
+.medtrust-layout-wrapper .privacy-sovereignty-card,
+.medtrust-layout-wrapper .select-patient-card,
+.medtrust-layout-wrapper .filter-workbench,
+.medtrust-layout-wrapper .info-block-card,
+.medtrust-layout-wrapper .search-bar-card,
+.medtrust-layout-wrapper .patient-quick-card {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9) 0%, rgba(248, 252, 255, 0.86) 100%) !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  box-shadow:
+    0 10px 28px -12px rgba(20, 76, 160, 0.11),
+    0 2px 6px rgba(15, 37, 68, 0.03),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96) !important;
+}
+
+/* 卡片内部子面板使用轻量化内嵌底面，避免双层叠影 */
+.medtrust-layout-wrapper :is(.el-card, .ws-card, .profile-card) :is(.filter-workbench, .info-block-card, .search-bar-card, .patient-quick-card) {
+  background: rgba(246, 250, 255, 0.86) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(214, 228, 246, 0.82) !important;
+  box-shadow: none !important;
+}
+
+/* 柔和低存在感冰蓝加载遮罩，避免 v-loading 闪烁白幕 */
+.medtrust-layout-wrapper .el-loading-mask {
+  background-color: rgba(238, 245, 254, 0.42) !important;
 }
 
 .el-card__header {
-  border-bottom: 1px solid var(--mt-border-hairline) !important;
-  padding: 15px 22px !important;
-  background-color: var(--medtrust-card-header-bg);
-  border-top-left-radius: var(--mt-radius-md);
-  border-top-right-radius: var(--mt-radius-md);
+  border-bottom: 1px solid rgba(212, 226, 246, 0.62) !important;
+  padding: 18px 24px !important;
+  background-color: rgba(255, 255, 255, 0.28);
+  border-top-left-radius: var(--mt-radius-lg);
+  border-top-right-radius: var(--mt-radius-lg);
 }
 
 .el-card__body {
-  padding: 20px 22px !important;
+  padding: 20px 24px !important;
 }
 
 /* ==========================================================================
-   分段滑块胶囊 (Segmented Pill Controls — 替换生硬的 Radio Group)
+   分段滑块胶囊 (Luminous Pill Filter Controls)
    ========================================================================== */
 .el-radio-group:has(.el-radio-button) {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
-  background-color: #f1f5f9;
-  border: 1px solid rgba(203, 213, 225, 0.55);
-  border-radius: 8px;
+  gap: 8px;
+  padding: 0;
+  background-color: transparent;
+  border: none;
+  border-radius: 10px;
 }
 
 .el-radio-group:has(.el-radio-button) .el-radio-button__inner {
-  border: none !important;
-  background: transparent;
-  color: #475569;
+  border: 1px solid #e2ebf6 !important;
+  background: #f5f9ff;
+  color: #4a607d;
   font-weight: 500;
   font-size: 13px;
-  border-radius: 6px !important;
-  padding: 6px 13px;
+  border-radius: 10px !important;
+  padding: 7px 15px;
   box-shadow: none !important;
-  transition: color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+  /* 激活态为 linear-gradient（不可渐隐），移除 color 过渡防止失活瞬间出现白字叠浅底发白闪烁 */
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .el-radio-group:has(.el-radio-button) .el-radio-button__inner:hover {
-  color: #0f172a;
+  color: #1677ff;
+  border-color: #bfd9fd !important;
+  background: #edf5ff;
 }
 
 .el-radio-group:has(.el-radio-button) .el-radio-button.is-active .el-radio-button__inner {
-  background-color: #ffffff !important;
-  color: #0f172a !important;
+  background: linear-gradient(135deg, #2b86ff 0%, #1677ff 100%) !important;
+  border-color: #1677ff !important;
+  color: #ffffff !important;
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 1px rgba(15, 23, 42, 0.04) !important;
+  box-shadow: 0 4px 12px -2px rgba(22, 119, 255, 0.34) !important;
 }
 
 .el-radio-group.el-radio-group--small:has(.el-radio-button) .el-radio-button__inner {
-  padding: 5px 11px;
+  padding: 6px 14px;
   font-size: 12.5px;
 }
 
@@ -229,57 +283,165 @@ body {
 }
 
 /* ==========================================================================
-   企业级临床数据表格 (Enterprise Clinical Data Table)
+   企业级临床数据表格 (Frosted Glass Translucent Data Table)
    ========================================================================== */
 .el-table {
-  background-color: #ffffff !important;
-  color: #334155 !important;
-  border-radius: var(--mt-radius-sm);
+  background-color: transparent !important;
+  color: #2c405c !important;
+  border-radius: var(--mt-radius-md);
   overflow: hidden;
-  --el-table-border-color: #eef2f6;
-  --el-table-row-hover-bg-color: #f2f7fc;
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-header-bg-color: rgba(235, 244, 255, 0.56);
+  --el-table-border-color: rgba(214, 228, 246, 0.58);
+  --el-table-row-hover-bg-color: rgba(222, 238, 255, 0.64);
+  --el-table-fixed-right-column: inset -10px 0 12px -10px rgba(20, 76, 160, 0.14);
+  --el-table-fixed-left-column: inset 10px 0 12px -10px rgba(20, 76, 160, 0.14);
+}
+
+.el-table tr,
+.el-table__expanded-cell {
+  background-color: transparent !important;
 }
 
 .el-table th.el-table__cell {
-  background-color: #f8fafc !important;
-  color: #475569 !important;
+  background-color: rgba(235, 244, 255, 0.58) !important;
+  color: #3f5573 !important;
   font-weight: 600 !important;
-  font-size: 12.5px !important;
-  letter-spacing: 0.2px;
-  height: 44px !important;
-  border-bottom: 1px solid #e2e8f0 !important;
+  font-size: 13px !important;
+  letter-spacing: 0.15px;
+  height: 46px !important;
+  border-bottom: 1px solid rgba(206, 222, 244, 0.68) !important;
 }
 
 .el-table td.el-table__cell {
-  border-bottom: 1px solid #f1f5f9 !important;
-  padding: 11px 0 !important;
-  font-size: 13px !important;
-  color: #1e293b;
-  transition: background-color 0.15s ease;
+  background-color: rgba(255, 255, 255, 0.36) !important;
+  border-bottom: 1px solid rgba(218, 231, 248, 0.54) !important;
+  padding: 13px 0 !important;
+  font-size: 13.5px !important;
+  color: #1c314e;
+  /* 禁用单元格悬停背景渐变动画，防止大表格滚动时鼠标扫过数十行触发海量主线程样式重算与栅格重绘 */
+  transition: none !important;
 }
 
 .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
-  background-color: #fbfcfe !important;
+  background-color: rgba(242, 248, 255, 0.42) !important;
 }
 
 .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell {
-  background-color: #f2f7fc !important;
+  background-color: rgba(222, 239, 255, 0.66) !important;
 }
 
 .edms-content-card .el-table,
 .edms-content-card .el-table__expanded-cell,
-.edms-content-card .el-table th,
-.edms-content-card .el-table tr,
+.edms-content-card .el-table tr {
+  background-color: transparent !important;
+}
+
 .edms-content-card .el-table td {
-  background-color: #ffffff !important;
+  background-color: rgba(255, 255, 255, 0.4) !important;
 }
 
 .edms-content-card .el-table th {
-  background-color: #f8fafc !important;
+  background-color: rgba(235, 244, 255, 0.58) !important;
 }
 
 .edms-content-card .el-table tbody tr:hover > td {
-  background-color: #f2f7fc !important;
+  background-color: rgba(222, 239, 255, 0.66) !important;
+}
+
+/* 固定列（fixed="left"/"right"）采用与毛玻璃画布精准融合的实色冰瓷底，彻底杜绝横向滚动时底层文字透叠 */
+.el-table th.el-table__cell.el-table-fixed-column--right,
+.el-table th.el-table__cell.el-table-fixed-column--left,
+.edms-content-card .el-table th.el-table__cell.el-table-fixed-column--right,
+.edms-content-card .el-table th.el-table__cell.el-table-fixed-column--left {
+  background-color: #eef5ff !important;
+  z-index: 4;
+}
+
+.el-table td.el-table__cell.el-table-fixed-column--right,
+.el-table td.el-table__cell.el-table-fixed-column--left,
+.edms-content-card .el-table td.el-table__cell.el-table-fixed-column--right,
+.edms-content-card .el-table td.el-table__cell.el-table-fixed-column--left {
+  background-color: #fafdff !important;
+  z-index: 3;
+}
+
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell.el-table-fixed-column--right,
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell.el-table-fixed-column--left,
+.edms-content-card .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell.el-table-fixed-column--right,
+.edms-content-card .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell.el-table-fixed-column--left {
+  background-color: #f3f9ff !important;
+}
+
+.el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell.el-table-fixed-column--right,
+.el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell.el-table-fixed-column--left,
+.el-table--striped .el-table__body tr.el-table__row--striped:hover > td.el-table__cell.el-table-fixed-column--right,
+.el-table--striped .el-table__body tr.el-table__row--striped:hover > td.el-table__cell.el-table-fixed-column--left,
+.el-table .el-table__body tr.hover-row > td.el-table__cell.el-table-fixed-column--right,
+.el-table .el-table__body tr.hover-row > td.el-table__cell.el-table-fixed-column--left,
+.edms-content-card .el-table tbody tr:hover > td.el-table__cell.el-table-fixed-column--right,
+.edms-content-card .el-table tbody tr:hover > td.el-table__cell.el-table-fixed-column--left {
+  background-color: #e4f1ff !important;
+}
+
+.el-table .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--right,
+.el-table .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--left {
+  background-color: #e6f2ff !important;
+}
+
+.el-table .el-table__footer-wrapper tr td.el-table__cell.el-table-fixed-column--right,
+.el-table .el-table__footer-wrapper tr td.el-table__cell.el-table-fixed-column--left {
+  background-color: #f3f8ff !important;
+}
+
+.el-table.is-scrolling-left .el-table-fixed-column--right.is-first-column,
+.el-table.is-scrolling-middle .el-table-fixed-column--right.is-first-column {
+  border-left: 1px solid rgba(202, 220, 245, 0.78) !important;
+}
+
+.el-table.is-scrolling-right .el-table-fixed-column--left.is-last-column,
+.el-table.is-scrolling-middle .el-table-fixed-column--left.is-last-column {
+  border-right: 1px solid rgba(202, 220, 245, 0.78) !important;
+}
+
+/* 弹层与下拉菜单采用高洁瓷白浮层（禁用高半径离屏模糊，消除弹出掉帧） */
+.el-popover.el-popper,
+.el-dropdown__popper.el-popper {
+  background: rgba(255, 255, 255, 0.96) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(214, 228, 246, 0.92) !important;
+  box-shadow: 0 14px 36px -10px rgba(20, 76, 160, 0.18), 0 4px 12px rgba(15, 37, 68, 0.06) !important;
+  border-radius: 14px !important;
+}
+
+/* 分页器蓝调圆角统一美化 */
+.el-pagination.is-background .el-pager li,
+.el-pagination.is-background .btn-prev,
+.el-pagination.is-background .btn-next {
+  border-radius: 8px !important;
+  background-color: rgba(255, 255, 255, 0.82) !important;
+  border: 1px solid rgba(208, 224, 245, 0.82);
+  color: #445976;
+  font-weight: 500;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.el-pagination.is-background .el-pager li:hover:not(.is-active),
+.el-pagination.is-background .btn-prev:hover:not(:disabled),
+.el-pagination.is-background .btn-next:hover:not(:disabled) {
+  color: #1677ff;
+  border-color: #bfd9fd;
+  background-color: #ebf4ff !important;
+}
+
+.el-pagination.is-background .el-pager li.is-active {
+  background: linear-gradient(135deg, #2b86ff 0%, #1677ff 100%) !important;
+  border-color: #1677ff !important;
+  color: #ffffff !important;
+  font-weight: 700;
+  box-shadow: 0 4px 10px -2px rgba(22, 119, 255, 0.34);
 }
 
 /* ==========================================================================
@@ -445,91 +607,153 @@ body {
 }
 
 /* ==========================================================================
-   统计看板指标卡片 (Unified Swiss Stat Metrics)
+   统计看板指标卡片 (Frosted Pastel Glass KPI Metrics)
    ========================================================================== */
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 16px;
+  gap: 18px;
   margin-bottom: 20px;
 }
 
 .stat-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: var(--mt-radius-md);
-  padding: 16px 20px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.9) 0%, rgba(244, 249, 255, 0.82) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 16px;
+  padding: 18px 20px;
   display: flex;
   align-items: center;
-  gap: 15px;
-  box-shadow: var(--medtrust-shadow-card);
+  gap: 16px;
+  box-shadow:
+    0 12px 30px -12px rgba(22, 74, 150, 0.12),
+    0 2px 6px rgba(15, 37, 68, 0.03),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
   position: relative;
   overflow: hidden;
-  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
 }
 
 .stat-card::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 12px;
-  bottom: 12px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: #cbd5e1;
-  transition: top 0.2s ease, bottom 0.2s ease;
+  content: none;
 }
 
 .stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--medtrust-shadow-elevated);
-  border-color: #cbd5e1;
+  transform: translate3d(0, -2px, 0);
+  box-shadow:
+    0 16px 34px -10px rgba(22, 74, 150, 0.16),
+    0 3px 10px rgba(15, 37, 68, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  border-color: rgba(167, 206, 254, 0.95);
 }
 
-.stat-card.blue::before { background: #0369a1; }
-.stat-card.yellow::before,
-.stat-card.amber::before { background: #b45309; }
-.stat-card.cyan::before { background: #0d9488; }
-.stat-card.green::before { background: #047857; }
-.stat-card.red::before { background: #dc2626; }
-.stat-card.purple::before { background: #4338ca; }
-.stat-card.slate::before { background: #475569; }
+.stat-card.blue {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(226, 241, 255, 0.8) 100%);
+  border-color: rgba(255, 255, 255, 0.92);
+}
+.stat-card.yellow,
+.stat-card.amber {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 243, 224, 0.82) 100%);
+  border-color: rgba(255, 255, 255, 0.92);
+}
+.stat-card.cyan {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(224, 250, 242, 0.8) 100%);
+  border-color: rgba(255, 255, 255, 0.92);
+}
+.stat-card.green {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(224, 250, 238, 0.8) 100%);
+  border-color: rgba(255, 255, 255, 0.92);
+}
+.stat-card.red {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 234, 237, 0.82) 100%);
+  border-color: rgba(255, 255, 255, 0.92);
+}
+.stat-card.purple {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(236, 235, 255, 0.82) 100%);
+  border-color: rgba(255, 255, 255, 0.92);
+}
+.stat-card.slate {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(238, 243, 250, 0.82) 100%);
+  border-color: rgba(255, 255, 255, 0.92);
+}
 
 .stat-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
+  font-size: 22px;
   flex-shrink: 0;
-  background: #f1f5f9;
-  color: #475569;
+  background: #edf4ff;
+  color: #1677ff;
+  position: relative;
+  z-index: 2;
 }
 
-.stat-card.blue .stat-icon { background: #f0f9ff; color: #0369a1; border: 1px solid #e0f2fe; }
+.stat-card.blue .stat-icon {
+  background: linear-gradient(135deg, #3b93ff 0%, #1677ff 100%);
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 8px 18px -6px rgba(22, 119, 255, 0.5);
+}
 .stat-card.yellow .stat-icon,
-.stat-card.amber .stat-icon { background: #fffbeb; color: #b45309; border: 1px solid #fef3c7; }
-.stat-card.cyan .stat-icon { background: #f0fdfa; color: #0d9488; border: 1px solid #ccfbf1; }
-.stat-card.green .stat-icon { background: #ecfdf5; color: #047857; border: 1px solid #d1fae5; }
-.stat-card.red .stat-icon { background: #fef2f2; color: #dc2626; border: 1px solid #fee2e2; }
-.stat-card.purple .stat-icon { background: #eef2ff; color: #4338ca; border: 1px solid #e0e7ff; }
-.stat-card.slate .stat-icon { background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
+.stat-card.amber .stat-icon {
+  background: linear-gradient(135deg, #fb923c 0%, #f59e0b 100%);
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 8px 18px -6px rgba(245, 158, 11, 0.48);
+}
+.stat-card.cyan .stat-icon {
+  background: linear-gradient(135deg, #2dd4bf 0%, #10b981 100%);
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 8px 18px -6px rgba(16, 185, 129, 0.48);
+}
+.stat-card.green .stat-icon {
+  background: linear-gradient(135deg, #34d399 0%, #059669 100%);
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 8px 18px -6px rgba(5, 150, 105, 0.45);
+}
+.stat-card.red .stat-icon {
+  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 8px 18px -6px rgba(225, 29, 72, 0.45);
+}
+.stat-card.purple .stat-icon {
+  background: linear-gradient(135deg, #818cf8 0%, #6366f1 100%);
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 8px 18px -6px rgba(99, 102, 241, 0.48);
+}
+.stat-card.slate .stat-icon {
+  background: linear-gradient(135deg, #64748b 0%, #475569 100%);
+  color: #ffffff;
+  border: none;
+}
+
+.stat-info {
+  position: relative;
+  z-index: 2;
+  min-width: 0;
+}
 
 .stat-value {
-  font-size: 24px;
-  font-weight: 700;
-  color: #0f172a;
-  line-height: 1.15;
-  font-family: var(--mt-font-mono);
+  font-size: 28px;
+  font-weight: 800;
+  color: #0f2544;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  font-family: var(--mt-font-sans);
   font-variant-numeric: tabular-nums;
 }
 
 .stat-label {
-  font-size: 12.5px;
-  color: var(--mt-text-muted, #526071);
-  margin-top: 4px;
+  font-size: 13px;
+  color: var(--mt-text-secondary, #526782);
+  margin-top: 5px;
   font-weight: 500;
 }
 
@@ -581,23 +805,24 @@ body {
 .el-button {
   border-radius: var(--mt-radius-sm);
   font-weight: 500;
-  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 }
 
 .el-button--primary:not(.is-disabled):not(.is-link):not(.is-plain):not(.login-btn):not(.btn-trigger-ai-inline):not(.ai-diagnose-capsule-btn):not(.btn-cross-ai-diagnose):not(.btn-primary-gradient):not(.btn-ai-gradient):not([class*="gradient"]) {
-  background-color: var(--mt-primary, #0369a1) !important;
-  border-color: var(--mt-primary, #0369a1) !important;
+  background: linear-gradient(135deg, #2b86ff 0%, #1677ff 100%) !important;
+  border-color: #1677ff !important;
   color: #ffffff !important;
   font-weight: 600;
   border-radius: var(--mt-radius-sm);
-  box-shadow: 0 1px 2px rgba(3, 105, 161, 0.2);
+  box-shadow: 0 4px 12px -2px rgba(22, 119, 255, 0.34);
 }
 
 .el-button--primary:not(.is-disabled):not(.is-link):not(.is-plain):not(.login-btn):not(.btn-trigger-ai-inline):not(.ai-diagnose-capsule-btn):not(.btn-cross-ai-diagnose):not(.btn-primary-gradient):not(.btn-ai-gradient):not([class*="gradient"]):hover {
-  background-color: var(--mt-primary-hover, #075985) !important;
-  border-color: var(--mt-primary-hover, #075985) !important;
+  background: linear-gradient(135deg, #1d7bff 0%, #0e63e5 100%) !important;
+  border-color: #0e63e5 !important;
   color: #ffffff !important;
-  box-shadow: 0 3px 8px rgba(3, 105, 161, 0.28);
+  box-shadow: 0 6px 16px -2px rgba(22, 119, 255, 0.42);
+  transform: translateY(-1px);
 }
 
 /* 全局隐藏多余意外产生的粗糙滚动条滑块 */

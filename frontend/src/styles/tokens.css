@@ -1,65 +1,72 @@
-/* src/styles/tokens.css — MedTrust 2.0 Swiss Clinical Paper 设计基线 (Design Tokens) */
+/* src/styles/tokens.css — MedTrust 2.0 Airy Clinical Glass 设计基线 (Design Tokens) */
 :root {
-  /* 1. 画布、容器与结构边框（温润冷石板阶梯，清透白昼纸感） */
-  --mt-bg-canvas: #f4f6f9;
+  /* 1. 画布、容器与结构边框（清透冰蓝白昼画布 · 现代医疗云质感） */
+  --mt-bg-canvas: #f0f6fe;
   --mt-bg-surface: #ffffff;
-  --mt-bg-subtle: #f1f5f9;
-  --mt-bg-muted: #f8fafc;
-  --mt-bg-hover: #f1f5f9;
-  --mt-border-hairline: #eef2f6;
-  --mt-border-base: #e2e8f0;
-  --mt-border-strong: #cbd5e1;
-  --mt-focus-ring: 0 0 0 3px rgba(3, 105, 161, 0.22);
+  --mt-bg-subtle: #f3f7fd;
+  --mt-bg-muted: #f7faff;
+  --mt-bg-hover: #edf4ff;
+  --mt-border-hairline: #eaf1fa;
+  --mt-border-base: #e2ebf6;
+  --mt-border-strong: #c8d9ee;
+  --mt-focus-ring: 0 0 0 3px rgba(22, 119, 255, 0.2);
 
   /* 2. 文字层级（WCAG AA 对比度保障） */
-  --mt-text-primary: #0f172a;
-  --mt-text-regular: #334155;
-  --mt-text-secondary: #475569;
-  --mt-text-muted: #526071;
+  --mt-text-primary: #0f2544;
+  --mt-text-regular: #2c405c;
+  --mt-text-secondary: #526782;
+  --mt-text-muted: #6b7f99;
 
-  /* 3. 医疗临床主色（Deep Clinical Cerulean） */
+  /* 3. 登录页保留深临床蓝主色 (#0369a1)，工作台容器内覆盖为明澄天青蓝 (#1677ff) */
   --mt-primary: #0369a1;
   --mt-primary-hover: #075985;
   --mt-primary-deep: #0c4a6e;
-  --mt-primary-soft: #f0f9ff;
-  --mt-primary-border: #bae6fd;
+  --mt-primary-soft: #eef6ff;
+  --mt-primary-border: #bfd9fd;
 
-  /* 4. 医疗与区块链核心语义色（90-7-3 克制色板） */
-  --mt-success: #047857;
-  --mt-success-soft: #ecfdf5;
+  /* 工作台明澄医疗蓝主色族 */
+  --mt-azure: #1677ff;
+  --mt-azure-hover: #0e63e5;
+  --mt-azure-deep: #0b4db8;
+  --mt-azure-soft: #eaf3ff;
+  --mt-azure-border: #bdd8fe;
+
+  /* 4. 医疗与区块链核心语义色（柔和清透语义色板） */
+  --mt-success: #059669;
+  --mt-success-soft: #e8faf2;
   --mt-success-border: #a7f3d0;
 
-  --mt-warning: #b45309;
-  --mt-warning-soft: #fffbeb;
-  --mt-warning-border: #fde68a;
+  --mt-warning: #d97706;
+  --mt-warning-soft: #fff6e6;
+  --mt-warning-border: #fde2b2;
 
-  --mt-danger: #dc2626;
-  --mt-danger-soft: #fef2f2;
-  --mt-danger-border: #fecaca;
+  --mt-danger: #e11d48;
+  --mt-danger-soft: #fff1f2;
+  --mt-danger-border: #fecdd3;
 
   --mt-teal: #0d9488;
-  --mt-teal-soft: #f0fdfa;
+  --mt-teal-soft: #ecfdfb;
   --mt-teal-border: #99f6e4;
 
   --mt-accent-slate: #334155;
   --mt-accent-slate-soft: #f1f5f9;
-  --mt-accent-indigo: #4338ca;
-  --mt-accent-indigo-soft: #eef2ff;
-  --mt-accent-indigo-border: #c7d2fe;
+  --mt-accent-indigo: #5b5ce6;
+  --mt-accent-indigo-soft: #f0f0ff;
+  --mt-accent-indigo-border: #d0d3ff;
 
   /* 5. 标准圆角阶梯 */
-  --mt-radius-xs: 5px;
-  --mt-radius-sm: 7px;
-  --mt-radius-md: 10px;
-  --mt-radius-lg: 14px;
+  --mt-radius-xs: 6px;
+  --mt-radius-sm: 9px;
+  --mt-radius-md: 14px;
+  --mt-radius-lg: 18px;
   --mt-radius-pill: 9999px;
 
-  /* 6. 临床纸感多层柔和阴影 */
+  /* 6. 清透悬浮多层柔和阴影 */
   --mt-shadow-none: none;
-  --mt-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.03);
-  --mt-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --mt-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 12px -2px rgba(15, 23, 42, 0.04);
-  --mt-shadow-elevated: 0 4px 12px -2px rgba(15, 23, 42, 0.06), 0 12px 24px -4px rgba(15, 23, 42, 0.06);
+  --mt-shadow-xs: 0 1px 2px rgba(22, 68, 138, 0.04);
+  --mt-shadow-sm: 0 2px 6px rgba(22, 68, 138, 0.05);
+  --mt-shadow-card: 0 6px 24px -8px rgba(22, 74, 150, 0.08), 0 1px 3px rgba(15, 37, 68, 0.03);
+  --mt-shadow-elevated: 0 12px 32px -8px rgba(22, 74, 150, 0.13), 0 3px 8px rgba(15, 37, 68, 0.04);
 
   /* 7. 医疗高密度字号阶梯 */
   --mt-text-xs: 12px;
@@ -71,6 +78,15 @@
   /* 8. 双字体精工排版栈 */
   --mt-font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --mt-font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Consolas, "Liberation Mono", Menlo, monospace;
+}
+
+/* 工作台内部统一切换至明澄医疗蓝（确保 LoginView 按钮保持 #0369a1 回归契约不变） */
+.medtrust-layout-wrapper {
+  --mt-primary: #1677ff;
+  --mt-primary-hover: #0e63e5;
+  --mt-primary-deep: #0b4db8;
+  --mt-primary-soft: #eaf3ff;
+  --mt-primary-border: #bdd8fe;
 }
 
 /* 统一防篡改安全阻断弹窗结构样式（供 useTamperWarning 调用，消除内联样式） */

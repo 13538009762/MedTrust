@@ -10,6 +10,7 @@
         :records="records"
         :filtered-records="filteredRecords"
         :paged-records="pagedRecords"
+        :patient-list="patientList"
         :loading="loading"
         :waiting-exam-count="waitingExamCount"
         :exam-completed-count="examCompletedCount"
@@ -23,6 +24,8 @@
         @refresh="fetchRecords"
         @open-final="openFinalDialog"
         @view-detail="handleViewDetail"
+        @preview-pdf="handlePdfPreview"
+        @copy-text="copyToClipboard"
       />
     </div>
 
@@ -61,7 +64,7 @@
     </div>
 
     <!-- 视图三：最终确诊与规范 SOAP 病历生成存证工作台 (FINAL) -->
-    <div v-else-if="currentView === 'FINAL'" class="inpage-workstation-wrapper">
+    <div v-else-if="currentView === 'FINAL'">
       <FinalDiagnosisDialog
         :record="activeRecordForFinal"
         :form-state="finalForm"
@@ -169,6 +172,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { View, Download, ArrowLeft, CopyDocument, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '../../stores/auth'
+import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import AiDiagnosticDialog from '../../components/AiDiagnosticDialog.vue'
 import RecordIntegrityDialog from '../../components/RecordIntegrityDialog.vue'
 import InfectionSafetyAlert from '../../components/InfectionSafetyAlert.vue'
@@ -197,6 +201,11 @@ const isWideScreen = computed(() => windowWidth.value >= 1200)
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
+const workspaceTabs = useWorkspaceTabsStore()
+const DOCTOR_RECORDS_ROUTE_KEY = '/doctor/records'
+const openedDetailSnapshots = new Map<string, MedicalRecordRow>()
+const openedFinalSnapshots = new Map<string, MedicalRecordRow>()
+let unregisterBaseHandler: (() => void) | null = null
 
 // ── 列表 composable ──
 const list = useDoctorRecordList()
@@ -332,6 +341,91 @@ function applyFinalPreset(preset: PrescriptionPreset, target: string) {
   applyPrescriptionPreset(preset, target || 'FINAL')
 }
 
+// ── 顶部临床子视图标签同步（仅在录入/终诊/查看病历时叠加，普通切页不叠加） ──
+const CREATE_TAB_ID = 'dr_create_encounter'
+
+watch(
+  [currentView, detailRecord, activeRecordForFinal],
+  ([view, detail, finalRec]) => {
+    if (view === 'LIST') {
+      workspaceTabs.deactivateSubTabs(DOCTOR_RECORDS_ROUTE_KEY)
+      return
+    }
+    if (view === 'CREATE') {
+      const patientName = selectedPatientInfo.value?.real_name
+      const title = patientName ? `初诊录入 · ${patientName}` : '新建初诊录入'
+      workspaceTabs.openSubTab({
+        id: CREATE_TAB_ID,
+        routeKey: DOCTOR_RECORDS_ROUTE_KEY,
+        kind: 'CREATE',
+        title,
+        tooltip: patientName ? `正在为患者【${patientName}】录入初诊记录` : '新建临床接诊与初诊录入',
+        onActivate: () => {
+          currentView.value = 'CREATE'
+        },
+        onClose: () => {
+          if (currentView.value === 'CREATE') {
+            currentView.value = 'LIST'
+          }
+        },
+      })
+      return
+    }
+    if (view === 'FINAL' && finalRec) {
+      const tabId = `dr_final_${finalRec.id}`
+      openedFinalSnapshots.set(tabId, finalRec)
+      const pName = formatPatientName(finalRec)
+      workspaceTabs.openSubTab({
+        id: tabId,
+        routeKey: DOCTOR_RECORDS_ROUTE_KEY,
+        kind: 'FINAL',
+        title: `最终确诊 · ${pName}`,
+        tooltip: `下达最终确诊 · ${pName} (${finalRec.record_no})`,
+        onActivate: () => {
+          const snap = openedFinalSnapshots.get(tabId)
+          if (snap) activeRecordForFinal.value = snap
+          currentView.value = 'FINAL'
+        },
+        onClose: () => {
+          openedFinalSnapshots.delete(tabId)
+        },
+      })
+      return
+    }
+    if (view === 'DETAIL' && detail) {
+      const tabId = `dr_detail_${detail.id}`
+      openedDetailSnapshots.set(tabId, detail)
+      const pName = formatPatientName(detail)
+      workspaceTabs.openSubTab({
+        id: tabId,
+        routeKey: DOCTOR_RECORDS_ROUTE_KEY,
+        kind: 'DETAIL',
+        title: `查看病历 · ${pName}`,
+        tooltip: `临床全景病历 · ${pName} (${detail.record_no})`,
+        onActivate: () => {
+          const snap = openedDetailSnapshots.get(tabId)
+          if (snap) detailRecord.value = snap
+          currentView.value = 'DETAIL'
+        },
+        onClose: () => {
+          openedDetailSnapshots.delete(tabId)
+        },
+      })
+    }
+  }
+)
+
+watch(selectedPatientInfo, (info) => {
+  if (currentView.value === 'CREATE') {
+    const title = info?.real_name ? `初诊录入 · ${info.real_name}` : '新建初诊录入'
+    workspaceTabs.updateSubTabTitle(
+      CREATE_TAB_ID,
+      title,
+      info?.real_name ? `正在为患者【${info.real_name}】录入初诊记录` : '新建临床接诊与初诊录入'
+    )
+  }
+})
+
 watch([activeStatusFilter, searchKeyword], () => {
   currentPage.value = 1
 })
@@ -339,6 +433,9 @@ watch([activeStatusFilter, searchKeyword], () => {
 onMounted(() => {
   handleResize()
   window.addEventListener('resize', handleResize)
+  unregisterBaseHandler = workspaceTabs.registerBaseListHandler(DOCTOR_RECORDS_ROUTE_KEY, () => {
+    currentView.value = 'LIST'
+  })
   fetchRecords()
   fetchPatients()
   updateDraftState()
@@ -362,6 +459,11 @@ watch(() => route.query.restore_encounter, (val) => {
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  unregisterBaseHandler?.()
+  unregisterBaseHandler = null
+  workspaceTabs.clearRouteSubTabs(DOCTOR_RECORDS_ROUTE_KEY)
+  openedDetailSnapshots.clear()
+  openedFinalSnapshots.clear()
 })
 </script>
 

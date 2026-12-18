@@ -573,7 +573,7 @@ function needsExpandToggle(rec: MedicalRecordRow): boolean {
 
 .pct-scroll-area {
   padding-right: 4px;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   scrollbar-width: thin;
   scrollbar-color: #cbd5e1 transparent;
 }

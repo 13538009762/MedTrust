@@ -2,7 +2,7 @@
 import { ref, watch, onMounted, onBeforeUnmount, type Ref } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
 import { listRecordsApi } from '../api'
-import { useAuthStore } from '../stores/auth'
+import { useAuthStore, onAuthCleared } from '../stores/auth'
 import { parseMedicalExamResult, type ParsedMedicalReport } from '../utils/medicalReportParser'
 import type { MedicalRecordRow } from '../types/clinical'
 import type { CrossQueryScope } from './useCrossQueryScope'
@@ -19,11 +19,82 @@ interface StatsCacheEntry {
   key: string
   counts: StatsCounts
   expiresAt: number
+  staleExpiresAt: number
 }
 
-// 4 个范围菜单切换时共享短期汇总统计缓存，避免每次切页都双倍请求全量病历与徽标归零闪烁
+interface AllRecordsCacheEntry {
+  key: string
+  rows: MedicalRecordRow[]
+  expiresAt: number
+  staleExpiresAt: number
+}
+
+interface ScopeRecordsCacheEntry {
+  rows: MedicalRecordRow[]
+  staleExpiresAt: number
+}
+
+// 4 个范围菜单切换时采用 Stale-While-Revalidate 策略：
+// 短期内免重复全量统计请求，5 分钟内切换始终同步直出目标目录行并在后台静默校验，彻底杜绝过期后触发白幕遮罩闪烁
 const STATS_CACHE_TTL_MS = 5_000
+const ALL_RECORDS_CACHE_TTL_MS = 8_000
+const STALE_DISPLAY_TTL_MS = 5 * 60_000
+const LOADING_DELAY_MS = 180
 let statsSummaryCache: StatsCacheEntry | null = null
+let allRecordsCache: AllRecordsCacheEntry | null = null
+const scopeRecordsCache = new Map<string, ScopeRecordsCacheEntry>()
+let authClearHookRegistered = false
+
+function clearCrossQueryCaches() {
+  statsSummaryCache = null
+  allRecordsCache = null
+  scopeRecordsCache.clear()
+}
+
+function getCachedRowsForScope(
+  key: string,
+  scope: CrossQueryScope,
+  currentHospId: number,
+  currentDocId: number,
+  now = Date.now()
+): MedicalRecordRow[] | null {
+  if (allRecordsCache && allRecordsCache.key === key && now < allRecordsCache.staleExpiresAt) {
+    return filterRowsByScope(allRecordsCache.rows, scope, currentHospId, currentDocId)
+  }
+  const scopeEntry = scopeRecordsCache.get(`${key}:${scope}`)
+  if (scopeEntry && now < scopeEntry.staleExpiresAt) {
+    return scopeEntry.rows
+  }
+  return null
+}
+
+function areRecordListsEquivalent(a: MedicalRecordRow[], b: MedicalRecordRow[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const prev = a[i]
+    const next = b[i]
+    if (
+      prev.id !== next.id ||
+      prev.record_no !== next.record_no ||
+      prev.hospital_id !== next.hospital_id ||
+      prev.doctor_id !== next.doctor_id ||
+      prev.has_access !== next.has_access ||
+      prev.access_type !== next.access_type ||
+      prev.is_tampered !== next.is_tampered ||
+      prev.status !== next.status ||
+      prev.data_type !== next.data_type ||
+      prev.updated_at !== next.updated_at ||
+      prev.created_at !== next.created_at ||
+      prev.diagnosis !== next.diagnosis ||
+      prev.symptoms !== next.symptoms ||
+      prev.exam_items !== next.exam_items ||
+      prev.exam_result !== next.exam_result
+    ) {
+      return false
+    }
+  }
+  return true
+}
 
 function computeStatsCounts(
   allList: MedicalRecordRow[],
@@ -66,10 +137,18 @@ export function useCrossRecordQuery(
   currentScope: Ref<CrossQueryScope>,
   options?: UseCrossRecordQueryOptions
 ) {
+  if (!authClearHookRegistered) {
+    authClearHookRegistered = true
+    onAuthCleared(clearCrossQueryCaches)
+  }
+
   const auth = useAuthStore()
   const mountedPath = route.path
-  const cacheKey = `${auth.user?.id || 0}_${auth.user?.hospital_id || 1}`
-  const cachedEntry = (statsSummaryCache && statsSummaryCache.key === cacheKey && Date.now() < statsSummaryCache.expiresAt)
+  const initialHospId = auth.user?.hospital_id || 1
+  const initialDocId = auth.user?.id || 0
+  const cacheKey = `${initialDocId}_${initialHospId}`
+  const nowAtSetup = Date.now()
+  const cachedEntry = (statsSummaryCache && statsSummaryCache.key === cacheKey && nowAtSetup < statsSummaryCache.staleExpiresAt)
     ? statsSummaryCache
     : null
 
@@ -88,6 +167,14 @@ export function useCrossRecordQuery(
 
   let isUnmounted = false
   let searchSeq = 0
+  let loadingDelayTimer: ReturnType<typeof setTimeout> | null = null
+
+  function clearLoadingDelayTimer() {
+    if (loadingDelayTimer !== null) {
+      clearTimeout(loadingDelayTimer)
+      loadingDelayTimer = null
+    }
+  }
 
   // 解析结果缓存（LRU 容量上限 200），防止长会话检索导致内存持续膨胀
   const MAX_PARSED_EXAM_CACHE = 200
@@ -139,13 +226,45 @@ export function useCrossRecordQuery(
     }
   }
 
-  function writeStatsCache(counts: StatsCounts) {
+  function writeStatsCache(counts: StatsCounts, refreshTtl = true) {
     statsCount.value = counts
-    statsSummaryCache = {
-      key: `${auth.user?.id || 0}_${auth.user?.hospital_id || 1}`,
-      counts: { ...counts },
-      expiresAt: Date.now() + STATS_CACHE_TTL_MS,
+    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id || 1}`
+    const now = Date.now()
+    if (!refreshTtl && statsSummaryCache && statsSummaryCache.key === key) {
+      // 局部范围返回后仅同步界面计数，绝不顺延全量统计刷新期限，防止长期切页饿死 allRecordsCache 刷新
+      statsSummaryCache = {
+        key,
+        counts: { ...counts },
+        expiresAt: statsSummaryCache.expiresAt,
+        staleExpiresAt: Math.max(statsSummaryCache.staleExpiresAt, now + STALE_DISPLAY_TTL_MS),
+      }
+      return
     }
+    statsSummaryCache = {
+      key,
+      counts: { ...counts },
+      expiresAt: refreshTtl ? now + STATS_CACHE_TTL_MS : 0,
+      staleExpiresAt: now + STALE_DISPLAY_TTL_MS,
+    }
+  }
+
+  function writeAllRecordsCache(rows: MedicalRecordRow[]) {
+    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id || 1}`
+    const now = Date.now()
+    allRecordsCache = {
+      key,
+      rows,
+      expiresAt: now + ALL_RECORDS_CACHE_TTL_MS,
+      staleExpiresAt: now + STALE_DISPLAY_TTL_MS,
+    }
+  }
+
+  function writeScopeRecordsCache(scope: CrossQueryScope, rows: MedicalRecordRow[]) {
+    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id || 1}`
+    scopeRecordsCache.set(`${key}:${scope}`, {
+      rows,
+      staleExpiresAt: Date.now() + STALE_DISPLAY_TTL_MS,
+    })
   }
 
   async function fetchStatsSummary(force = false) {
@@ -161,7 +280,9 @@ export function useCrossRecordQuery(
       const res = await listRecordsApi()
       if (isUnmounted) return
       if (res.code === 200 && res.data) {
-        const counts = computeStatsCounts(res.data || [], currentHospId, currentDocId)
+        const rawList = (res.data || []) as MedicalRecordRow[]
+        writeAllRecordsCache(rawList)
+        const counts = computeStatsCounts(rawList, currentHospId, currentDocId)
         writeStatsCache(counts)
       }
     } catch (err) {
@@ -171,23 +292,52 @@ export function useCrossRecordQuery(
 
   async function searchCrossRecords(gatePromise?: Promise<void>) {
     const seq = ++searchSeq
-    let settled = !gatePromise
-    if (settled) {
-      loading.value = true
+    clearLoadingDelayTimer()
+
+    const scope = currentScope.value
+    const currentHospId = auth.user?.hospital_id || 1
+    const currentDocId = auth.user?.id || 0
+    const key = `${currentDocId}_${currentHospId}`
+    const isUnfiltered =
+      selectedHospital.value === 0 &&
+      selectedDataType.value === 'ALL' &&
+      !searchKeyword.value.trim()
+
+    // Stale-While-Revalidate：命中最近快照时立即同步呈现目标目录行，后台静默向后端核验更新，彻底消除切换时的白幕遮罩闪烁
+    const cachedRows =
+      !gatePromise && isUnfiltered
+        ? getCachedRowsForScope(key, scope, currentHospId, currentDocId)
+        : null
+
+    let requestFinished = false
+    if (cachedRows !== null) {
+      if (!areRecordListsEquivalent(results.value, cachedRows)) {
+        results.value = cachedRows
+      }
+      hasLoadedOnce.value = true
+      loading.value = false
     } else {
-      void gatePromise!.then(() => {
-        settled = true
-        if (!isUnmounted && seq === searchSeq && loadingAfterGatePending) {
-          loading.value = true
-        }
-      })
+      const scheduleDelayedLoading = () => {
+        clearLoadingDelayTimer()
+        loadingDelayTimer = setTimeout(() => {
+          loadingDelayTimer = null
+          if (!isUnmounted && seq === searchSeq && !requestFinished) {
+            loading.value = true
+          }
+        }, LOADING_DELAY_MS)
+      }
+      if (!gatePromise) {
+        scheduleDelayedLoading()
+      } else {
+        void gatePromise.then(() => {
+          if (!isUnmounted && seq === searchSeq && !requestFinished) {
+            scheduleDelayedLoading()
+          }
+        })
+      }
     }
-    let loadingAfterGatePending = !settled
-    parsedExamCache.clear()
+
     try {
-      const scope = currentScope.value
-      const currentHospId = auth.user?.hospital_id || 1
-      const currentDocId = auth.user?.id || 0
       const params: Record<string, unknown> = {
         keyword: searchKeyword.value,
         data_type: selectedDataType.value
@@ -205,34 +355,34 @@ export function useCrossRecordQuery(
       }
 
       const res = await listRecordsApi(params)
-      const isFullUnfilteredQuery =
-        scope === 'all' &&
-        selectedHospital.value === 0 &&
-        selectedDataType.value === 'ALL' &&
-        !searchKeyword.value.trim()
+      const isFullUnfilteredQuery = scope === 'all' && isUnfiltered
 
-      // 若仍在执行 250ms 入场动画，等待入场动画结束后再将数据写入表格，避免中途重排掉帧
+      // 若仍在执行入场过渡，等待过渡结束后再将数据写入表格，避免中途重排掉帧
       if (gatePromise) {
         await gatePromise
       }
-      loadingAfterGatePending = false
+      requestFinished = true
       if (isUnmounted || seq !== searchSeq) return
 
       if (res.code === 200) {
         const rawList = (res.data || []) as MedicalRecordRow[]
         const filtered = filterRowsByScope(rawList, scope, currentHospId, currentDocId)
         if (isFullUnfilteredQuery) {
-          writeStatsCache(computeStatsCounts(rawList, currentHospId, currentDocId))
-        } else if (selectedHospital.value === 0 && selectedDataType.value === 'ALL' && !searchKeyword.value.trim()) {
-          // 同步当前范围的真实最新计数，避免新建病历切入时缓存未过期导致数量短暂不一致
+          writeAllRecordsCache(rawList)
+          writeStatsCache(computeStatsCounts(rawList, currentHospId, currentDocId), true)
+        } else if (isUnfiltered) {
+          writeScopeRecordsCache(scope, filtered)
+          // 同步当前范围的真实最新计数，但不延长全量汇总 TTL，避免饿死 fetchStatsSummary 刷新
           const nextCounts: StatsCounts = { ...statsCount.value, [scope]: filtered.length }
           nextCounts.all = Math.max(nextCounts.all, nextCounts.local + nextCounts.authorized + nextCounts.pending)
-          writeStatsCache(nextCounts)
+          writeStatsCache(nextCounts, false)
         }
-        results.value = filtered
+        if (!hasLoadedOnce.value || !areRecordListsEquivalent(results.value, filtered)) {
+          results.value = filtered
+        }
       }
     } catch (err: unknown) {
-      loadingAfterGatePending = false
+      requestFinished = true
       if (isUnmounted || seq !== searchSeq) return
       console.error(err)
       const e = err as { __toastShown?: boolean; message?: string }
@@ -240,7 +390,10 @@ export function useCrossRecordQuery(
         ElMessage.error(e?.message || '跨机构病历检索失败，请稍后重试')
       }
     } finally {
-      loadingAfterGatePending = false
+      requestFinished = true
+      if (seq === searchSeq) {
+        clearLoadingDelayTimer()
+      }
       if (!isUnmounted && seq === searchSeq) {
         loading.value = false
         hasLoadedOnce.value = true
@@ -249,7 +402,8 @@ export function useCrossRecordQuery(
   }
 
   function refreshData() {
-    statsSummaryCache = null
+    clearCrossQueryCaches()
+    parsedExamCache.clear()
     fetchStatsSummary(true)
     searchCrossRecords()
   }
@@ -278,13 +432,35 @@ export function useCrossRecordQuery(
         initFromRouteQuery()
       }
       if (scopeChanged || queryChanged) {
+        const isFullUnfilteredAll =
+          currentScope.value === 'all' &&
+          selectedHospital.value === 0 &&
+          selectedDataType.value === 'ALL' &&
+          !searchKeyword.value.trim()
         searchCrossRecords()
-        fetchStatsSummary()
+        // 切换至无筛选全网检索时 searchCrossRecords 已拉取全量并更新汇总，避免并发重复打两遍全表接口
+        if (!isFullUnfilteredAll) {
+          fetchStatsSummary()
+        }
       }
     }
   )
 
   initFromRouteQuery()
+
+  // 首帧同步注水：无入场过渡门控且为无筛选状态时直接命中热缓存，彻底消除跨页面重新进入时的空表格白屏闪烁
+  if (
+    !options?.waitForEnterTransition &&
+    selectedHospital.value === 0 &&
+    selectedDataType.value === 'ALL' &&
+    !searchKeyword.value.trim()
+  ) {
+    const initialCachedRows = getCachedRowsForScope(cacheKey, currentScope.value, initialHospId, initialDocId, nowAtSetup)
+    if (initialCachedRows !== null) {
+      results.value = initialCachedRows
+      hasLoadedOnce.value = true
+    }
+  }
 
   onMounted(() => {
     const enterGate = options?.waitForEnterTransition?.()
@@ -304,6 +480,7 @@ export function useCrossRecordQuery(
   onBeforeUnmount(() => {
     isUnmounted = true
     searchSeq++
+    clearLoadingDelayTimer()
     parsedExamCache.clear()
   })
 

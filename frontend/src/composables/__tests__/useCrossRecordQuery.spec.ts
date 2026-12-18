@@ -3,7 +3,7 @@ import { reactive, computed, nextTick } from 'vue'
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import type { CrossQueryScope } from '../useCrossQueryScope'
 
-const { listRecordsApiMock, elNotificationMock, elMessageErrorMock, hooks } = vi.hoisted(() => ({
+const { listRecordsApiMock, elNotificationMock, elMessageErrorMock, hooks, authClearedCallbacks } = vi.hoisted(() => ({
   listRecordsApiMock: vi.fn(),
   elNotificationMock: vi.fn(),
   elMessageErrorMock: vi.fn(),
@@ -11,6 +11,7 @@ const { listRecordsApiMock, elNotificationMock, elMessageErrorMock, hooks } = vi
     mounted: [] as Array<() => void>,
     unmounted: [] as Array<() => void>,
   },
+  authClearedCallbacks: [] as Array<() => void>,
 }))
 
 vi.mock('vue', async (importOriginal) => {
@@ -44,6 +45,13 @@ vi.mock('../../stores/auth', () => ({
   useAuthStore: () => ({
     user: { id: 10, hospital_id: 1 },
   }),
+  onAuthCleared: (cb: () => void) => {
+    authClearedCallbacks.push(cb)
+    return () => {
+      const idx = authClearedCallbacks.indexOf(cb)
+      if (idx !== -1) authClearedCallbacks.splice(idx, 1)
+    }
+  },
 }))
 
 import { useCrossRecordQuery } from '../useCrossRecordQuery'
@@ -78,6 +86,7 @@ describe('useCrossRecordQuery transition & lifecycle optimization', () => {
   })
 
   afterEach(() => {
+    authClearedCallbacks.forEach((cb) => cb())
     vi.advanceTimersByTime(10_000)
     vi.useRealTimers()
   })
@@ -268,5 +277,222 @@ describe('useCrossRecordQuery transition & lifecycle optimization', () => {
     expect(parsedB.pureSummary).toBe('头晕伴恶心')
 
     hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('paints target scope synchronously from recent all-records cache without flashing loading mask', async () => {
+    const route = createMockRoute('authorized')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+
+    // Now delay the next backend response so we can inspect synchronous instant-paint state
+    let resolveNext!: (val: { code: number; data: typeof sampleRecords }) => void
+    listRecordsApiMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveNext = resolve })
+    )
+
+    route.path = '/doctor/query/local'
+    route.params.scope = 'local'
+    await nextTick()
+
+    // Cached local rows paint immediately without activating v-loading mask
+    expect(q.results.value.map((r) => r.id)).toEqual([1])
+    expect(q.loading.value).toBe(false)
+
+    // Even if background revalidation exceeds 180ms, cached switch remains mask-free
+    vi.advanceTimersByTime(300)
+    expect(q.loading.value).toBe(false)
+
+    resolveNext({ code: 200, data: sampleRecords })
+    await flushMicrotasks()
+    expect(q.results.value.map((r) => r.id)).toEqual([1])
+    expect(q.loading.value).toBe(false)
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('delays loading mask by 180ms so fast cold queries never flash spinner while slow queries still show loading', async () => {
+    let resolveSlow!: (val: { code: number; data: typeof sampleRecords }) => void
+    listRecordsApiMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSlow = resolve })
+    )
+
+    const route = createMockRoute('all')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope)
+    // 使用带关键词的冷查询，确保不命中全量无筛选快照缓存
+    q.searchKeyword.value = '胸痛'
+
+    const reqPromise = q.searchCrossRecords()
+    expect(q.loading.value).toBe(false)
+
+    // Under 180ms threshold: no loading mask flash
+    vi.advanceTimersByTime(150)
+    expect(q.loading.value).toBe(false)
+
+    // Past 180ms threshold: loading indicator appears smoothly
+    vi.advanceTimersByTime(50)
+    expect(q.loading.value).toBe(true)
+
+    resolveSlow({ code: 200, data: sampleRecords })
+    await reqPromise
+    expect(q.loading.value).toBe(false)
+    expect(q.results.value).toHaveLength(3)
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('keeps stale-while-revalidate instant paint after 8s TTL expires so scope switching never flashes loading mask', async () => {
+    const route = createMockRoute('authorized')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    expect(q.results.value.map((r) => r.id)).toEqual([2])
+
+    // Wait 12 seconds (past old 8s hard expiry) as user reads records, then switch to 'local' with slow backend (>180ms)
+    vi.advanceTimersByTime(12_000)
+
+    let resolveSlow!: (val: { code: number; data: typeof sampleRecords }) => void
+    listRecordsApiMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSlow = resolve })
+    )
+
+    route.path = '/doctor/query/local'
+    route.params.scope = 'local'
+    await nextTick()
+
+    // Must paint cached local row synchronously (not stale authorized row) with zero loading mask
+    expect(q.results.value.map((r) => r.id)).toEqual([1])
+    expect(q.loading.value).toBe(false)
+
+    // Even when backend takes 300ms (>180ms), background revalidation must NOT flash loading mask
+    vi.advanceTimersByTime(300)
+    expect(q.loading.value).toBe(false)
+
+    resolveSlow({ code: 200, data: sampleRecords })
+    await flushMicrotasks()
+    expect(q.results.value.map((r) => r.id)).toEqual([1])
+    expect(q.loading.value).toBe(false)
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('does not starve full snapshot refresh when repeatedly switching between partial scopes within 5s', async () => {
+    const route = createMockRoute('authorized')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    vi.clearAllMocks()
+    listRecordsApiMock.mockResolvedValue({ code: 200, data: sampleRecords })
+
+    // Switch between partial scopes every 3s for 9s total (never pauses >5s, never clicks 'all')
+    vi.advanceTimersByTime(3_000)
+    route.path = '/doctor/query/local'
+    route.params.scope = 'local'
+    await flushMicrotasks()
+
+    vi.advanceTimersByTime(3_000)
+    route.path = '/doctor/query/pending'
+    route.params.scope = 'pending'
+    await flushMicrotasks()
+
+    vi.advanceTimersByTime(3_000)
+    route.path = '/doctor/query/authorized'
+    route.params.scope = 'authorized'
+    await flushMicrotasks()
+
+    // Full snapshot refresh (unfiltered listRecordsApi() with no args) must have fired once stats TTL elapsed
+    const fullStatsCalls = listRecordsApiMock.mock.calls.filter((call) => call.length === 0 || call[0] === undefined)
+    expect(fullStatsCalls.length).toBeGreaterThanOrEqual(1)
+    expect(q.loading.value).toBe(false)
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('avoids firing duplicate full-table listRecordsApi calls when switching to unfiltered all scope after stats TTL', async () => {
+    const route = createMockRoute('local')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    vi.advanceTimersByTime(6_000)
+    vi.clearAllMocks()
+    listRecordsApiMock.mockResolvedValue({ code: 200, data: sampleRecords })
+
+    route.path = '/doctor/query/all'
+    route.params.scope = 'all'
+    await flushMicrotasks()
+
+    // Switching to unfiltered 'all' already fetches the complete record set; must not fire a second duplicate call
+    expect(listRecordsApiMock).toHaveBeenCalledTimes(1)
+    expect(q.results.value).toHaveLength(3)
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('synchronously hydrates results and hasLoadedOnce on remount from warm cache to eliminate empty white table flash', async () => {
+    const routeFirst = createMockRoute('local')
+    const q1 = useCrossRecordQuery(routeFirst, computed(() => routeFirst.params.scope as CrossQueryScope), { reuseAcrossScopes: true })
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    hooks.unmounted.forEach((fn) => fn())
+
+    vi.clearAllMocks()
+    hooks.mounted.length = 0
+    hooks.unmounted.length = 0
+
+    let resolveSlow!: (val: { code: number; data: typeof sampleRecords }) => void
+    listRecordsApiMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSlow = resolve })
+    )
+
+    // Re-enter CrossQueryView on 'pending' (e.g., returning from /doctor/records)
+    const routeSecond = createMockRoute('pending')
+    const q2 = useCrossRecordQuery(routeSecond, computed(() => routeSecond.params.scope as CrossQueryScope), { reuseAcrossScopes: true })
+
+    // Frame 0 (even before onMounted): cached pending row is already hydrated, zero empty table flash
+    expect(q2.results.value.map((r) => r.id)).toEqual([3])
+    expect(q2.hasLoadedOnce.value).toBe(true)
+    expect(q2.loading.value).toBe(false)
+
+    hooks.mounted.forEach((fn) => fn())
+    vi.advanceTimersByTime(300)
+    expect(q2.loading.value).toBe(false)
+
+    resolveSlow({ code: 200, data: sampleRecords })
+    await flushMicrotasks()
+    expect(q2.results.value.map((r) => r.id)).toEqual([3])
+
+    hooks.unmounted.forEach((fn) => fn())
+    void q1
+  })
+
+  it('clears cross-query caches when auth session clears so account switch never leaks stale records', async () => {
+    const route1 = createMockRoute('all')
+    const q1 = useCrossRecordQuery(route1, computed(() => route1.params.scope as CrossQueryScope), { reuseAcrossScopes: true })
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    hooks.unmounted.forEach((fn) => fn())
+
+    // Simulate logout / account switch
+    expect(authClearedCallbacks.length).toBeGreaterThan(0)
+    authClearedCallbacks.forEach((cb) => cb())
+
+    hooks.mounted.length = 0
+    hooks.unmounted.length = 0
+    const route2 = createMockRoute('local')
+    const q2 = useCrossRecordQuery(route2, computed(() => route2.params.scope as CrossQueryScope), { reuseAcrossScopes: true })
+    expect(q2.results.value).toEqual([])
+    expect(q2.hasLoadedOnce.value).toBe(false)
+    expect(q2.statsCount.value).toEqual({ authorized: 0, local: 0, pending: 0, all: 0 })
+
+    void q1
   })
 })

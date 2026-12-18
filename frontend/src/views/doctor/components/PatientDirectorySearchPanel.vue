@@ -38,6 +38,7 @@
           v-if="currentScope === 'all'"
           v-model="hospitalModel"
           placeholder="筛选特定机构"
+          :persistent="false"
           style="width: 180px;"
           @change="emitSearch"
         >
@@ -51,6 +52,7 @@
         <el-select
           v-model="dataTypeModel"
           placeholder="档案/检查单类型"
+          :persistent="false"
           style="width: 200px;"
           @change="emitSearch"
         >
@@ -122,5 +124,4 @@ function emitSearch() {
   emit('search')
 }
 </script>
-<style scoped src="../CrossQueryView.css"></style>
 

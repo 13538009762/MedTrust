@@ -1,5 +1,5 @@
 <template>
-  <div ref="pageRootRef" class="page-container">
+  <div class="page-container cross-query-page">
     <!-- 视图一：跨院病例检索与多维筛选视图 (QUERY) -->
     <div v-if="currentView === 'QUERY'" class="query-main-wrapper">
       <CrossQueryHeaderBar
@@ -213,8 +213,9 @@
       </template>
     </el-dialog>
 
-    <!-- 链上完整性防篡改核验弹窗 (密码学链上背书核验, WP-16 迁入子组件) -->
+    <!-- 链上完整性防篡改核验弹窗 (惰性挂载 + 密码学链上背书核验) -->
     <ChainIntegrityVerifyDialog
+      v-if="hasOpenedIntegrity"
       ref="integrityDialog"
       @download="downloadRecordFile($event || previewingRecord?.id)"
     />
@@ -233,23 +234,27 @@
 
 <script setup lang="ts">
 // WP-16 拆分编排器：模板引用子组件展示，业务逻辑保留在视图层与 composables 中，文案与交互保持原样。
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { WarningFilled, View, Download, ArrowLeft, CopyDocument } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { getRecordDetailApi } from '../../api'
 import { useAuthStore } from '../../stores/auth'
+import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { formatPatientName, formatRecordStatus, formatHospName, maskIDCard } from '../../utils/recordFormatters'
-import InfectionSafetyAlert from '../../components/InfectionSafetyAlert.vue'
-import AiDiagnosticDialog from '../../components/AiDiagnosticDialog.vue'
 import PatientDirectorySearchPanel from './components/PatientDirectorySearchPanel.vue'
 import CrossRecordResultTable from './components/CrossRecordResultTable.vue'
 import CrossExamOverviewCard from './components/CrossExamOverviewCard.vue'
 import CrossQueryHeaderBar from './components/CrossQueryHeaderBar.vue'
-import AccessRequestAndKeyUnlockDialog from './components/AccessRequestAndKeyUnlockDialog.vue'
-import RecordDetailWorkstation from './components/RecordDetailWorkstation.vue'
-import RedHeaderPdfPreviewDialog from './components/RedHeaderPdfPreviewDialog.vue'
-import ChainIntegrityVerifyDialog from './components/ChainIntegrityVerifyDialog.vue'
+import './CrossQueryView.css'
+
+// 非首屏重型弹窗与详情工作台改为异步按需加载，消除首次进入跨院检索时的同步模块解析与样式注入卡顿
+const InfectionSafetyAlert = defineAsyncComponent(() => import('../../components/InfectionSafetyAlert.vue'))
+const AiDiagnosticDialog = defineAsyncComponent(() => import('../../components/AiDiagnosticDialog.vue'))
+const AccessRequestAndKeyUnlockDialog = defineAsyncComponent(() => import('./components/AccessRequestAndKeyUnlockDialog.vue'))
+const RecordDetailWorkstation = defineAsyncComponent(() => import('./components/RecordDetailWorkstation.vue'))
+const RedHeaderPdfPreviewDialog = defineAsyncComponent(() => import('./components/RedHeaderPdfPreviewDialog.vue'))
+const ChainIntegrityVerifyDialog = defineAsyncComponent(() => import('./components/ChainIntegrityVerifyDialog.vue'))
 import { useBreakGlassFlow } from '@/composables/useBreakGlassFlow'
 import { useCrossQueryScope } from '@/composables/useCrossQueryScope'
 import { useCrossRecordQuery } from '@/composables/useCrossRecordQuery'
@@ -266,6 +271,10 @@ const currentView = ref<'QUERY' | 'DETAIL'>('QUERY')
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const workspaceTabs = useWorkspaceTabsStore()
+const CROSS_QUERY_ROUTE_KEY = 'doctor-query-scope'
+const openedCrossSnapshots = new Map<string, { record: MedicalRecordRow; isBreakGlass: boolean }>()
+let unregisterCrossBaseHandler: (() => void) | null = null
 
 const isFromEncounter = computed(() => route.query.from === 'encounter_create')
 
@@ -293,68 +302,17 @@ function returnToEncounter() {
   })
 }
 
-// ── 路由入场过渡协调，保证 fade-slide 入场期间再批量写入数据行 ────────────────
-const pageRootRef = ref<HTMLElement | null>(null)
-let resolveEnterSettled: (() => void) | null = null
-const enterSettledPromise = new Promise<void>((resolve) => {
-  resolveEnterSettled = resolve
-})
-let settleTimer: ReturnType<typeof setTimeout> | null = null
-let activeTransitionEl: HTMLElement | null = null
-
-function parseDurationMs(raw: string): number {
-  const token = raw.trim()
-  const val = parseFloat(token) || 0
-  return token.endsWith('ms') ? val : val * 1000
-}
-
-function cleanupEnterListeners() {
-  if (settleTimer !== null) {
-    clearTimeout(settleTimer)
-    settleTimer = null
-  }
-  if (activeTransitionEl) {
-    activeTransitionEl.removeEventListener('transitionend', onRootTransitionEnd)
-    activeTransitionEl = null
-  }
-  if (resolveEnterSettled) {
-    const fn = resolveEnterSettled
-    resolveEnterSettled = null
-    fn()
-  }
-}
-
-function markEnterSettled() {
-  cleanupEnterListeners()
-}
-
-function onRootTransitionEnd(ev: TransitionEvent) {
-  if (ev.target === activeTransitionEl && (ev.propertyName === 'opacity' || ev.propertyName === 'transform')) {
-    markEnterSettled()
-  }
-}
-
 onMounted(() => {
-  const el = pageRootRef.value
-  if (!el || !el.classList.contains('fade-slide-enter-active')) {
-    markEnterSettled()
-    return
-  }
-  const durations = (window.getComputedStyle(el).transitionDuration || '0s')
-    .split(',')
-    .map(parseDurationMs)
-  const maxDurMs = Math.max(0, ...durations)
-  if (maxDurMs <= 0) {
-    markEnterSettled()
-    return
-  }
-  activeTransitionEl = el
-  el.addEventListener('transitionend', onRootTransitionEnd)
-  settleTimer = setTimeout(markEnterSettled, Math.min(maxDurMs + 60, 400))
+  unregisterCrossBaseHandler = workspaceTabs.registerBaseListHandler(CROSS_QUERY_ROUTE_KEY, () => {
+    currentView.value = 'QUERY'
+  })
 })
 
 onBeforeUnmount(() => {
-  cleanupEnterListeners()
+  unregisterCrossBaseHandler?.()
+  unregisterCrossBaseHandler = null
+  workspaceTabs.clearRouteSubTabs(CROSS_QUERY_ROUTE_KEY)
+  openedCrossSnapshots.clear()
 })
 
 // ── 分支范围元信息与数据获取/筛选/表格列 (composables) ────────────────
@@ -364,7 +322,6 @@ const {
   statsCount, selectedHospital, selectedDataType, searchKeyword, results, loading, hasLoadedOnce,
   getParsedExam, getExamTableSummary, searchCrossRecords, refreshData,
 } = useCrossRecordQuery(route, currentScope, {
-  waitForEnterTransition: () => enterSettledPromise,
   reuseAcrossScopes: true,
 })
 
@@ -391,6 +348,34 @@ const { crossAIDiagnosticVisible, crossTargetPatient, openCrossAIDiagnostic } = 
 const currentTarget = ref<MedicalRecordRow | null>(null)
 const releasedRecord = ref<MedicalRecordRow | null>(null)
 const isBreakGlassRelease = ref(false)
+
+watch([currentView, releasedRecord], ([view, rec]) => {
+  if (view !== 'DETAIL' || !rec) {
+    workspaceTabs.deactivateSubTabs(CROSS_QUERY_ROUTE_KEY)
+    return
+  }
+  const tabId = `cq_detail_${rec.id}`
+  openedCrossSnapshots.set(tabId, { record: rec, isBreakGlass: isBreakGlassRelease.value })
+  const pName = formatPatientName(rec)
+  workspaceTabs.openSubTab({
+    id: tabId,
+    routeKey: CROSS_QUERY_ROUTE_KEY,
+    kind: 'CROSS_DETAIL',
+    title: `跨院病历 · ${pName}`,
+    tooltip: `跨院解密全景病历 · ${pName} (${rec.record_no})`,
+    onActivate: () => {
+      const snap = openedCrossSnapshots.get(tabId)
+      if (snap) {
+        releasedRecord.value = snap.record
+        isBreakGlassRelease.value = snap.isBreakGlass
+      }
+      currentView.value = 'DETAIL'
+    },
+    onClose: () => {
+      openedCrossSnapshots.delete(tabId)
+    },
+  })
+})
 
 const { promptTamperedRecordWarning } = useTamperWarning()
 
@@ -438,12 +423,30 @@ watch(crossAIDiagnosticVisible, (val) => {
   if (val) hasOpenedCrossAI.value = true
 }, { immediate: true })
 
-// ── 链上完整性核验弹窗 (子组件 expose 的 verifyRecordIntegrity) ────────────────
-const integrityDialog = ref<InstanceType<typeof ChainIntegrityVerifyDialog> | null>(null)
+// ── 链上完整性核验弹窗 (按需异步加载 + 子组件 expose 的 verifyRecordIntegrity) ────────────────
+interface ChainIntegrityVerifyDialogHandle {
+  verifyRecordIntegrity: (recordId: number) => Promise<void> | void
+}
+const hasOpenedIntegrity = ref(false)
+const pendingIntegrityRecordId = ref<number | null>(null)
+const integrityDialog = ref<ChainIntegrityVerifyDialogHandle | null>(null)
 
 function verifyRecordIntegrity(recordId: number) {
-  integrityDialog.value?.verifyRecordIntegrity(recordId)
+  if (integrityDialog.value) {
+    void integrityDialog.value.verifyRecordIntegrity(recordId)
+    return
+  }
+  pendingIntegrityRecordId.value = recordId
+  hasOpenedIntegrity.value = true
 }
+
+watch(integrityDialog, (inst) => {
+  if (inst && pendingIntegrityRecordId.value !== null) {
+    const id = pendingIntegrityRecordId.value
+    pendingIntegrityRecordId.value = null
+    void inst.verifyRecordIntegrity(id)
+  }
+})
 
 async function enterDetailFromAllowed() {
   if (!currentTarget.value) return
@@ -493,5 +496,3 @@ async function handleAccess(row: MedicalRecordRow) {
   await bgFlow.submitAccessRequest(row)
 }
 </script>
-
-<style scoped src="./CrossQueryView.css"></style>

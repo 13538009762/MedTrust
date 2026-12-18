@@ -6,10 +6,12 @@
       class="ai-float-badge"
       :aria-expanded="visible"
       aria-label="唤起 MedTrust 医疗数据受控检索助手"
-      title="唤起 MedTrust 医疗数据受控检索助手"
+      title="MedTrust 受控 AI 智能检索助手"
       @click="visible = !visible"
     >
-      <el-icon :size="20" class="sparkle-icon"><Search /></el-icon>
+      <span class="ai-float-icon-wrap" aria-hidden="true">
+        <el-icon :size="19" class="sparkle-icon"><Service /></el-icon>
+      </span>
       <span class="badge-text">受控检索</span>
     </button>
 
@@ -163,7 +165,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import axios from 'axios'
-import { Search, CircleCheck, Loading, Connection } from '@element-plus/icons-vue'
+import { Service, CircleCheck, Loading, Connection } from '@element-plus/icons-vue'
 import { aiChatApi } from '../api'
 import { useAuthStore } from '../stores/auth'
 
@@ -375,31 +377,45 @@ function scrollToBottom() {
 <style scoped>
 .ai-float-badge {
   position: fixed;
-  right: 24px;
-  bottom: 24px;
+  right: 20px;
+  bottom: 18px;
   z-index: 1999;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 10px 18px;
+  padding: 8px 15px 8px 10px;
   font: inherit;
-  background: linear-gradient(135deg, #0f172a 0%, #0369a1 100%);
+  background: linear-gradient(135deg, #2f88ff 0%, #1668f3 100%);
   color: #ffffff;
   border-radius: 9999px;
-  box-shadow: 0 8px 24px -4px rgba(3, 105, 161, 0.35), 0 2px 6px rgba(15, 23, 42, 0.15);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 10px 26px -6px rgba(22, 104, 243, 0.52),
+    0 0 0 3px rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.32);
   cursor: pointer;
   will-change: transform;
-  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
 }
 .ai-float-badge:hover {
   transform: translate3d(0, -2px, 0);
+  box-shadow:
+    0 14px 30px -6px rgba(22, 104, 243, 0.62),
+    0 0 0 4px rgba(255, 255, 255, 0.9);
 }
 .ai-float-badge:active {
   transform: translate3d(0, 0, 0) scale3d(0.97, 0.97, 1);
 }
+.ai-float-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+}
 .badge-text {
-  font-weight: 600;
+  font-weight: 650;
   font-size: 13px;
   letter-spacing: 0.2px;
 }

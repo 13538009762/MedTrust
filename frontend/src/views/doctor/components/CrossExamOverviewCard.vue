@@ -266,5 +266,3 @@ function toggleAllFindings() {
   expandedFindings.value = {}
 }
 </script>
-
-<style scoped src="../CrossQueryView.css"></style>

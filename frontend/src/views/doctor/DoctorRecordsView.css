@@ -2,7 +2,7 @@
 @import '../../styles/clinical-workstation.css';
 
 .doctor-records-container {
-  padding: 0 0 60px 0;
+  padding: 0 0 56px 0;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -11,7 +11,7 @@
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 18px;
 }
 
 .stat-card.is-clickable {
@@ -19,14 +19,13 @@
 }
 
 .stat-card.is-active-stat {
-  border-color: var(--mt-primary, #0284c7);
-  background: #f8fcff;
-  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.12), var(--mt-shadow-card);
+  border-color: #1677ff !important;
+  box-shadow: 0 0 0 2.5px rgba(22, 119, 255, 0.16), 0 12px 28px -10px rgba(22, 119, 255, 0.22) !important;
 }
 
 .main-card {
-  border-radius: var(--mt-radius-md, 10px);
-  border: 1px solid var(--mt-border-base, #e2e8f0);
+  border-radius: 18px;
+  border: 1px solid rgba(220, 232, 248, 0.92);
 }
 
 .table-toolbar {
@@ -42,12 +41,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
 }
 
 .header-title {
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: #1e293b;
+  font-size: 18px;
+  font-weight: 750;
+  color: #0f2544;
+  letter-spacing: -0.015em;
 }
 
 .filter-bar {
@@ -783,7 +785,7 @@
   align-self: flex-start;
   max-height: calc(100vh - 164px);
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   padding-right: 4px;
   scrollbar-width: thin;
   scrollbar-color: #cbd5e1 transparent;
