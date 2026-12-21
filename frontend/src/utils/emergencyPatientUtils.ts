@@ -4,6 +4,101 @@
 
 const ADVERSATIVE_RE = /但是|然而|不过(?!敏)|唯独|但|却/
 const EXACT_SAFE_ALLERGY_RE = /^(?:无|暂无|阴性|未见|未发现|否认|未报告|未登记|不详|无已知|无明确|明确否认.*|否认.*|暂无.*|暂未.*|未见.*|未发现.*|未报告.*|无(?:任何|明显|已知|明确|既往)?(?:药物|食物|临床)?过敏.*|对?[^\s,，;；。]{1,12}(?:药物|食物)?不过敏|[^\s,，;；。]{1,12}皮试阴性)$/
+const UNRECORDED_PLACEHOLDER_RE = /^(?:|-|--|未登记|未填写|未记录|暂未登记|暂无登记|不详|未知|none|n\/a|null|undefined)$/i
+
+/** 清洗临床档案占位符（"未登记" / "-" / 空串统一归一为空，避免被误判为有效临床值） */
+export function normalizeClinicalValue(val?: string | null): string {
+  if (val === null || val === undefined) return ''
+  const trimmed = String(val).trim()
+  if (!trimmed || UNRECORDED_PLACEHOLDER_RE.test(trimmed)) return ''
+  return trimmed
+}
+
+export interface BloodTypeState {
+  recorded: boolean
+  displayText: string
+  noteText: string
+}
+
+/** 解析急救血型卡片状态："未登记"/空值必须醒目提示输血前现场复核 */
+export function resolveBloodTypeState(bloodType?: string | null): BloodTypeState {
+  const normalized = normalizeClinicalValue(bloodType)
+  if (!normalized) {
+    return {
+      recorded: false,
+      displayText: '未登记 · 输血前必须现场复核',
+      noteText: '档案暂无血型记录，严禁推定血型，输血前必须立即现场交叉配血复核',
+    }
+  }
+  return {
+    recorded: true,
+    displayText: normalized,
+    noteText: '急救输血配型核心依据 · 链上历史验血存证',
+  }
+}
+
+export type AllergyCardState = 'danger' | 'unrecorded' | 'safe'
+
+/**
+ * 区分三态过敏史卡片：
+ * - 'danger': 明确存在药物/食物过敏史（红标严密防范）
+ * - 'unrecorded': 档案为"未登记"/空值/不详（琥珀警示，用药前须当面核实，严禁展示绿色安全）
+ * - 'safe': 档案明确记录“否认过敏/无已知过敏”
+ */
+export function resolveAllergyState(candOrAllergies?: any): AllergyCardState {
+  if (hasRealAllergy(candOrAllergies)) {
+    return 'danger'
+  }
+  const raw =
+    typeof candOrAllergies === 'object' && candOrAllergies !== null
+      ? candOrAllergies.allergies
+      : candOrAllergies
+  if (!normalizeClinicalValue(raw)) {
+    return 'unrecorded'
+  }
+  return 'safe'
+}
+
+export interface RecordDisplayMeta {
+  examStatusLabel: string
+  blockHeightText: string
+  ipfsCid: string
+}
+
+/** 对齐后端 MedicalRecord 真实字段：status / block_height / files[0].ipfs_cid */
+export function resolveRecordDisplayMeta(record?: any): RecordDisplayMeta {
+  const st = String(record?.status || '').toUpperCase()
+  let examStatusLabel = record?.exam_status || ''
+  if (!examStatusLabel) {
+    switch (st) {
+      case 'COMPLETED':
+        examStatusLabel = '已归档存证'
+        break
+      case 'EXAM_COMPLETED':
+        examStatusLabel = '检查完成/待确诊'
+        break
+      case 'PROCESSING_EXAM':
+        examStatusLabel = '检查进行中'
+        break
+      case 'WAITING_EXAM':
+        examStatusLabel = '待医技检查'
+        break
+      case 'INITIAL_DIAGNOSIS':
+        examStatusLabel = '初诊待确诊'
+        break
+      default:
+        examStatusLabel = record?.exam_result ? '检查完成' : '已登记'
+    }
+  }
+  const height = Number(record?.block_height || record?.fabric_block_height || 0)
+  const blockHeightText = height > 0 ? `Block #${height}` : '待同步'
+  const ipfsCid = String(record?.ipfs_cid || record?.files?.[0]?.ipfs_cid || '')
+  return {
+    examStatusLabel,
+    blockHeightText,
+    ipfsCid,
+  }
+}
 
 export function hasRealAllergy(candOrAllergies?: any, depth = 0): boolean {
   if (!candOrAllergies || depth > 5) return false
@@ -53,4 +148,109 @@ export function formatProtectionLevel(alert?: any): string {
 export function formatInfectionSummary(text?: string): string {
   if (!text) return '既往/长期携带病史'
   return text.replace(/必定\/长期携带病史/g, '既往/长期携带病史').replace(/必定携带/g, '长期携带')
+}
+
+export type InfectionCardState = 'loading' | 'error' | 'risk' | 'safe'
+
+export interface EmergencyInfectionAlertLike {
+  has_risk?: boolean
+  risk_level?: string
+  precaution_level?: string
+  level?: string
+  summary?: string
+  banner_text?: string
+  protection_guide?: string
+  precautions?: string[] | null
+  protection_gear?: string[] | null
+  diseases?: Array<{ name?: string; [key: string]: unknown }> | null
+}
+
+export interface EmergencyInfectionViewModel {
+  state: InfectionCardState
+  isDeidentified: boolean
+  protectionLevelLabel: string
+  summaryText: string
+  guideText: string
+  diseaseNames: string[]
+}
+
+export function resolveEmergencyInfectionViewModel(
+  alert: EmergencyInfectionAlertLike | null | undefined,
+  loading: boolean,
+  error: boolean
+): EmergencyInfectionViewModel {
+  if (loading) {
+    return {
+      state: 'loading',
+      isDeidentified: false,
+      protectionLevelLabel: '核查中',
+      summaryText: '正在实时核查跨院传染病职业暴露风险…',
+      guideText: '核查结果返回前请严格执行标准预防与双向防护措施',
+      diseaseNames: []
+    }
+  }
+
+  if (error || !alert || typeof alert.has_risk !== 'boolean') {
+    return {
+      state: 'error',
+      isDeidentified: false,
+      protectionLevelLabel: '标准预防',
+      summaryText: '传染病风险核查失败，请按标准预防接诊',
+      guideText: '未能获取最新院感筛查结果，接诊与有创操作请务必按标准预防及双向防护规范执行',
+      diseaseNames: []
+    }
+  }
+
+  if (alert.has_risk) {
+    const isDeidentified =
+      alert.risk_level === 'DEIDENTIFIED' ||
+      String(alert.precaution_level || '').startsWith('LEVEL_3')
+    const diseaseNames = Array.isArray(alert.diseases)
+      ? alert.diseases.map((d) => String(d?.name || '').trim()).filter(Boolean)
+      : []
+
+    const rawSummary = String(alert.summary || '').trim()
+    const rawBanner = String(alert.banner_text || '').trim()
+    let summaryText = formatInfectionSummary(rawSummary)
+    let guideText = String(alert.protection_guide || '').trim()
+
+    if (isDeidentified) {
+      summaryText =
+        rawSummary && rawSummary !== rawBanner
+          ? formatInfectionSummary(rawSummary)
+          : '存在需加强院感防护的高风险记录（具体病原体已脱敏）'
+      guideText =
+        rawBanner ||
+        guideText ||
+        '请严格执行标准预防与三级增强防护流程，按实际暴露风险配置双层手套、眼面及呼吸防护'
+    } else {
+      if (!guideText) {
+        if (Array.isArray(alert.precautions) && alert.precautions.length > 0) {
+          guideText = String(alert.precautions[0] || '').trim()
+        } else if (Array.isArray(alert.protection_gear) && alert.protection_gear.length > 0) {
+          guideText = `建议防护装备：${alert.protection_gear.join('、')}`
+        } else {
+          guideText = '防护提示：接触患者血液体液务必佩戴双层手套及护目屏'
+        }
+      }
+    }
+
+    return {
+      state: 'risk',
+      isDeidentified,
+      protectionLevelLabel: formatProtectionLevel(alert),
+      summaryText,
+      guideText,
+      diseaseNames
+    }
+  }
+
+  return {
+    state: 'safe',
+    isDeidentified: false,
+    protectionLevelLabel: '一级防护',
+    summaryText: '未发现高危传染源（常规一级防护即可）',
+    guideText: '',
+    diseaseNames: []
+  }
 }

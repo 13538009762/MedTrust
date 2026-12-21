@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -14,9 +15,10 @@ import (
 )
 
 type AccessRequestDTO struct {
-	PatientID uint64 `json:"patient_id" binding:"required"`
-	RecordID  uint64 `json:"record_id" binding:"required"`
-	Purpose   string `json:"purpose"`
+	PatientID    uint64 `json:"patient_id" binding:"required"`
+	RecordID     uint64 `json:"record_id" binding:"required"`
+	Purpose      string `json:"purpose"`
+	PrecheckOnly bool   `json:"precheck_only"`
 }
 
 // serviceCtx 构造携带请求取消上下文与客户端 IP 的 context（不持有 *gin.Context 引用，防止异步泄露或竞态 panic）
@@ -34,9 +36,10 @@ func (ctrl *AccessController) RequestAccess(c *gin.Context) {
 	}
 
 	decision, err := service.DefaultAccessRequestService.SubmitAccessRequest(serviceCtx(c), doctorID, service.AccessRequestInput{
-		PatientID: req.PatientID,
-		RecordID:  req.RecordID,
-		Purpose:   req.Purpose,
+		PatientID:    req.PatientID,
+		RecordID:     req.RecordID,
+		Purpose:      req.Purpose,
+		PrecheckOnly: req.PrecheckOnly,
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
@@ -77,9 +80,13 @@ func (ctrl *AccessController) ApplyConsent(c *gin.Context) {
 		respondAccessRequestError(c, err)
 		return
 	}
+	msg := "知情同意申请已成功提交并通知患者，等待患者在线核准"
+	if accessRec != nil && accessRec.Deduplicated {
+		msg = "您对该档案已有待处理中的知情同意申请，已自动为您复用原申请单"
+	}
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
-		Message: "知情同意申请已成功提交并通知患者，等待患者在线核准",
+		Message: msg,
 		Data:    accessRec,
 	})
 }
@@ -136,6 +143,29 @@ func (ctrl *AccessController) ApproveRequest(c *gin.Context) {
 	if reqPtr.Status != "PENDING" {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "该申请已处理过"})
 		return
+	}
+
+	// PAT-10: 支持可选 JSON Body 自定义授权天数（兼容空 Body / io.EOF）
+	var body struct {
+		Days int `json:"days"`
+	}
+	if c.Request.Body != nil && c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数格式错误: " + err.Error()})
+			return
+		}
+	}
+	if body.Days < 0 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "授权有效天数必须为正整数"})
+		return
+	}
+	if body.Days > 0 {
+		clampedDays, clampErr := service.ClampAuthDays(body.Days, reqPtr.Days)
+		if clampErr != nil {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: clampErr.Error()})
+			return
+		}
+		reqPtr.Days = clampedDays
 	}
 
 	auth, err := service.DefaultAccessRequestService.ApproveRequest(serviceCtx(c), patientID, reqPtr)

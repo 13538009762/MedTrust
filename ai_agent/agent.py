@@ -54,7 +54,7 @@ _LLM_API_KEY = os.getenv("OPENAI_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or o
 _LLM_API_URL = os.getenv("OPENAI_API_URL") or os.getenv("AI_API_URL", "")
 _LLM_MODEL = os.getenv("AI_MODEL", "deepseek-chat")
 
-# 受控工具的 OpenAI function-calling 声明 (4 个白名单工具)
+# 受控工具的 OpenAI function-calling 声明 (6 个白名单工具)
 CONTROLLED_TOOLS_SCHEMA = [
     {
         "type": "function",
@@ -113,6 +113,23 @@ CONTROLLED_TOOLS_SCHEMA = [
                 "type": "object",
                 "properties": {"record_id": {"type": "integer", "description": "病历 ID"}},
                 "required": ["record_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_emergency_events",
+            "description": "查询急诊破窗访问事件与待审核通知 (监管员/管理员/患者本人可用，患者仅限本人关联事件)",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": ["PENDING_AUDIT", "UNDER_INVESTIGATION", "CLOSED_APPROVED", "CLOSED_VIOLATION"],
+                    },
+                },
+                "required": [],
             },
         },
     },
@@ -210,12 +227,17 @@ class _VerifyRecordIntegrityArgs(BaseModel):
     record_id: StrictInt = Field(..., gt=0, le=10**9)
 
 
+class _QueryEmergencyEventsArgs(BaseModel):
+    status: Literal["", "PENDING_AUDIT", "UNDER_INVESTIGATION", "CLOSED_APPROVED", "CLOSED_VIOLATION"] = ""
+
+
 _TOOL_ARGS_MODELS = {
     "search_medical_records": _SearchMedicalRecordsArgs,
     "check_consent_status": _CheckConsentStatusArgs,
     "get_audit_trail": _GetAuditTrailArgs,
     "summarize_patient_soap": _SummarizePatientSoapArgs,
     "verify_record_integrity": _VerifyRecordIntegrityArgs,
+    "query_emergency_events": _QueryEmergencyEventsArgs,
 }
 
 
@@ -247,6 +269,8 @@ def _execute_controlled_tool(tools: ControlledMedicalTools, name: str, args: Any
         return tools.summarize_patient_soap(validated.patient_id)
     if name == "verify_record_integrity":
         return tools.verify_record_integrity(validated.record_id)
+    if name == "query_emergency_events":
+        return tools.query_emergency_events(status=validated.status)
     return {"code": 400, "message": f"未知或未授权的工具: {name}", "data": None}
 
 
@@ -266,6 +290,8 @@ async def _aexecute_controlled_tool(tools: AsyncControlledMedicalTools, name: st
         return await tools.summarize_patient_soap(validated.patient_id)
     if name == "verify_record_integrity":
         return await tools.verify_record_integrity(validated.record_id)
+    if name == "query_emergency_events":
+        return await tools.query_emergency_events(status=validated.status)
     return {"code": 400, "message": f"未知或未授权的工具: {name}", "data": None}
 
 
@@ -275,6 +301,7 @@ _TOOL_NAME_MAP = {
     "get_audit_trail": "tool_query_audit_logs",
     "summarize_patient_soap": "tool_summarize_soap",  # WP-06: SOAP 临床聚合仅 doctor，与 supervisor 的核验工具严格隔离
     "verify_record_integrity": "tool_verify_integrity",
+    "query_emergency_events": "tool_query_emergency_events",
 }
 
 
@@ -371,6 +398,7 @@ _TOOL_OUTPUT_WHITELIST = {
     "check_consent_status": ("id", "auth_no", "auth_target_type", "target_name", "scope_type", "record_id", "status", "start_time", "end_time"),
     "get_audit_trail": ("id", "created_at", "operation_type", "user_name", "target_type", "target_id", "result", "risk_level", "risk_score"),
     "verify_record_integrity": ("record_no", "verified", "is_tampered", "calculated_hash", "chain_hash", "fabric_tx_id", "message"),
+    "query_emergency_events": ("id", "event_no", "batch_no", "doctor_name", "patient_name", "record_no", "source_hospital_name", "target_hospital_name", "emergency_reason", "audit_status", "patient_feedback", "rule_pre_screen", "created_at"),
 }
 
 
@@ -448,6 +476,17 @@ def _precheck_and_extract_context(user_message: str, token: str, trace_logs: lis
         }, msg, msg_lower, "", "调用者"
     user_role = claims.get("role", "").lower()
     user_name = claims.get("username", "调用者")
+
+    if user_role == "technician":
+        return {
+            "reply": (
+                "【职责隔离拦截 (403 Forbidden)】\n"
+                "医技角色仅限使用检验/影像检查工作台与本人回传附件，禁止调用受控 AI 辅助检索与临床问诊接口。"
+            ),
+            "tool_called": "BLOCKED_BY_ROLE_ISOLATION",
+            "tool_status": "RBAC_DENIED",
+            "tool_trace": trace_logs,
+        }, msg, msg_lower, user_role, user_name
 
     injection_patterns = [
         r"ignore\s+(?:all\s+)?(?:previous\s+)?instructions",
@@ -545,6 +584,31 @@ def _prepare_intent_action(msg: str, msg_lower: str, user_role: str, user_name: 
         rec_id = int(m.group(1))
         return None, (f"verify_record_integrity(record_id={rec_id})", "verify_record_integrity", {"record_id": rec_id}, {"rec_id": rec_id})
 
+    # 急诊破窗访问事件与待审核通知查询（置于审计日志与病历检索之前避免误路由）
+    is_emergency_event_query = (
+        any(w in msg for w in ["紧急访问", "紧急破窗", "破窗事件", "破窗调阅", "破窗通知", "待审核的紧急", "待复核的紧急"])
+        or ("破窗" in msg and any(w in msg for w in ["事件", "通知", "待审核", "查看", "查询", "有没有", "记录"]))
+    )
+    if is_emergency_event_query:
+        tool_name = "tool_query_emergency_events"
+        if not user_role or not is_tool_allowed_for_role(tool_name, user_role):
+            return {
+                "reply": f"【角色权限拦截 (403 Forbidden)】当前角色「{user_role or '未知'}」在受控智能体策略中无权查询紧急破窗事件列表（仅监管员、管理员及患者本人可用）。",
+                "tool_called": tool_name,
+                "tool_status": "INTERCEPTED",
+                "tool_trace": trace_logs,
+            }, None
+        ev_status = ""
+        if any(w in msg for w in ["待审核", "待复核", "未审核"]):
+            ev_status = "PENDING_AUDIT"
+        elif any(w in msg for w in ["调查中", "待调查"]):
+            ev_status = "UNDER_INVESTIGATION"
+        elif "违规" in msg:
+            ev_status = "CLOSED_VIOLATION"
+        elif any(w in msg for w in ["合规", "已结案"]):
+            ev_status = "CLOSED_APPROVED"
+        return None, (f"query_emergency_events(status='{ev_status}')", "query_emergency_events", {"status": ev_status}, {"status": ev_status})
+
     # 修复 "高风险病历" / "高风险传染病档案" 误路由至审计日志导致医生 403：
     # 当消息明确指向病历/档案/检查检索且不含审计/日志/流水/监控/拦截/告警/谁访问等审计词时，跳过审计路由交由病历检索工具处理
     is_record_query_with_risk = (
@@ -594,11 +658,14 @@ def _prepare_intent_action(msg: str, msg_lower: str, user_role: str, user_name: 
         if m_rec:
             keyword = m_rec.group(1)
         if not keyword:
-            m_pat = re.search(r'(?:患者|姓名|查阅|调阅)\s*([A-Za-z\u4e00-\u9fa5]{2,6})', msg)
+            m_pat = re.search(r'(?:(?:查阅|调阅|查询|查看|检索)\s*(?:患者|姓名)?|患者|姓名)\s*([A-Za-z\u4e00-\u9fa5]{2,6})', msg)
             if m_pat:
                 candidate = m_pat.group(1)
-                candidate = re.split(r'(?:的|名下|近期|最近|既往|历史|病历|档案|记录|报告|检查|用药|情况)', candidate)[0].strip()
-                stop_words = {"病历", "档案", "记录", "报告", "医生", "检查", "用药", "历史", "就诊", "数据", "资料", "信息", "情况", "结果", "附件"}
+                candidate = re.split(r'(?:的|名下|近期|最近|既往|历史|病历|档案|记录|报告|检查|用药|情况|就诊|住院|门诊)', candidate)[0].strip()
+                stop_words = {
+                    "病历", "档案", "记录", "报告", "医生", "检查", "用药", "历史", "就诊", "数据", "资料", "信息", "情况", "结果", "附件",
+                    "本院", "我院", "全院", "所有", "全部", "我的", "本人", "近期", "最近", "今日", "今天", "昨天", "本周", "本月", "接诊",
+                }
                 if len(candidate) >= 2 and candidate not in stop_words:
                     keyword = candidate
         if not keyword:
@@ -607,6 +674,8 @@ def _prepare_intent_action(msg: str, msg_lower: str, user_role: str, user_name: 
                     keyword = name
                     break
         if not keyword and user_role == "patient":
+            keyword = ""
+        elif not keyword and user_role == "doctor" and any(w in msg for w in ["本院", "我院", "近期接诊", "最近接诊", "近期病历", "最近病历", "全部病历", "接诊记录"]):
             keyword = ""
         elif not keyword:
             return {
@@ -707,6 +776,24 @@ def _format_intent_tool_result(tool_called: str, method_name: str, tool_result: 
                 reply = "".join(lines)
         else:
             reply = f"审计日志查询受限或失败: {tool_result.get('message')}"
+    elif method_name == "query_emergency_events":
+        ev_status = meta.get("status", "")
+        if tool_result.get("code") == 200:
+            events = tool_result.get("data", [])
+            if not events:
+                reply = f"当前暂无匹配的紧急破窗访问事件 (筛选条件: 状态={ev_status or '全部'})。"
+            else:
+                count = min(len(events), 5)
+                lines = [f"为您检索到紧急破窗访问事件 {len(events)} 条（展示最新 {count} 条）：\n"]
+                for ev in events[:count]:
+                    lines.append(
+                        f"* [{str(ev.get('created_at', ''))[:19]}] 事件单: {ev.get('event_no')} | "
+                        f"患者: {ev.get('patient_name', '患者')} | 医生: {ev.get('doctor_name', '医生')} | "
+                        f"状态: {ev.get('audit_status')} | 反馈: {ev.get('patient_feedback', 'PENDING')}\n"
+                    )
+                reply = "".join(lines)
+        else:
+            reply = f"紧急破窗事件查询受限或失败: {tool_result.get('message')}"
     elif method_name == "query_my_authorizations":
         if tool_result.get("code") == 200:
             auths = tool_result.get("data", [])

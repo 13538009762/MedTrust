@@ -43,36 +43,36 @@ export function useCrossRecordFilters(
   // 组合过滤后的最终表格数据集
   const filteredResults = computed(() => {
     return results.value.filter((row: MedicalRecordRow) => {
-      // 1. 快捷归类模式判断
+      // 1. 快捷归类模式判断（DOC-14: 统一以 row.has_access 为第一判据，占位串不计为含检查）
+      const hasAccess = Boolean(row.has_access)
+      const isMeaningful = (v?: string) => Boolean(v && v.trim() !== '' && !v.includes('未取得患者授权'))
       if (quickClassifyMode.value === 'ATTENTION') {
         const parsed = getParsedExam(row)
         if (!parsed.isAnyAbnormal && !row.is_tampered) return false
       } else if (quickClassifyMode.value === 'ACCESSIBLE') {
-        const isSelf = row.doctor_id === auth.user?.id
-        const isHosp = row.hospital_id === auth.user?.hospital_id
-        const isAuth = row.has_access || row.access_type === 'BREAK_GLASS'
-        if (!isSelf && !isHosp && !isAuth) return false
+        if (!hasAccess) return false
       } else if (quickClassifyMode.value === 'NEED_AUTH') {
-        const isSelf = row.doctor_id === auth.user?.id
-        const isHosp = row.hospital_id === auth.user?.hospital_id
-        const isAuth = row.has_access || row.access_type === 'BREAK_GLASS'
-        if (isSelf || isHosp || isAuth) return false
+        if (hasAccess) return false
       } else if (quickClassifyMode.value === 'EXAM_ONLY') {
-        const isExam = row.data_type === 'REPORT' || row.data_type === 'IMAGE' || row.need_exam || row.exam_items || row.exam_result
+        const isExam =
+          row.data_type === 'REPORT' ||
+          row.data_type === 'IMAGE' ||
+          Boolean(row.need_exam) ||
+          (hasAccess && (isMeaningful(row.exam_items) || isMeaningful(row.exam_result)))
         if (!isExam) return false
       }
 
       // 2. 授权状态细筛
       if (filterAuthStatus.value === 'SELF') {
-        if (row.doctor_id !== auth.user?.id) return false
+        if (!hasAccess || row.doctor_id !== auth.user?.id) return false
       } else if (filterAuthStatus.value === 'HOSPITAL') {
-        if (row.hospital_id !== auth.user?.hospital_id || row.doctor_id === auth.user?.id) return false
+        if (!hasAccess || row.hospital_id !== auth.user?.hospital_id || row.doctor_id === auth.user?.id) return false
       } else if (filterAuthStatus.value === 'AUTHORIZED') {
-        if (!row.has_access || row.hospital_id === auth.user?.hospital_id) return false
+        if (!hasAccess || row.hospital_id === auth.user?.hospital_id || row.access_type === 'BREAK_GLASS') return false
       } else if (filterAuthStatus.value === 'PENDING') {
-        if (row.has_access || row.access_type === 'BREAK_GLASS' || row.hospital_id === auth.user?.hospital_id || row.doctor_id === auth.user?.id) return false
+        if (hasAccess) return false
       } else if (filterAuthStatus.value === 'BREAK_GLASS') {
-        if (row.access_type !== 'BREAK_GLASS') return false
+        if (!hasAccess || row.access_type !== 'BREAK_GLASS') return false
       }
 
       // 3. 临床异常细筛

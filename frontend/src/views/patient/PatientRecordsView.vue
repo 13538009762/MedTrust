@@ -189,9 +189,10 @@
                   私密受控 (需授权)
                 </el-tag>
 
-                <!-- 防篡改核验 -->
+                <!-- 防篡改核验 (PAT-09 三态) -->
                 <ChainVerifyBadge v-if="rec.is_tampered" status="tampered" label="存在篡改风险" />
-                <ChainVerifyBadge v-else status="verified" label="链上核验通过" />
+                <ChainVerifyBadge v-else-if="rec.verified" status="verified" label="链上核验通过" />
+                <ChainVerifyBadge v-else status="pending" label="待核验/同步中" />
 
                 <!-- 数据类型与区块高度 -->
                 <el-tag size="small" class="data-type-pill">{{ formatDataTypeLabel(rec.data_type) }}</el-tag>
@@ -312,9 +313,28 @@
           </details>
         </div>
 
-        <div v-else class="verified-safe-box">
+        <div v-else-if="selectedRec.verified" class="verified-safe-box">
           <el-icon><CircleCheckFilled /></el-icon>
           <span><strong>区块链防篡改校验通过：</strong>该病历所有临床症状、用药方案与影像数据指纹均与 Fabric 联盟链上固化存证 100% 严格一致，数据真实完整，未遭任何篡改。</span>
+        </div>
+        <div v-else class="verified-safe-box" style="background: #fffbeb; border-color: #fde68a; color: #92400e;">
+          <el-icon><Connection /></el-icon>
+          <span><strong>链上存证待核验/同步中：</strong>点击下方「立即执行链上防篡改核验」按钮可实时比对本地数据与区块链存证指纹。</span>
+        </div>
+
+        <!-- PAT-09: 单份防篡改即时核验卡 -->
+        <div class="detail-policy-strip" style="margin-top: 8px;">
+          <div class="dps-left">
+            <span class="dps-label">链上核验状态：</span>
+            <ChainVerifyBadge
+              :status="selectedRec.is_tampered ? 'tampered' : (selectedRec.verified ? 'verified' : 'pending')"
+              :label="selectedRec.is_tampered ? '检测到篡改风险' : (selectedRec.verified ? '指纹校验一致' : '待核验/同步中')"
+            />
+            <span v-if="singleVerifyResult" class="text-xs text-slate-600 ml-2">{{ singleVerifyResult.message }}</span>
+          </div>
+          <el-button size="small" plain :loading="verifyingRecord" @click="runSingleRecordVerify(selectedRec.id)">
+            立即执行链上防篡改核验
+          </el-button>
         </div>
 
         <!-- 详情弹窗中的访问权限配置条 -->
@@ -379,6 +399,44 @@
             <tr>
               <th>完整病历小结</th>
               <td><pre class="full-pre">{{ selectedRec.diagnosis }}</pre></td>
+            </tr>
+            <tr v-if="selectedRec.files && selectedRec.files.length">
+              <th>关联附件与影像</th>
+              <td>
+                <div class="flex flex-col gap-2">
+                  <div
+                    v-for="file in selectedRec.files"
+                    :key="file.id"
+                    class="flex items-center justify-between gap-2 px-2 py-1 rounded border border-slate-200 bg-slate-50"
+                  >
+                    <span class="text-xs text-slate-700 truncate">{{ file.file_name || `附件 #${file.id}` }}</span>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <el-button size="small" link type="primary" @click="openPatientFile(file)">预览</el-button>
+                      <el-button size="small" link type="success" @click="downloadPatientFile(file)">下载</el-button>
+                    </div>
+                  </div>
+                </div>
+              </td>
+            </tr>
+            <tr v-if="detailExamOrders.length">
+              <th>检查单进度</th>
+              <td>
+                <div class="flex flex-col gap-2">
+                  <div
+                    v-for="ord in detailExamOrders"
+                    :key="ord.id"
+                    class="px-2 py-1.5 rounded border border-slate-200 bg-slate-50 text-xs"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <strong>{{ ord.exam_items || ord.order_no }}</strong>
+                      <el-tag size="small" :type="ord.status === 'COMPLETED' ? 'success' : 'warning'">
+                        {{ ord.status === 'COMPLETED' ? '已完成回传' : (ord.status || '待检查') }}
+                      </el-tag>
+                    </div>
+                    <div v-if="ord.result_summary" class="text-slate-600 mt-1">{{ ord.result_summary }}</div>
+                  </div>
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -754,6 +812,19 @@
               <el-option label="365 天 (1年，推荐)" :value="365" />
             </el-select>
           </el-form-item>
+
+          <el-form-item v-if="batchForm.policy_type !== 'PRIVATE' && lockedRecordCount > 0">
+            <div class="w-full p-3 rounded border border-amber-200 bg-amber-50">
+              <el-checkbox v-model="batchForm.unlock_private_records">
+                <span class="text-sm font-medium text-amber-900">
+                  同时解除已单独锁定的 PRIVATE / 专属限制病历（当前受影响 {{ lockedRecordCount }} 份）
+                </span>
+              </el-checkbox>
+              <p class="text-xs text-amber-700 mt-1 ml-6">
+                默认不勾选：将保留您此前单独设定的隐私锁与专属限制，仅对未单独锁定的病历生效。
+              </p>
+            </div>
+          </el-form-item>
         </el-form>
       </div>
 
@@ -798,8 +869,11 @@ import {
   getRecordDetailApi,
   setRecordAccessPolicyApi,
   setBatchAccessPolicyApi,
-  downloadRecordApi
+  downloadRecordApi,
+  listExamOrdersApi,
+  verifyRecordApi
 } from '../../api'
+import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
 import { formatEncounterType } from '@/utils/recordFormatters'
 
 const records = ref<any[]>([])
@@ -927,8 +1001,19 @@ const batchForm = ref({
   hospital_id: undefined as number | undefined,
   doctor_id: undefined as number | undefined,
   days: 365,
+  unlock_private_records: false,
 })
 const batchSubmitting = ref(false)
+const detailExamOrders = ref<any[]>([])
+const verifyingRecord = ref(false)
+const singleVerifyResult = ref<{ ok: boolean; message: string } | null>(null)
+
+const lockedRecordCount = computed(() =>
+  records.value.filter((r: any) =>
+    r.active_auth_id > 0 &&
+    (r.sharing_scope === 'PRIVATE' || (!String(r.sharing_summary || '').includes('(全局)') && !String(r.sharing_summary || '').includes('(全网公开)')))
+  ).length
+)
 
 async function loadHospitals() {
   try {
@@ -981,6 +1066,8 @@ onMounted(() => {
 })
 
 async function viewFullDetail(rec: any) {
+  detailExamOrders.value = []
+  singleVerifyResult.value = null
   try {
     const res: any = await getRecordDetailApi(rec.id)
     if (res.code === 200) {
@@ -992,6 +1079,14 @@ async function viewFullDetail(rec: any) {
     selectedRec.value = rec
   }
   detailVisible.value = true
+  try {
+    const ordRes: any = await listExamOrdersApi({ record_id: rec.id })
+    if (ordRes?.code === 200 && Array.isArray(ordRes.data)) {
+      detailExamOrders.value = ordRes.data
+    }
+  } catch {
+    detailExamOrders.value = []
+  }
   if (selectedRec.value?.is_tampered) {
     ElNotification({
       title: '病历真实性预警',
@@ -999,6 +1094,56 @@ async function viewFullDetail(rec: any) {
       type: 'error',
       duration: 8000
     })
+  }
+}
+
+async function runSingleRecordVerify(recordId: number) {
+  verifyingRecord.value = true
+  singleVerifyResult.value = null
+  try {
+    const res: any = await verifyRecordApi(recordId)
+    const data = res?.data
+    const ok = res?.code === 200 && data && data.is_tampered === false
+    if (selectedRec.value && selectedRec.value.id === recordId && data) {
+      selectedRec.value.is_tampered = Boolean(data.is_tampered)
+      selectedRec.value.verified = !data.is_tampered
+      if (data.chain_hash) selectedRec.value.chain_hash = data.chain_hash
+      if (data.current_hash) selectedRec.value.current_hash = data.current_hash
+    }
+    singleVerifyResult.value = {
+      ok,
+      message: ok ? '即时核验通过，与链上指纹一致' : (data?.message || data?.tamper_reason || res?.message || '检测到完整性异常'),
+    }
+    if (ok) ElMessage.success('链上防篡改核验通过')
+    else ElMessage.error(singleVerifyResult.value.message)
+  } catch (err: any) {
+    singleVerifyResult.value = { ok: false, message: err?.message || '核验请求失败' }
+  } finally {
+    verifyingRecord.value = false
+  }
+}
+
+async function openPatientFile(file: any) {
+  try {
+    const url = await buildMedicalFileViewUrl(file.id)
+    window.open(url, '_blank', 'noopener,noreferrer')
+  } catch (err: any) {
+    ElMessage.error(err?.message || '无法打开附件预览')
+  }
+}
+
+async function downloadPatientFile(file: any) {
+  try {
+    const url = await buildMedicalFileDownloadUrl(file.id)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = file.file_name || `medical_file_${file.id}`
+    a.rel = 'noopener noreferrer'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+  } catch (err: any) {
+    ElMessage.error(err?.message || '无法下载附件')
   }
 }
 
@@ -1092,6 +1237,7 @@ function openBatchPolicyDialog() {
     hospital_id: undefined,
     doctor_id: undefined,
     days: 365,
+    unlock_private_records: false,
   }
   batchDialogVisible.value = true
 }
@@ -1112,10 +1258,24 @@ async function submitBatchPolicy() {
     authTargetId = batchForm.value.doctor_id
   }
 
-  if (batchForm.value.policy_type === 'ALL_DOCTORS') {
+  if (batchForm.value.policy_type !== 'PRIVATE' && batchForm.value.unlock_private_records && lockedRecordCount.value > 0) {
     try {
       await ElMessageBox.confirm(
-        `您确定要将名下全部 ${records.value.length} 份电子病历批量设为「全体合作医院医生可见」吗？您后续可随时改回私密受控。`,
+        `您已勾选「同时解除已单独锁定的 PRIVATE / 专属限制病历」，这将一并解除 ${lockedRecordCount.value} 份单独锁定病历的隐私保护，使其纳入本次批量策略范围。确认继续吗？`,
+        '解除单份隐私锁二次确认',
+        {
+          confirmButtonText: '确认解除并应用',
+          cancelButtonText: '保留锁定并取消',
+          type: 'warning',
+        }
+      )
+    } catch {
+      return
+    }
+  } else if (batchForm.value.policy_type === 'ALL_DOCTORS') {
+    try {
+      await ElMessageBox.confirm(
+        `您确定要将名下全部 ${records.value.length} 份电子病历批量设为「全体合作医院医生可见」吗？${lockedRecordCount.value > 0 ? `（当前已单独锁定的 ${lockedRecordCount.value} 份病历将继续保持锁定）` : ''}您后续可随时改回私密受控。`,
         '批量公开全部病历确认',
         {
           confirmButtonText: '确认全部公开',
@@ -1134,9 +1294,18 @@ async function submitBatchPolicy() {
       policy_type: batchForm.value.policy_type,
       auth_target_id: authTargetId,
       days: batchForm.value.days,
+      unlock_private_records: batchForm.value.policy_type !== 'PRIVATE' ? batchForm.value.unlock_private_records : false,
     })
     if (res.code === 200) {
-      ElMessage.success(res.message || '批量访问策略已成功更新至联盟链！')
+      const skipped = Number(res.data?.skipped_private_count || 0)
+      const unlocked = Number(res.data?.unlocked_private_count || 0)
+      if (unlocked > 0) {
+        ElMessage.success(`批量策略已生效，并同步解除 ${unlocked} 份单独锁定病历`)
+      } else if (skipped > 0) {
+        ElMessage.success(`批量策略已生效，跳过 ${skipped} 份单独锁定病历`)
+      } else {
+        ElMessage.success(res.message || '批量访问策略已成功更新至联盟链！')
+      }
       batchDialogVisible.value = false
       await fetchRecords()
     } else {

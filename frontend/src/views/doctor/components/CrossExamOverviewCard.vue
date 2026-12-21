@@ -43,7 +43,7 @@
         :key="'exam-' + exam.id"
         class="pec-item-card"
         :class="{
-          'has-access': exam.has_access || exam.doctor_id === userId || exam.hospital_id === userHospitalId,
+          'has-access': Boolean(exam.has_access),
           'is-abnormal-card': getParsedExam(exam).isAnyAbnormal
         }"
         @click="$emit('access', exam)"
@@ -87,7 +87,7 @@
 
         <!-- 4. 核心内容区：优先呈现核心诊断结论，分层收起参数明细 -->
         <div class="pec-item-body">
-          <template v-if="exam.has_access || exam.doctor_id === userId || exam.hospital_id === userHospitalId">
+          <template v-if="exam.has_access">
             <!-- 情况 A：存在医技回传报告与结论 (exam_result) -->
             <div v-if="exam.exam_result" class="structured-exam-container">
               <!-- 结构化子项列表（例如将心电图与胸部CT完全拆分呈现） -->
@@ -172,27 +172,27 @@
               <span><strong>跨院临床数据已实施零信任访问保护</strong></span>
             </div>
             <div class="lock-desc">
-              就诊记录包含 <strong>{{ exam.exam_items || '专科检查项目' }}</strong>。请点击卡片发起知情授权申请，或由患者输入现场密钥即时解密调阅。
+              就诊记录包含 <strong>{{ exam.exam_items && !exam.exam_items.includes('未取得患者授权') ? exam.exam_items : '专科检查项目' }}</strong>。请点击卡片发起知情授权申请，或由患者输入现场密钥即时解密调阅。
             </div>
           </div>
         </div>
 
         <!-- 5. 卡片底部：放行权限状态与调阅按钮 -->
         <div class="pec-item-bottom">
-          <span v-if="exam.doctor_id === userId || exam.hospital_id === userHospitalId" class="access-tag green">
+          <span v-if="!exam.has_access" class="access-tag orange">
+            需安全网关核准
+          </span>
+          <span v-else-if="exam.access_type === 'BREAK_GLASS'" class="access-tag red">
+            24h破窗放行中
+          </span>
+          <span v-else-if="exam.access_type === 'OWNER' || exam.doctor_id === userId || exam.access_type === 'HOSPITAL' || exam.hospital_id === userHospitalId" class="access-tag green">
             本院/本人放行
           </span>
           <span v-else-if="exam.access_type === 'ALL_DOCTORS'" class="access-tag green">
             全体医生可见
           </span>
-          <span v-else-if="exam.access_type === 'BREAK_GLASS'" class="access-tag red">
-            24h破窗放行中
-          </span>
-          <span v-else-if="exam.has_access" class="access-tag green">
+          <span v-else class="access-tag green">
             患者已授权
-          </span>
-          <span v-else class="access-tag orange">
-            需安全网关核准
           </span>
           <el-button type="primary" size="small" link class="view-btn">安全调阅</el-button>
         </div>
@@ -226,14 +226,19 @@ defineEmits<{
   (e: 'access', row: MedicalRecordRow): void
 }>()
 
+function isMeaningfulExamText(val?: string): boolean {
+  if (!val) return false
+  const trimmed = val.trim()
+  return trimmed !== '' && !trimmed.includes('未取得患者授权')
+}
+
 const patientExamRecords = computed(() => {
-  return props.results.filter((r: MedicalRecordRow) =>
-    r.data_type === 'REPORT' ||
-    r.data_type === 'IMAGE' ||
-    r.need_exam ||
-    (r.exam_items && r.exam_items.trim() !== '') ||
-    (r.exam_result && r.exam_result.trim() !== '')
-  )
+  return props.results.filter((r: MedicalRecordRow) => {
+    if (r.data_type === 'REPORT' || r.data_type === 'IMAGE' || Boolean(r.need_exam)) {
+      return true
+    }
+    return Boolean(r.has_access) && (isMeaningfulExamText(r.exam_items) || isMeaningfulExamText(r.exam_result))
+  })
 })
 
 // 检查报告结构化展开、过滤与状态管理

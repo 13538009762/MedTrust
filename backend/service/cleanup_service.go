@@ -116,6 +116,11 @@ func cleanExpiredRequests() {
 	if rowsAffected > 0 {
 		log.Printf("[CleanupService] 已自动将 %d 笔超时未审批的跨院调阅申请置为 EXPIRED 状态", rowsAffected)
 	}
+	if authRows, authErr := repository.DefaultAuthPolicyRepository.ExpireElapsedAuthorizations(now); authErr != nil {
+		log.Printf("[CleanupService] 扫描过期授权记录出错: %v", authErr)
+	} else if authRows > 0 {
+		log.Printf("[CleanupService] 已自动将 %d 笔到期 ACTIVE 授权置为 EXPIRED 状态", authRows)
+	}
 }
 
 // CleanOrphanedIPFSFiles 使用默认 15 分钟安全宽限期清理孤儿 IPFS 密文块，保护在途上传不被误删。

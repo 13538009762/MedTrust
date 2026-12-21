@@ -398,6 +398,17 @@ func (s *InfectionService) matchText(text string) []model.InfectionDiseaseInfo {
 		return nil
 	}
 	affirmative := filterAffirmativeClinicalText(text)
+	return s.matchAffirmativeText(affirmative)
+}
+
+// matchFields 对病历/检查单多个临床字段逐字段独立执行肯定性抽取后再匹配病原学规则，
+// 防止某字段末尾的"家族史无特殊"跨字段吞噬后续 ExamResult 中的阳性检验结果。
+func (s *InfectionService) matchFields(fields ...string) []model.InfectionDiseaseInfo {
+	affirmative := filterAffirmativeClinicalFields(fields...)
+	return s.matchAffirmativeText(affirmative)
+}
+
+func (s *InfectionService) matchAffirmativeText(affirmative string) []model.InfectionDiseaseInfo {
 	if strings.TrimSpace(affirmative) == "" {
 		return nil
 	}
@@ -558,8 +569,8 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 	}
 
 	for _, rec := range orderedRecords {
-		// Task 7 / DD-03: 停扫待检项目 ExamItems 与 ExamReason，仅扫描确诊/临床陈述与真实检验结果
-		fullText := strings.Join([]string{
+		// Task 7 / DD-03 + DOC-09: 停扫待检项目 ExamItems 与 ExamReason，逐字段独立过滤防止"家族史"跨字段吞阳性
+		matches := s.matchFields(
 			rec.Diagnosis,
 			rec.InitialDiagnosis,
 			rec.ChiefComplaint,
@@ -567,9 +578,7 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 			rec.Symptoms,
 			rec.Etiology,
 			rec.ExamResult,
-		}, "，")
-
-		matches := s.matchText(fullText)
+		)
 		isAuthorizedSource := authorizedRecordIDs == nil || authorizedRecordIDs[rec.ID]
 		if !isAuthorizedSource {
 			if len(matches) > 0 {
@@ -594,13 +603,12 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 		}
 	}
 
-	// 扫描检验单真实回传结果（停扫待检项目 ExamItem 与申请理由 ExamReason，杜绝待检单误报阳性）
+	// 扫描检验单真实回传结果（停扫待检项目 ExamItem 与申请理由 ExamReason，逐字段隔离过滤）
 	for _, ord := range examOrders {
-		examText := strings.Join([]string{ord.ExamResult, ord.ExamConclusion}, "，")
-		if strings.TrimSpace(examText) == "" || strings.Trim(examText, "， ") == "" {
+		if strings.TrimSpace(ord.ExamResult) == "" && strings.TrimSpace(ord.ExamConclusion) == "" {
 			continue
 		}
-		matches := s.matchText(examText)
+		matches := s.matchFields(ord.ExamResult, ord.ExamConclusion)
 		isAuthorizedOrder := authorizedRecordIDs == nil || (ord.RecordID > 0 && authorizedRecordIDs[ord.RecordID])
 		if !isAuthorizedOrder {
 			if len(matches) > 0 {

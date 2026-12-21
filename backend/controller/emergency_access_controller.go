@@ -35,8 +35,14 @@ func (ctrl *AccessController) EmergencyBatchAccess(c *gin.Context) {
 		return
 	}
 
-	// WP-01: 强化抢救说明合理性校验，防止刷单式滥用
-	if len([]rune(strings.TrimSpace(req.Description))) < 15 {
+	trimmedReason := strings.TrimSpace(req.EmergencyReason)
+	trimmedDesc := strings.TrimSpace(req.Description)
+	if trimmedReason == "" {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "请选择有效的急危重症抢救原因分类"})
+		return
+	}
+	// WP-01 / DOC-15: 强化抢救说明合理性校验，防止刷单式滥用与空白填充绕过
+	if len([]rune(trimmedDesc)) < 15 {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "抢救说明过于简略：请至少以 15 字如实描述患者危急体征与抢救必要性"})
 		return
 	}
@@ -112,45 +118,81 @@ func (ctrl *AccessController) EmergencyBatchAccess(c *gin.Context) {
 		return
 	}
 
-	// WP-01: 逐份经过统一权限引擎 Evaluate (IsEmergency=true) 前置核验，仅对放行记录生成破窗事件
+	// DOC-11 + WP-01: 先按只读常规鉴权跳过医生已具合法访问权的病历，再逐份经统一权限引擎 Evaluate (IsEmergency=true) 核验，
+	// 同批次所有破窗事件共享同一 batchNo，避免 1 次抢救多份病历误触发 >8 次短时高频预警。
+	batchNo := fmt.Sprintf("BG-BATCH-%s-%d", time.Now().Format("20060102150405"), doctorID)
 	var events []model.EmergencyAccessEvent
 	var interceptedCount int
+	var skippedAccessibleCount int
+	var cooldownCount int
 	for _, rec := range records {
+		regDecision, regErr := service.DefaultAccessEngine.Evaluate(service.AccessRequest{
+			UserID:      doctorID,
+			Role:        "doctor",
+			PatientID:   rec.PatientID,
+			RecordID:    rec.ID,
+			Action:      "VIEW",
+			IsEmergency: false,
+			DryRun:      true,
+		})
+		if regErr == nil && regDecision != nil && regDecision.Allowed {
+			skippedAccessibleCount++
+			continue
+		}
+
 		decision, evalErr := service.DefaultAccessEngine.EvaluateAccess(doctorID, rec.PatientID, rec.ID, true)
 		if evalErr != nil || decision == nil || !decision.Allowed {
 			interceptedCount++
 			continue
 		}
-		ev, err := service.DefaultEmergencyService.SubmitEmergencyAccess(
+		ev, err := service.DefaultEmergencyService.SubmitEmergencyAccessWithBatch(
 			doctorID,
 			rec.ID,
-			req.EmergencyReason,
-			req.Description,
+			trimmedReason,
+			trimmedDesc,
 			req.DoctorConfirmed,
+			batchNo,
 			c.ClientIP(),
 		)
 		if err != nil {
-			if errors.Is(err, service.ErrBreakGlassBlockedByObjection) || errors.Is(err, service.ErrEncounterDoctorDisabled) {
+			if errors.Is(err, service.ErrBreakGlassCooldown) {
+				cooldownCount++
+			} else if errors.Is(err, service.ErrBreakGlassBlockedByObjection) || errors.Is(err, service.ErrEncounterDoctorDisabled) {
 				interceptedCount++
 			}
 			continue
 		}
 		if ev != nil {
 			events = append(events, *ev)
-			// 与单笔 BreakGlass 保持一致：每份被破窗的病历都实时推送知情通知给患者，
-			// 否则批量通道等于静默越权（审计报告维度 8-①）。
-			sse.Default.Publish(rec.PatientID, sse.NotifyEvent{
-				Type:    "break_glass",
-				Title:   "紧急救治破窗访问通知",
-				Message: fmt.Sprintf("急诊医生对您的病历（%s）执行了紧急抢救破窗调阅（批量绿色通道），事件已固化上链，请及时在知情面板核查", rec.RecordNo),
-				Payload: map[string]interface{}{
-					"record_id": rec.ID,
-					"record_no": rec.RecordNo,
-					"reason":    req.EmergencyReason,
-					"batch":     true,
-				},
-			})
 		}
+	}
+
+	// PAT-04: 批量破窗完成后在循环外聚合推送 1 条 SSE 通知给患者，避免 N 份病历刷屏轰炸
+	if len(events) > 0 {
+		recNos := make([]string, 0, len(events))
+		for _, ev := range events {
+			if ev.RecordID > 0 {
+				if r, rErr := repository.DefaultMedicalRepository.FindRecordByID(ev.RecordID); rErr == nil && r != nil && r.RecordNo != "" {
+					recNos = append(recNos, r.RecordNo)
+				}
+			}
+		}
+		summaryMsg := fmt.Sprintf("急诊医生通过批量绿色通道（批次号 %s）对您的 %d 份病历执行了紧急抢救破窗调阅，事件已固化上链，请及时在知情面板核查", batchNo, len(events))
+		if len(recNos) == 1 {
+			summaryMsg = fmt.Sprintf("急诊医生通过批量绿色通道（批次号 %s）对您的病历（%s）执行了紧急抢救破窗调阅，事件已固化上链，请及时在知情面板核查", batchNo, recNos[0])
+		}
+		sse.Default.Publish(req.PatientID, sse.NotifyEvent{
+			Type:    "break_glass",
+			Title:   "紧急救治批量破窗访问通知",
+			Message: summaryMsg,
+			Payload: map[string]interface{}{
+				"batch_no":   batchNo,
+				"count":      len(events),
+				"record_nos": recNos,
+				"reason":     req.EmergencyReason,
+				"batch":      true,
+			},
+		})
 	}
 
 	if interceptedCount > 0 {
@@ -167,31 +209,72 @@ func (ctrl *AccessController) EmergencyBatchAccess(c *gin.Context) {
 			UserAgent:     c.Request.UserAgent(),
 			Source:        "BREAK_GLASS",
 		})
-		if len(events) == 0 {
+	}
+
+	if len(events) == 0 {
+		if interceptedCount > 0 {
 			// 全部目标病历均被零信任引擎拦截：严格阻断，禁止落入下方虚假 SUCCESS 审计与 200 OK
 			c.JSON(http.StatusForbidden, model.Response{
 				Code:    403,
 				Message: "零信任网关拦截：目标病历均未满足紧急破窗准入策略",
 				Data: gin.H{
-					"unlocked_count":    0,
-					"intercepted_count": interceptedCount,
-					"events":            events,
+					"unlocked_count":           0,
+					"intercepted_count":        interceptedCount,
+					"skipped_accessible_count": skippedAccessibleCount,
+					"events":                   events,
 				},
 			})
 			return
 		}
+		if cooldownCount > 0 {
+			c.JSON(http.StatusTooManyRequests, model.Response{
+				Code:    429,
+				Message: "操作过于频繁：目标病历在 1 小时内均处于有效急诊破窗冷却期，请直接走常规调阅接口查阅",
+				Data: gin.H{
+					"unlocked_count":           0,
+					"cooldown_count":           cooldownCount,
+					"skipped_accessible_count": skippedAccessibleCount,
+					"events":                   events,
+				},
+			})
+			return
+		}
+		if skippedAccessibleCount > 0 {
+			c.JSON(http.StatusConflict, model.Response{
+				Code:    409,
+				Message: "该患者所有历史病历您均已具备合法访问权限，无需发起紧急破窗",
+				Data: gin.H{
+					"unlocked_count":           0,
+					"skipped_accessible_count": skippedAccessibleCount,
+					"intercepted_count":        0,
+					"events":                   events,
+				},
+			})
+			return
+		}
+		c.JSON(http.StatusBadRequest, model.Response{
+			Code:    400,
+			Message: "未能解锁任何符合条件的病历，请核查目标档案状态后重试",
+			Data: gin.H{
+				"unlocked_count": 0,
+				"events":         events,
+			},
+		})
+		return
 	}
 
 	service.DefaultAuditService.Log(doctorID, "EMERGENCY_BATCH_ACCESS", "PATIENT", patient.UserNo, doctor.HospitalID, "SUCCESS", "HIGH", c.ClientIP())
 
 	c.JSON(http.StatusOK, model.Response{
 		Code: 200,
-		Message: fmt.Sprintf("【急诊绿色通道已放行】已成功对患者「%s」的 %d 份病历执行紧急破窗调阅（另有 %d 份被权限引擎拦截），事件与区块链存证已实时固化至 Fabric 分布式账本！",
-			patient.RealName, len(events), interceptedCount),
+		Message: fmt.Sprintf("【急诊绿色通道已放行】已成功对患者「%s」的 %d 份未授权病历执行紧急破窗调阅（已自动跳过 %d 份原具合法权限病历，另有 %d 份被权限引擎拦截），事件与区块链存证已实时固化至 Fabric 分布式账本！",
+			patient.RealName, len(events), skippedAccessibleCount, interceptedCount),
 		Data: gin.H{
-			"unlocked_count":   len(events),
-			"intercepted_count": interceptedCount,
-			"events":           events,
+			"batch_no":                 batchNo,
+			"unlocked_count":           len(events),
+			"skipped_accessible_count": skippedAccessibleCount,
+			"intercepted_count":        interceptedCount,
+			"events":                   events,
 		},
 	})
 }
@@ -209,6 +292,7 @@ func formatEmergencyEventResponse(ev *model.EmergencyAccessEvent, rec *model.Med
 	return gin.H{
 		"id":                 ev.ID,
 		"event_no":           ev.EventNo,
+		"batch_no":           ev.BatchNo,
 		"doctor_id":          ev.DoctorID,
 		"patient_id":         ev.PatientID,
 		"record_id":          ev.RecordID,
@@ -251,8 +335,10 @@ func (ctrl *AccessController) BreakGlass(c *gin.Context) {
 		isConfirmed = (v == "1" || strings.EqualFold(v, "true"))
 	}
 
-	if !isConfirmed || req.RecordID == 0 || req.EmergencyReason == "" || len([]rune(req.Description)) < 10 {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "必须如实填写抢救说明并勾选临床法律责任免责声明"})
+	trimmedReason := strings.TrimSpace(req.EmergencyReason)
+	trimmedDesc := strings.TrimSpace(req.Description)
+	if !isConfirmed || req.RecordID == 0 || trimmedReason == "" || len([]rune(trimmedDesc)) < 15 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "必须如实填写至少 15 字的抢救说明并勾选临床法律责任免责声明"})
 		return
 	}
 
@@ -283,7 +369,7 @@ func (ctrl *AccessController) BreakGlass(c *gin.Context) {
 	}
 
 	// 生成事件单并上链
-	event, err := service.DefaultEmergencyService.SubmitEmergencyAccess(doctorID, req.RecordID, req.EmergencyReason, req.Description, isConfirmed, c.ClientIP())
+	event, err := service.DefaultEmergencyService.SubmitEmergencyAccess(doctorID, req.RecordID, trimmedReason, trimmedDesc, isConfirmed, c.ClientIP())
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrBreakGlassBlockedByObjection), errors.Is(err, service.ErrEncounterDoctorDisabled):
@@ -297,7 +383,7 @@ func (ctrl *AccessController) BreakGlass(c *gin.Context) {
 	}
 
 	// 解密放行病历数据
-	fullRecord, _ := service.DefaultMedicalService.GetRecordByID(req.RecordID)
+	fullRecord, _ := service.DefaultMedicalService.GetRecordByIDForCaller(req.RecordID, doctorID, "doctor")
 
 	// 通过 SSE 实时推送急救破窗知情通知给患者
 	sse.Default.Publish(rec.PatientID, sse.NotifyEvent{

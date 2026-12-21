@@ -1,8 +1,24 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
+const mockAuthCleared = vi.hoisted(() => {
+  const listeners = new Set<() => void>()
+  return {
+    listeners,
+    onAuthCleared: vi.fn((cb: () => void) => {
+      listeners.add(cb)
+      return () => {
+        listeners.delete(cb)
+      }
+    }),
+    trigger: () => {
+      listeners.forEach((cb) => cb())
+    },
+  }
+})
+
 vi.mock('../auth', () => ({
-  onAuthCleared: vi.fn(() => () => {}),
+  onAuthCleared: mockAuthCleared.onAuthCleared,
 }))
 
 import { useWorkspaceTabsStore, MAX_SUB_TABS } from '../workspaceTabs'
@@ -83,5 +99,91 @@ describe('useWorkspaceTabsStore', () => {
     store.closeAllSubTabs('/doctor/records')
     expect(store.getSubTabsForRoute('/doctor/records')).toHaveLength(0)
     expect(onReturnList).toHaveBeenCalledTimes(1)
+  })
+
+  it('invokes onClose when LRU evicts the oldest inactive tab', () => {
+    const store = useWorkspaceTabsStore()
+    const closeSpies = new Map<string, ReturnType<typeof vi.fn>>()
+
+    for (let i = 1; i <= MAX_SUB_TABS + 1; i++) {
+      const id = `detail_lru_${i}`
+      const spy = vi.fn()
+      closeSpies.set(id, spy)
+      store.openSubTab({
+        id,
+        routeKey: '/doctor/records',
+        kind: 'DETAIL',
+        title: `查看病历 · 患者${i}`,
+        onActivate: vi.fn(),
+        onClose: spy,
+      })
+    }
+
+    expect(closeSpies.get('detail_lru_1')).toHaveBeenCalledTimes(1)
+    for (let i = 2; i <= MAX_SUB_TABS + 1; i++) {
+      expect(closeSpies.get(`detail_lru_${i}`)).not.toHaveBeenCalled()
+    }
+  })
+
+  it('invokes onClose on clearRouteSubTabs only for removed route tabs', () => {
+    const store = useWorkspaceTabsStore()
+    const closeRecords = vi.fn()
+    const closeCross = vi.fn()
+
+    store.openSubTab({
+      id: 'rec_1',
+      routeKey: '/doctor/records',
+      kind: 'DETAIL',
+      title: '病历1',
+      onActivate: vi.fn(),
+      onClose: closeRecords,
+    })
+    store.openSubTab({
+      id: 'cross_1',
+      routeKey: '/doctor/query',
+      kind: 'CROSS_DETAIL',
+      title: '跨院1',
+      onActivate: vi.fn(),
+      onClose: closeCross,
+    })
+
+    store.clearRouteSubTabs('/doctor/records')
+    expect(closeRecords).toHaveBeenCalledTimes(1)
+    expect(closeCross).not.toHaveBeenCalled()
+    expect(store.getSubTabsForRoute('/doctor/query')).toHaveLength(1)
+  })
+
+  it('isolates onAuthCleared across separate Pinia instances and calls onClose', () => {
+    // 第一个 Pinia 实例先注册一次
+    const store1 = useWorkspaceTabsStore()
+    const close1 = vi.fn()
+    store1.openSubTab({
+      id: 'inst1_tab',
+      routeKey: '/doctor/records',
+      kind: 'DETAIL',
+      title: '实例1',
+      onActivate: vi.fn(),
+      onClose: close1,
+    })
+
+    // 切换到全新的第二个 Pinia 实例
+    setActivePinia(createPinia())
+    const store2 = useWorkspaceTabsStore()
+    const close2 = vi.fn()
+    store2.openSubTab({
+      id: 'inst2_tab',
+      routeKey: '/doctor/records',
+      kind: 'DETAIL',
+      title: '实例2',
+      onActivate: vi.fn(),
+      onClose: close2,
+    })
+
+    mockAuthCleared.trigger()
+
+    expect(store2.subTabs).toHaveLength(0)
+    expect(store2.activeSubTabId).toBeNull()
+    expect(close2).toHaveBeenCalledTimes(1)
+    expect(close1).toHaveBeenCalledTimes(1)
   })
 })

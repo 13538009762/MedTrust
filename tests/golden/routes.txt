@@ -74,6 +74,8 @@ POST    /api/v1/supervisor/simulate-tamper/:record_id
 POST    /api/v1/system/departments
 POST    /api/v1/system/hospitals
 POST    /api/v1/system/users
+POST    /api/v1/system/users/:id/reset-password
+POST    /api/v1/system/users/:id/unlock
 POST    /api/v1/verification/:record_id
 POST    /api/v1/verification/restore/:record_id
 POST    /api/v1/verification/simulate-tamper/:record_id
@@ -84,5 +86,6 @@ PUT     /api/v1/auth/profile
 PUT     /api/v1/system/departments/:id
 PUT     /api/v1/system/hospitals/:id
 PUT     /api/v1/system/hospitals/:id/status
+PUT     /api/v1/system/users/:id
 PUT     /api/v1/system/users/:id/status
 PUT     /api/v1/users/:id/status

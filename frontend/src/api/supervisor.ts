@@ -51,9 +51,12 @@ export function listAuditLogsApi(
   params?: {
     operation_type?: string
     risk_level?: string
+    keyword?: string
+    page?: number
+    page_size?: number
   },
   config?: AxiosRequestConfig
-): Promise<ApiEnvelope<AuditLog[]>> {
+): Promise<ApiEnvelope<AuditLog[] | { list: AuditLog[]; total: number; page: number; page_size: number }>> {
   return client.get('/audit-logs', { ...config, params })
 }
 

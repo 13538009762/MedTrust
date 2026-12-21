@@ -114,6 +114,25 @@ func (r *AuthPolicyRepository) CreateAccessRequest(req *model.AccessRequest) err
 	return DB.Create(req).Error
 }
 
+// FindActivePendingRequest 查询同一医生在同一患者/病历维度尚未过期的活跃 PENDING 调阅申请（DOC-10 幂等去重）
+func (r *AuthPolicyRepository) FindActivePendingRequest(doctorID, patientID, recordID uint64, scopeType string, now time.Time) (*model.AccessRequest, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	q := DB.Where("doctor_id = ? AND patient_id = ? AND status = 'PENDING' AND (expire_at IS NULL OR expire_at > ?)",
+		doctorID, patientID, now)
+	if scopeType == "ALL" {
+		q = q.Where("scope_type = 'ALL'")
+	} else {
+		q = q.Where("scope_type = 'SINGLE' AND record_id = ?", recordID)
+	}
+	var existing model.AccessRequest
+	if err := q.Order("id desc").First(&existing).Error; err != nil {
+		return nil, err
+	}
+	return &existing, nil
+}
+
 func (r *AuthPolicyRepository) FindAccessRequestByNo(requestNo string) (*model.AccessRequest, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
@@ -186,8 +205,42 @@ func (r *AuthPolicyRepository) FindPendingRequestsByPatient(patientID uint64, li
 		limit = 10
 	}
 	var reqs []model.AccessRequest
-	err := DB.Where("patient_id = ? AND status = 'PENDING'", patientID).Order("id desc").Limit(limit).Find(&reqs).Error
+	now := time.Now()
+	err := DB.Where(
+		"patient_id = ? AND status = 'PENDING' AND (expire_at IS NULL OR expire_at <= ? OR expire_at > ?)",
+		patientID, time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), now,
+	).Order("id desc").Limit(limit).Find(&reqs).Error
 	return reqs, err
+}
+
+// ListRecentProcessedRequestsByDoctor G-08: 查询医生近期已审批或已驳回的调阅申请（供离线/刷新后通知中心聚合）
+func (r *AuthPolicyRepository) ListRecentProcessedRequestsByDoctor(doctorID uint64, since time.Time, limit int) ([]model.AccessRequest, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	if limit <= 0 {
+		limit = 15
+	}
+	var reqs []model.AccessRequest
+	err := DB.Where(
+		"doctor_id = ? AND status IN ('APPROVED', 'REJECTED') AND created_at >= ?",
+		doctorID, since,
+	).Order("id desc").Limit(limit).Find(&reqs).Error
+	return reqs, err
+}
+
+// ExpireElapsedAuthorizations PAT-08: 批量将已超过 end_time 的 ACTIVE 授权标记为 EXPIRED（排除永久 PRIVATE 锁基线除外？若 end_time 已过也应过期）
+func (r *AuthPolicyRepository) ExpireElapsedAuthorizations(now time.Time) (int64, error) {
+	if DB == nil {
+		return 0, errors.New("database not initialized")
+	}
+	res := DB.Model(&model.Authorization{}).
+		Where("status = ? AND end_time > ? AND end_time <= ?", "ACTIVE", time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), now).
+		Updates(map[string]interface{}{
+			"status":     "EXPIRED",
+			"updated_at": now,
+		})
+	return res.RowsAffected, res.Error
 }
 
 func (r *AuthPolicyRepository) FindPendingRequestsByIDs(patientID uint64, ids []uint64) ([]model.AccessRequest, error) {
@@ -226,6 +279,16 @@ func (r *AuthPolicyRepository) ApprovePendingRequests(recordID, doctorID uint64)
 	}
 	return DB.Model(&model.AccessRequest{}).
 		Where("record_id = ? AND doctor_id = ? AND status = 'PENDING'", recordID, doctorID).
+		Updates(map[string]interface{}{"status": "APPROVED", "decision": "ALLOWED"}).Error
+}
+
+// ApprovePendingRequestsForPatient DOC-16: 全档密钥解锁成功后自动核销该医生对该患者名下的待审调阅申请
+func (r *AuthPolicyRepository) ApprovePendingRequestsForPatient(patientID, doctorID uint64) error {
+	if DB == nil {
+		return errors.New("database not initialized")
+	}
+	return DB.Model(&model.AccessRequest{}).
+		Where("patient_id = ? AND doctor_id = ? AND status = 'PENDING'", patientID, doctorID).
 		Updates(map[string]interface{}{"status": "APPROVED", "decision": "ALLOWED"}).Error
 }
 
@@ -624,7 +687,7 @@ func (r *AuthPolicyRepository) TryClaimRevokingActive(id, patientID uint64) (int
 		return 0, errors.New("database not initialized")
 	}
 	res := DB.Model(&model.Authorization{}).
-		Where("id = ? AND patient_id = ? AND status = 'ACTIVE'", id, patientID).
+		Where("id = ? AND patient_id = ? AND status = 'ACTIVE' AND auth_target_type != 'PRIVATE'", id, patientID).
 		Updates(map[string]interface{}{
 			"status":       "REVOKE_PENDING",
 			"revoke_error": "",
@@ -639,7 +702,7 @@ func (r *AuthPolicyRepository) TryClaimRetryRevokingFailed(id, patientID uint64)
 		return 0, errors.New("database not initialized")
 	}
 	res := DB.Model(&model.Authorization{}).
-		Where("id = ? AND patient_id = ? AND status IN ('REVOKE_FAILED', 'REVOKE_PENDING')", id, patientID).
+		Where("id = ? AND patient_id = ? AND status IN ('REVOKE_FAILED', 'REVOKE_PENDING') AND auth_target_type != 'PRIVATE'", id, patientID).
 		Updates(map[string]interface{}{
 			"status":      "REVOKE_PENDING",
 			"operator_id": patientID,

@@ -181,9 +181,19 @@
               v-if="row.status === 'PENDING'"
               type="primary"
               size="small"
-              @click="openProcessDialog(row)"
+              :loading="claimingOrderId === row.id"
+              @click="claimAndOpenOrder(row)"
             >
-              接单并出报告
+              接单开始检查
+            </el-button>
+            <el-button
+              v-else-if="row.status === 'PROCESSING' && row.technician_id && auth.user?.id && row.technician_id !== auth.user.id"
+              type="info"
+              size="small"
+              plain
+              disabled
+            >
+              他人检查中
             </el-button>
             <el-button
               v-else-if="row.status === 'PROCESSING'"
@@ -335,11 +345,13 @@
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="上传影像切片/检验报告扫描件 (支持图片/PDF在线查阅)">
-                <input ref="fileInputRef" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.pdf" @change="onFileChange" class="file-input" />
+              <el-form-item label="上传影像切片/检验报告扫描件 (支持 PNG/JPG/PDF/TXT/JSON/DICOM)">
+                <input ref="fileInputRef" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg,.pdf,.txt,.json,.dcm,.dicom" @change="onFileChange" class="file-input" />
                 <div v-if="selectedFile" class="file-preview-wrap mt-2 flex items-center gap-2 flex-wrap">
                   <img v-if="filePreviewUrl" :src="filePreviewUrl" class="upload-img-thumb" alt="影像预览" />
-                  <el-tag v-else size="small" type="primary" effect="plain">PDF 文档</el-tag>
+                  <el-tag v-else-if="isDicomExt(selectedFile.name)" size="small" type="warning" effect="plain">DICOM 影像</el-tag>
+                  <el-tag v-else-if="isPdfExt(selectedFile.name)" size="small" type="primary" effect="plain">PDF 文档</el-tag>
+                  <el-tag v-else size="small" type="info" effect="plain">检验数据文件</el-tag>
                   <span class="text-xs text-green-600">已选择附件: {{ selectedFile.name }}</span>
                   <el-button link type="danger" size="small" @click="clearSelectedFile">清除</el-button>
                 </div>
@@ -520,7 +532,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { Tickets, Refresh, Search, Download, Timer, CircleCheckFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { listExamOrdersApi, completeExamOrderApi } from '../../api'
+import { listExamOrdersApi, processExamOrderApi, completeExamOrderApi } from '../../api'
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
 import { formatTime } from '@/utils/recordFormatters'
@@ -543,6 +555,7 @@ const pageSize = ref(10)
 
 const processDialogVisible = ref(false)
 const currentOrder = ref<any>(null)
+const claimingOrderId = ref<number | null>(null)
 const submitting = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
@@ -675,7 +688,17 @@ function isImageExt(fileName?: string) {
   if (!fileName) return false
   const lower = fileName.toLowerCase()
   if (lower.endsWith('.svg') || lower.includes('svg+xml')) return false
-  return lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.gif') || lower.endsWith('.webp') || lower.includes('png') || lower.includes('jpg') || lower.includes('jpeg')
+  return lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.includes('png') || lower.includes('jpg') || lower.includes('jpeg')
+}
+
+function isPdfExt(fileName?: string) {
+  return Boolean(fileName && fileName.toLowerCase().endsWith('.pdf'))
+}
+
+function isDicomExt(fileName?: string) {
+  if (!fileName) return false
+  const lower = fileName.toLowerCase()
+  return lower.endsWith('.dcm') || lower.endsWith('.dicom')
 }
 
 function revokePreviewUrl() {
@@ -690,6 +713,40 @@ function clearSelectedFile() {
   selectedFile.value = null
   if (fileInputRef.value) {
     fileInputRef.value.value = ''
+  }
+}
+
+async function claimAndOpenOrder(row: any) {
+  if (!row?.id || claimingOrderId.value !== null) return
+  claimingOrderId.value = row.id
+  try {
+    const res: any = await processExamOrderApi(row.id)
+    if (res?.code === 200) {
+      ElMessage.success('已接单并独占锁定检查单，请录入检查结果与报告')
+      await fetchOrders()
+      const updated = orders.value.find((o: any) => o.id === row.id) || {
+        ...row,
+        status: 'PROCESSING',
+        technician_id: auth.user?.id,
+        technician_name: auth.user?.real_name || row.technician_name,
+      }
+      openProcessDialog(updated)
+    } else {
+      ElMessage.error(res?.message || '接单失败，请刷新后重试')
+      await fetchOrders()
+    }
+  } catch (err: any) {
+    const status = err?.response?.status ?? err?.status ?? err?.code
+    if (status === 409) {
+      if (!isErrorToastShown(err)) {
+        ElMessage.warning(err?.response?.data?.message || err?.message || '该检查申请单已被其他医技人员接单处理或已完成，请刷新核查')
+      }
+      await fetchOrders()
+    } else if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.response?.data?.message || err?.message || '接单失败，请稍后重试')
+    }
+  } finally {
+    claimingOrderId.value = null
   }
 }
 
@@ -722,9 +779,11 @@ const ALLOWED_LAB_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
   'image/jpg',
-  'image/webp',
-  'image/gif',
   'application/pdf',
+  'text/plain',
+  'application/json',
+  'application/dicom',
+  'application/octet-stream',
 ])
 
 function onFileChange(e: any) {
@@ -734,18 +793,29 @@ function onFileChange(e: any) {
     const lowerName = (f.name || '').toLowerCase()
     const mime = (f.type || '').toLowerCase()
     if (mime === 'image/svg+xml' || lowerName.endsWith('.svg') || lowerName.endsWith('.svgz')) {
-      ElMessage.warning('出于安全合规要求，禁止上传或预览 SVG 矢量文件，请选择 PNG/JPG/WebP/GIF 图片或 PDF 文档')
+      ElMessage.warning('出于安全合规要求，禁止上传或预览 SVG 矢量文件，请选择 PNG/JPG/PDF/TXT/JSON/DICOM 文件')
       clearSelectedFile()
       return
     }
-    const hasAllowedExt = /\.(png|jpe?g|webp|gif|pdf)$/i.test(lowerName)
-    if ((mime && !ALLOWED_LAB_MIME_TYPES.has(mime)) || (!mime && !hasAllowedExt)) {
-      ElMessage.warning('仅支持上传 PNG、JPG、WebP、GIF 医学图像或 PDF 检查报告单')
+    const hasAllowedExt = /\.(png|jpe?g|pdf|txt|json|dcm|dicom)$/i.test(lowerName)
+    if (!hasAllowedExt) {
+      ElMessage.warning('仅支持上传 PNG、JPG、JPEG、PDF、TXT、JSON 或 DICOM(.dcm/.dicom) 医疗检查附件')
+      clearSelectedFile()
+      return
+    }
+    const isOctetOrEmpty = !mime || mime === 'application/octet-stream'
+    if (!isOctetOrEmpty && !ALLOWED_LAB_MIME_TYPES.has(mime)) {
+      ElMessage.warning('文件 MIME 类型不受支持，请上传 PNG、JPG、PDF、TXT、JSON 或 DICOM 文件')
+      clearSelectedFile()
+      return
+    }
+    if (mime === 'application/octet-stream' && !isDicomExt(lowerName) && !isPdfExt(lowerName) && !lowerName.endsWith('.txt') && !lowerName.endsWith('.json')) {
+      ElMessage.warning('未知二进制格式仅允许合法的 DICOM/PDF/TXT/JSON 检查文件')
       clearSelectedFile()
       return
     }
     selectedFile.value = f
-    if (mime.startsWith('image/')) {
+    if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg' || /\.(png|jpe?g)$/i.test(lowerName)) {
       filePreviewUrl.value = URL.createObjectURL(f)
     }
     if (!reportForm.value.file_title && currentOrder.value) {

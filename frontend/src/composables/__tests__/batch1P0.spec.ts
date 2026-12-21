@@ -4,10 +4,12 @@ import { createPinia, setActivePinia } from 'pinia'
 
 const {
   getPatientInfectionRisksApiMock,
+  listRecordsApiMock,
   elMessageWarningMock,
   elMessageSuccessMock,
 } = vi.hoisted(() => ({
   getPatientInfectionRisksApiMock: vi.fn(),
+  listRecordsApiMock: vi.fn(),
   elMessageWarningMock: vi.fn(),
   elMessageSuccessMock: vi.fn(),
 }))
@@ -35,17 +37,26 @@ vi.mock('../../router', () => ({
   default: { push: vi.fn(), currentRoute: { value: {} } },
 }))
 
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}))
+
 vi.mock('@/api', () => ({
   verifyRecordApi: vi.fn(),
   downloadRecordApi: vi.fn(),
   getPatientInfectionRisksApi: getPatientInfectionRisksApiMock,
+  listRecordsApi: listRecordsApiMock,
+  getRecordDetailApi: vi.fn(),
   logoutApi: vi.fn(),
 }))
 
 import { usePrescriptionPresets } from '../usePrescriptionPresets'
 import { useCrossAIDiagnostic } from '../useCrossAIDiagnostic'
 import { useDoctorRecordActions } from '../useDoctorRecordActions'
+import { useRecordFileActions } from '../useRecordFileActions'
+import { useDoctorRecordList } from '../useDoctorRecordList'
 import { useAuthStore } from '../../stores/auth'
+import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
 import type { MedicalRecordRow } from '@/types/clinical'
 
 describe('Batch 1C Frontend P0 regressions', () => {
@@ -153,5 +164,79 @@ describe('Batch 1C Frontend P0 regressions', () => {
 
     expect(sessionStorage.getItem('medtrust_encounter_draft')).toBeNull()
     expect(sessionStorage.getItem('medtrust_encounter_draft_7')).toBeNull()
+  })
+
+  it('DOC-08: openAttachmentFile & downloadAttachmentFile use /medical-files/:id ticket URLs in both local and cross actions', async () => {
+    vi.mocked(buildMedicalFileViewUrl).mockResolvedValue('/api/v1/medical-files/55/view?ticket=view-tkt')
+    vi.mocked(buildMedicalFileDownloadUrl).mockResolvedValue('/api/v1/medical-files/55/download?ticket=dl-tkt')
+
+    const openSpy = vi.fn()
+    vi.stubGlobal('window', { open: openSpy })
+    const clickSpy = vi.fn()
+    const createdAnchors: Array<{ href: string; download: string }> = []
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const a = { href: '', download: '', target: '', click: clickSpy }
+        createdAnchors.push(a)
+        return a
+      },
+      body: {
+        appendChild: vi.fn(),
+        removeChild: vi.fn(),
+      },
+    })
+
+    const released = ref<MedicalRecordRow | null>(null)
+    const localActions = useDoctorRecordActions(released)
+    const crossActions = useRecordFileActions(released)
+
+    await localActions.openAttachmentFile({ id: 55, file_name: '血常规报告.pdf' })
+    expect(buildMedicalFileViewUrl).toHaveBeenCalledWith(55)
+    expect(openSpy).toHaveBeenCalledWith('/api/v1/medical-files/55/view?ticket=view-tkt', '_blank', 'noopener,noreferrer')
+
+    await localActions.downloadAttachmentFile({ id: 55, file_name: '血常规报告.pdf' })
+    expect(buildMedicalFileDownloadUrl).toHaveBeenCalledWith(55)
+    expect(createdAnchors[0]).toMatchObject({
+      href: '/api/v1/medical-files/55/download?ticket=dl-tkt',
+      download: '血常规报告.pdf',
+    })
+
+    await crossActions.openAttachmentFile({ id: 55, file_name: 'DICOM影像.dcm' })
+    await crossActions.downloadAttachmentFile({ id: 55, file_name: 'DICOM影像.dcm' })
+    expect(buildMedicalFileViewUrl).toHaveBeenCalledTimes(2)
+    expect(buildMedicalFileDownloadUrl).toHaveBeenCalledTimes(2)
+  })
+
+  it('DOC-13: useDoctorRecordList scopes queries to auth hospital_id and paginates until exhausted', async () => {
+    const auth = useAuthStore()
+    auth.setUser({ id: 2, username: 'doc_wang', role: 'doctor', real_name: '王医生', hospital_id: 2 } as any)
+
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      id: i + 1,
+      record_no: `REC-P1-${i + 1}`,
+      hospital_id: 2,
+      doctor_id: 2,
+      has_access: true,
+      status: 'COMPLETED',
+    }))
+    const page2 = Array.from({ length: 25 }, (_, i) => ({
+      id: 101 + i,
+      record_no: `REC-P2-${i + 1}`,
+      hospital_id: 2,
+      doctor_id: 2,
+      has_access: true,
+      status: 'EXAM_COMPLETED',
+    }))
+    listRecordsApiMock
+      .mockResolvedValueOnce({ code: 200, data: page1 })
+      .mockResolvedValueOnce({ code: 200, data: page2 })
+
+    const list = useDoctorRecordList()
+    await list.fetchRecords()
+
+    expect(listRecordsApiMock).toHaveBeenCalledTimes(2)
+    expect(listRecordsApiMock).toHaveBeenNthCalledWith(1, { hospital_id: 2, page: 1, page_size: 100 })
+    expect(listRecordsApiMock).toHaveBeenNthCalledWith(2, { hospital_id: 2, page: 2, page_size: 100 })
+    expect(list.records.value).toHaveLength(125)
   })
 })

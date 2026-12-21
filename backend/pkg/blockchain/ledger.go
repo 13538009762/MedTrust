@@ -139,9 +139,18 @@ func mockCanonicalStateKey(assetType, assetID string) (prefix string, stateKey s
 	}
 }
 
-func isMockEmergencyTerminalStatus(status string) bool {
+func isMockEmergencyViolationTerminal(status string) bool {
 	switch strings.ToUpper(strings.TrimSpace(status)) {
-	case "CLOSED_APPROVED", "CLOSED_VIOLATION", "APPROVED", "VIOLATION":
+	case "CLOSED_VIOLATION", "VIOLATION":
+		return true
+	default:
+		return false
+	}
+}
+
+func isMockEmergencyApprovedStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "CLOSED_APPROVED", "APPROVED":
 		return true
 	default:
 		return false
@@ -316,9 +325,21 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 			var existingMap map[string]interface{}
 			if json.Unmarshal([]byte(existingRaw), &existingMap) == nil {
 				curStatus := payloadStr(existingMap, "status")
-				if isMockEmergencyTerminalStatus(curStatus) {
+				if isMockEmergencyViolationTerminal(curStatus) {
 					l.mu.Unlock()
-					return "", 0, fmt.Errorf("紧急事件 %s 已处于终态(%s)，禁止重复裁决或覆盖", assetID, curStatus)
+					return "", 0, fmt.Errorf("紧急事件 %s 已处于违规终态(%s)，禁止重复裁决或覆盖", assetID, curStatus)
+				}
+				if isMockEmergencyApprovedStatus(curStatus) {
+					nextStatus := strings.ToUpper(strings.TrimSpace(payloadStr(payload, "audit_status", "new_status", "status")))
+					punishment := strings.ToUpper(strings.TrimSpace(payloadStr(payload, "punishment")))
+					comment := payloadStr(payload, "audit_comment", "comment")
+					isPatientReopen := nextStatus == "UNDER_INVESTIGATION" &&
+						(punishment == "" || punishment == "NONE") &&
+						strings.HasPrefix(comment, "[PATIENT_OBJECTED_REOPEN]")
+					if !isPatientReopen {
+						l.mu.Unlock()
+						return "", 0, fmt.Errorf("紧急事件 %s 已处于终态(%s)，仅允许患者异议触发重开为 UNDER_INVESTIGATION", assetID, curStatus)
+					}
 				}
 			}
 		}
@@ -391,7 +412,7 @@ func (l *MockLedgerService) GetStats() (totalTx int, currentHeight uint64) {
 	if len(l.history) > total {
 		total = len(l.history)
 	}
-	return total + 24, l.currentHeight
+	return total, l.currentHeight
 }
 
 func (l *MockLedgerService) GetHistory(assetID string) ([]ChainRecord, error) {

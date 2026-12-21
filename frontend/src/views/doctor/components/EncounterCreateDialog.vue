@@ -166,13 +166,8 @@
               <el-row :gutter="12">
                 <el-col :span="12">
                   <el-form-item label="就诊科室" required>
-                    <el-select v-model="initForm.department_name" style="width: 100%;">
-                      <el-option label="心血管内科" value="心血管内科" />
-                      <el-option label="呼吸与危重症医学科" value="呼吸与危重症医学科" />
-                      <el-option label="消化内科" value="消化内科" />
-                      <el-option label="神经内科" value="神经内科" />
-                      <el-option label="急诊重症科" value="急诊重症科" />
-                      <el-option label="全科综合门诊" value="全科综合门诊" />
+                    <el-select v-model="initForm.department_name" style="width: 100%;" filterable>
+                      <el-option v-for="deptName in departmentOptions" :key="deptName" :label="deptName" :value="deptName" />
                     </el-select>
                   </el-form-item>
                 </el-col>
@@ -485,8 +480,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
+import { listDepartmentsApi } from '@/api/system'
 import { ArrowLeft, WarningFilled, User, UserFilled, CircleCheckFilled, Search, Lock, DocumentChecked, Clock } from '@element-plus/icons-vue'
 import InfectionSafetyAlert from '../../../components/InfectionSafetyAlert.vue'
 import TreatmentPlanEditor from '@/components/TreatmentPlanEditor.vue'
@@ -559,6 +555,51 @@ const emit = defineEmits<{
   onSelectPatient: [pid: number | undefined]
   onPickQuickPatient: [pid: number]
 }>()
+
+const FALLBACK_DEPARTMENTS = ['心内科', '急诊科', '神经内科', '呼吸内科', '骨科', '全科门诊']
+const LEGACY_DEPT_NAMES = new Set(['心血管内科', '急诊重症科', '全科综合门诊'])
+const loadedDepartments = ref<string[]>([])
+
+const departmentOptions = computed(() => {
+  const base = loadedDepartments.value.length > 0 ? loadedDepartments.value : FALLBACK_DEPARTMENTS
+  const cur = (props.initForm.department_name || '').trim()
+  if (cur && !base.includes(cur)) {
+    return [cur, ...base]
+  }
+  return base
+})
+
+async function fetchHospitalDepartments(hospitalId?: number) {
+  try {
+    const res = await listDepartmentsApi(hospitalId && hospitalId > 0 ? hospitalId : undefined)
+    if (res?.code === 200 && Array.isArray(res.data)) {
+      const names = Array.from(
+        new Set(
+          res.data
+            .map((d) => String(d.name || '').trim())
+            .filter(Boolean)
+        )
+      )
+      if (names.length > 0) {
+        loadedDepartments.value = names
+        const cur = (props.initForm.department_name || '').trim()
+        if (!cur || (LEGACY_DEPT_NAMES.has(cur) && !names.includes(cur))) {
+          props.initForm.department_name = names[0]
+        }
+      }
+    }
+  } catch {
+    // 科室字典拉取失败时保留兜底临床科室列表，不阻断接诊流程
+  }
+}
+
+onMounted(() => {
+  void fetchHospitalDepartments(props.currentHospitalId)
+})
+
+watch(() => props.currentHospitalId, (hid) => {
+  void fetchHospitalDepartments(hid)
+})
 
 const selPid = computed(() => props.selPid)
 const pi = computed(() => props.si ?? ({ real_name: '', username: '' } as PatientOption))

@@ -31,7 +31,7 @@ func (r *UserRepository) FindByUsername(username string) (*model.User, error) {
 		return nil, errors.New("database not initialized")
 	}
 	var u model.User
-	if err := DB.Where("username = ?", username).First(&u).Error; err != nil {
+	if err := DB.Where("username = ? OR user_no = ?", username, username).First(&u).Error; err != nil {
 		return nil, err
 	}
 	return &u, nil
@@ -144,6 +144,8 @@ func (r *UserRepository) UpdatePasswordWithPolicy(id uint64, newHash string, mus
 		"password_hash":          newHash,
 		"must_change_pwd":        mustChangePwd,
 		"password_changed_at_ns": nowNs,
+		"failed_login_count":     0,
+		"locked_until":           nil,
 		"updated_at":             now,
 	}).Error
 	if err == nil {
@@ -368,6 +370,56 @@ func (r *UserRepository) CountByUsername(username string) int64 {
 	return count
 }
 
+// CountByUserNo G-09: 统计指定业务编号/工号/档案号是否已存在
+func (r *UserRepository) CountByUserNo(userNo string) int64 {
+	if DB == nil || strings.TrimSpace(userNo) == "" {
+		return 0
+	}
+	var count int64
+	DB.Model(&model.User{}).Where("user_no = ?", strings.TrimSpace(userNo)).Count(&count)
+	return count
+}
+
+// CountActiveAdmins ADM-07: 统计当前处于 NORMAL 正常状态的平台管理员数量
+func (r *UserRepository) CountActiveAdmins() (int64, error) {
+	if DB == nil {
+		return 0, errors.New("database not initialized")
+	}
+	var count int64
+	err := DB.Model(&model.User{}).Where("role = ? AND status = ?", "admin", "NORMAL").Count(&count).Error
+	return count, err
+}
+
+// CountUsersByRole ADM-07: 按角色统计全局用户数量（供管理台顶部 KPI 与角色页签展示真实总数）
+func (r *UserRepository) CountUsersByRole() (map[string]int64, error) {
+	result := map[string]int64{
+		"total":      0,
+		"doctor":     0,
+		"technician": 0,
+		"patient":    0,
+		"supervisor": 0,
+		"admin":      0,
+	}
+	if DB == nil {
+		return result, errors.New("database not initialized")
+	}
+	type roleCountRow struct {
+		Role  string
+		Count int64
+	}
+	var rows []roleCountRow
+	if err := DB.Model(&model.User{}).Select("role, COUNT(*) AS count").Group("role").Scan(&rows).Error; err != nil {
+		return result, err
+	}
+	var total int64
+	for _, row := range rows {
+		result[row.Role] = row.Count
+		total += row.Count
+	}
+	result["total"] = total
+	return result, nil
+}
+
 // UsersWithPlainMedicalKey WP-15: 查询所有残留明文医疗密钥的用户（供密钥迁移使用）
 func (r *UserRepository) UsersWithPlainMedicalKey() ([]model.User, error) {
 	if DB == nil {
@@ -397,6 +449,16 @@ func (r *UserRepository) UserExistsByIDCard(idCard string, excludeID uint64) boo
 	}
 	var count int64
 	DB.Model(&model.User{}).Where("id_card = ? AND id != ?", idCard, excludeID).Count(&count)
+	return count > 0
+}
+
+// UserExistsByPhone ADM-03: 检查手机号是否已被其他用户使用
+func (r *UserRepository) UserExistsByPhone(phone string, excludeID uint64) bool {
+	if DB == nil || strings.TrimSpace(phone) == "" {
+		return false
+	}
+	var count int64
+	DB.Model(&model.User{}).Where("phone = ? AND id != ?", strings.TrimSpace(phone), excludeID).Count(&count)
 	return count > 0
 }
 

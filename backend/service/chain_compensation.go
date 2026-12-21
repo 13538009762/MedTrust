@@ -140,7 +140,22 @@ func ProcessPendingConsistencyTasksWithProcessed() (processed int, recovered int
 		return 0, 0, processedMedicalRecords
 	}
 
+	blockedBusinessIDs := make(map[string]bool)
 	for _, t := range tasks {
+		// SUP-08: 同一 business_id 严格因果保序（例如 REVOKE_AUTH 绝不抢跑在未成功的 AUTHORIZATION 之前）
+		if t.BusinessID != "" {
+			if blockedBusinessIDs[t.BusinessID] {
+				continue
+			}
+			var earlierPending int64
+			if err := repository.DB.Model(&model.ConsistencyTask{}).
+				Where("id < ? AND business_id = ? AND status IN ('PENDING_RETRY', 'PROCESSING', 'FAILED')", t.ID, t.BusinessID).
+				Count(&earlierPending).Error; err == nil && earlierPending > 0 {
+				blockedBusinessIDs[t.BusinessID] = true
+				continue
+			}
+		}
+
 		// 条件原子抢占：仅成功将 PENDING_RETRY -> PROCESSING 的 worker 执行上链，杜绝并发双提交
 		claimTime := time.Now()
 		claimRes := repository.DB.Model(&model.ConsistencyTask{}).
@@ -216,6 +231,9 @@ func ProcessPendingConsistencyTasksWithProcessed() (processed int, recovered int
 				log.Printf("[ChainCompensation] ⚠️ 补偿任务标记 DONE 失败 task_id=%d business_type=%s business_id=%s err=%v", t.ID, t.BusinessType, t.BusinessID, dErr)
 			}
 		} else {
+			if t.BusinessID != "" {
+				blockedBusinessIDs[t.BusinessID] = true
+			}
 			nextRetry := t.RetryCount + 1
 			nextStatus := "PENDING_RETRY"
 			var nextRetryAt *time.Time
@@ -270,12 +288,14 @@ func convergeLocalEntityOnAlreadyExists(businessType, businessID string) {
 	if repository.DB == nil {
 		return
 	}
-	recoveredTxID, _ := recoverMedicalRecordTxMeta(businessID)
+	recoveredTxID, _ := recoverEntityTxMeta(businessType, businessID)
 	switch businessType {
 	case "AUTHORIZATION", "AUTHORIZATION_KEY", "AUTH_RECORD":
-		_ = repository.DB.Model(&model.Authorization{}).
-			Where("auth_no = ? AND fabric_tx_id = ''", businessID).
-			Updates(map[string]interface{}{"fabric_tx_id": recoveredTxID, "updated_at": time.Now()}).Error
+		if recoveredTxID != "" {
+			_ = repository.DB.Model(&model.Authorization{}).
+				Where("auth_no = ? AND fabric_tx_id = ''", businessID).
+				Updates(map[string]interface{}{"fabric_tx_id": recoveredTxID, "updated_at": time.Now()}).Error
+		}
 	case "REVOKE_AUTH", "AUTH_REVOKE":
 		updates := map[string]interface{}{
 			"status":       "REVOKED",
@@ -289,13 +309,17 @@ func convergeLocalEntityOnAlreadyExists(businessType, businessID string) {
 			Where("auth_no = ?", businessID).
 			Updates(updates).Error
 	case "EMERGENCY_AUDIT", "EMERGENCY_ACCESS", "EMERGENCY", "EMERGENCY_STATUS":
-		_ = repository.DB.Model(&model.EmergencyAccessEvent{}).
-			Where("event_no = ? AND fabric_tx_id = ''", businessID).
-			Update("fabric_tx_id", recoveredTxID).Error
+		if recoveredTxID != "" {
+			_ = repository.DB.Model(&model.EmergencyAccessEvent{}).
+				Where("event_no = ? AND fabric_tx_id = ''", businessID).
+				Update("fabric_tx_id", recoveredTxID).Error
+		}
 	case "AUDIT", "AUDIT_LOG", "AUDIT_RECORD":
-		_ = repository.DB.Model(&model.AuditLog{}).
-			Where("log_id = ? AND fabric_tx_id = ''", businessID).
-			Update("fabric_tx_id", recoveredTxID).Error
+		if recoveredTxID != "" {
+			_ = repository.DB.Model(&model.AuditLog{}).
+				Where("log_id = ? AND fabric_tx_id = ''", businessID).
+				Update("fabric_tx_id", recoveredTxID).Error
+		}
 	}
 }
 

@@ -65,6 +65,12 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 	if err != nil {
 		return nil, fmt.Errorf("医生不存在: %w", err)
 	}
+	if doc.Status == "DISABLED" {
+		return nil, ErrEncounterDoctorDisabled
+	}
+	if err := ensureHospitalActiveForActor(doc.HospitalID, 0); err != nil {
+		return nil, err
+	}
 
 	// 1. 生成就诊档案业务编号
 	randBytes := make([]byte, 4)
@@ -87,9 +93,8 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 	if p.DepartmentName == "" {
 		p.DepartmentName = "综合门诊"
 	}
-	if p.Status == "" {
-		p.Status = "COMPLETED"
-	}
+	// DOC-04: 直传归档接口会立即锚定上链，强制归档为终态 COMPLETED，严禁携带未完成中间态上链
+	p.Status = "COMPLETED"
 
 	now := time.Now().UTC().Truncate(time.Second)
 

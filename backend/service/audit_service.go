@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	stdlog "log"
 	"sync"
@@ -196,9 +197,30 @@ func (s *AuditService) LogDetailed(entry AuditEntry) {
 			select {
 			case auditChainQueue <- job:
 			default:
-				stdlog.Printf("[AuditChain] ⚠️ 异步上链队列已满 (1024)，审计流水 %s 已保留于数据库待后续补偿对账", logID)
+				stdlog.Printf("[AuditChain] ⚠️ 异步上链队列已满 (1024)，审计流水 %s 写入补偿任务表", logID)
+				enqueueAuditConsistencyFallback(logID, job.payload, "异步审计上链队列已满，等待后台补偿重放")
 			}
+		} else {
+			stdlog.Printf("[AuditChain] ⚠️ 异步工作池已关闭，审计流水 %s 写入补偿任务表", logID)
+			enqueueAuditConsistencyFallback(logID, job.payload, "服务停机期间工作池已关闭，等待重启补偿重放")
 		}
 		auditQueueMu.RUnlock()
 	}
+}
+
+func enqueueAuditConsistencyFallback(logID string, payload map[string]interface{}, reason string) {
+	if repository.DB == nil || logID == "" {
+		return
+	}
+	payloadBytes, _ := json.Marshal(payload)
+	now := time.Now()
+	_ = repository.DB.Create(&model.ConsistencyTask{
+		BusinessType: "AUDIT",
+		BusinessID:   logID,
+		PayloadJSON:  string(payloadBytes),
+		Status:       "PENDING_RETRY",
+		LastError:    reason,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}).Error
 }

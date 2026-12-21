@@ -2,6 +2,7 @@ package repository
 
 import (
 	"errors"
+	"strings"
 
 	"medtrust-backend/model"
 )
@@ -142,4 +143,24 @@ func (r *ExamOrderRepository) SaveRecord(rec *model.MedicalRecord) error {
 		return err
 	}
 	return DB.Save(rec).Error
+}
+
+// HasTechnicianOwnedFile 校验指定附件是否属于该医技人员在本院承接/回传的检查单关联附件
+func (r *ExamOrderRepository) HasTechnicianOwnedFile(technicianID, hospitalID, recordID uint64, ipfsCID string) (bool, error) {
+	if err := r.db(); err != nil {
+		return false, err
+	}
+	ipfsCID = strings.TrimSpace(ipfsCID)
+	if technicianID == 0 || hospitalID == 0 || recordID == 0 || ipfsCID == "" {
+		return false, nil
+	}
+	var count int64
+	err := DB.Model(&model.MedicalExamOrder{}).
+		Where("technician_id = ? AND hospital_id = ? AND record_id = ? AND ipfs_cid = ?",
+			technicianID, hospitalID, recordID, ipfsCID).
+		Count(&count).Error
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }

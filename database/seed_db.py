@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
   username VARCHAR(50) NOT NULL COMMENT '登录账号名',
   password_hash VARCHAR(255) NOT NULL COMMENT 'bcrypt密码哈希',
   real_name VARCHAR(50) NOT NULL COMMENT '用户真实姓名',
-  role VARCHAR(20) NOT NULL COMMENT '角色: doctor, patient, admin, supervisor',
+  role VARCHAR(20) NOT NULL COMMENT '角色: doctor, technician, patient, admin, supervisor',
   hospital_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '所属机构ID',
   department_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '所属科室ID',
   title VARCHAR(50) NOT NULL DEFAULT '' COMMENT '医生职称',
@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS users (
   medical_key VARCHAR(64) NOT NULL DEFAULT '',
   medical_key_hash VARCHAR(128) NOT NULL DEFAULT '',
   must_change_pwd TINYINT(1) NOT NULL DEFAULT 0,
+  password_changed_at_ns BIGINT NOT NULL DEFAULT 0,
   failed_login_count INT NOT NULL DEFAULT 0,
   locked_until DATETIME NULL,
   status VARCHAR(20) NOT NULL DEFAULT 'NORMAL' COMMENT '状态: NORMAL, RESTRICTED, DISABLED',
@@ -88,6 +89,7 @@ CREATE TABLE IF NOT EXISTS medical_records (
   patient_id BIGINT UNSIGNED NOT NULL,
   doctor_id BIGINT UNSIGNED NOT NULL,
   hospital_id BIGINT UNSIGNED NOT NULL,
+  department_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
   data_type VARCHAR(32) NOT NULL,
   onset_time VARCHAR(50) NOT NULL DEFAULT '',
   duration VARCHAR(50) NOT NULL DEFAULT '',
@@ -115,6 +117,7 @@ CREATE TABLE IF NOT EXISTS medical_records (
   retry_count INT NOT NULL DEFAULT 0,
   fabric_tx_id VARCHAR(128) NOT NULL DEFAULT '',
   block_height BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  integrity_status VARCHAR(20) NOT NULL DEFAULT 'VERIFIED',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -182,6 +185,8 @@ CREATE TABLE IF NOT EXISTS authorizations (
   end_time DATETIME NOT NULL,
   status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
   fabric_tx_id VARCHAR(128) NOT NULL DEFAULT '',
+  revoke_tx_id VARCHAR(128) NOT NULL DEFAULT '',
+  revoke_reason VARCHAR(255) NOT NULL DEFAULT '',
   revoke_error TEXT NULL,
   operator_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -217,6 +222,7 @@ CREATE TABLE IF NOT EXISTS access_requests (
 CREATE TABLE IF NOT EXISTS emergency_access_events (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   event_no VARCHAR(64) NOT NULL,
+  batch_no VARCHAR(64) NOT NULL DEFAULT '',
   doctor_id BIGINT UNSIGNED NOT NULL,
   patient_id BIGINT UNSIGNED NOT NULL,
   record_id BIGINT UNSIGNED NOT NULL,
@@ -249,7 +255,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   target_type VARCHAR(50) NOT NULL,
   target_id VARCHAR(64) NOT NULL,
   hospital_id BIGINT UNSIGNED NOT NULL,
-  result VARCHAR(20) NOT NULL,
+  result VARCHAR(32) NOT NULL,
   risk_level VARCHAR(20) NOT NULL DEFAULT 'LOW',
   risk_score INT NOT NULL DEFAULT 0,
   source VARCHAR(50) NOT NULL DEFAULT 'WEB',
@@ -332,6 +338,12 @@ departments = [
     (13, 'DEPT_C03', 3, '内分泌与代谢疾病科', '2型糖尿病、糖尿病周围神经与视网膜并发症管理'),
     (14, 'DEPT_C04', 3, '心胸外科介入中心', '冠脉造影与支架植入、瓣膜微创介入、主动脉夹层排查'),
     (15, 'DEPT_C05', 3, '感染与热带病医学科', '不明原因发热、抗生素合理规范使用与多重耐药菌'),
+    (16, 'DEPT_A06', 1, '放射影像与心电中心', 'CT/MRI/DR影像检查与心电生理诊断'),
+    (17, 'DEPT_B06', 2, '医学检验科', '临床生化、免疫检验、微生物与心肌标志物'),
+    (18, 'DEPT_B07', 2, '放射影像与心电中心', 'CT/MRI/DR影像检查与心电生理诊断'),
+    (19, 'DEPT_C06', 3, '医学检验科', '临床生化、免疫检验、微生物与心肌标志物'),
+    (20, 'DEPT_C07', 3, '放射影像与心电中心', 'CT/MRI/DR影像检查与心电生理诊断'),
+    (21, 'DEPT_B08', 2, '心血管内科', '心血管疾病与介入诊疗中心'),
 ]
 for d in departments:
     cur.execute("""
@@ -372,8 +384,16 @@ users = [
     (26, 'PAT_0009', 'pat_zhouhq', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '周华强', 'patient', 0, 0, '患者(艾滋病携带)', '13900000009', '110101198409121234', 'NORMAL'),
     (27, 'PAT_0010', 'pat_linxz', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '林秀芝', 'patient', 0, 0, '患者(活动性肺结核)', '13900000010', '310101197911053321', 'NORMAL'),
 
+    # 医技检验与影像中心账户 (独立角色 technician)
+    (28, 'USR_H1_LAB', 'tech_lab_a', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '李主管 (第一医院·检验科)', 'technician', 1, 3, '主管检验技师', '13800100011', '310101198501011011', 'NORMAL'),
+    (29, 'USR_H1_PACS', 'tech_pacs_a', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '王医生 (第一医院·影像中心)', 'technician', 1, 16, '主治放射医师', '13800100012', '310101198602021012', 'NORMAL'),
+    (30, 'USR_H2_LAB', 'tech_lab_b', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '刘主管 (省立二院·检验科)', 'technician', 2, 17, '主管检验技师', '13800200021', '320102198703032021', 'NORMAL'),
+    (31, 'USR_H2_PACS', 'tech_pacs_b', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '赵医生 (省立二院·影像中心)', 'technician', 2, 18, '副主任放射技师', '13800200022', '320102198804042022', 'NORMAL'),
+    (32, 'USR_H3_LAB', 'tech_lab_c', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '孙主管 (协和三院·检验科)', 'technician', 3, 19, '主管检验技师', '13800300031', '330103198905053031', 'NORMAL'),
+    (33, 'USR_H3_PACS', 'tech_pacs_c', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '钱医生 (协和三院·影像中心)', 'technician', 3, 20, '主治放射医师', '13800300032', '330103199006063032', 'NORMAL'),
+
     # 管理与监管账户
-    (6, 'ADM_0001', 'admin', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '系统管理员', 'admin', 1, 0, '技术主管', '13700000001', '110101199001010011', 'NORMAL'),
+    (6, 'ADM_0001', 'admin', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '系统管理员', 'admin', 0, 0, '技术主管', '13700000001', '110101199001010011', 'NORMAL'),
     (7, 'SUP_0001', 'supervisor', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '卫健监管专员', 'supervisor', 0, 0, '医疗合规督察', '13600000001', '110101198304100088', 'NORMAL'),
 ]
 for u in users:

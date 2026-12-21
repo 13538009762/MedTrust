@@ -142,8 +142,7 @@ def _select_demo_target_row(cur):
     cur.execute(
         """
         SELECT id, record_no FROM medical_records
-        WHERE record_no = 'REC20250501001' OR id = 1
-        ORDER BY CASE WHEN record_no = 'REC20250501001' THEN 0 ELSE 1 END, id ASC
+        WHERE record_no = 'REC20250501001'
         LIMIT 1
         """
     )
@@ -230,6 +229,74 @@ def _seed_clinical_hash(rec_no, data_type, onset, duration, symptoms, etiology, 
         .replace('\u2029', '\\u2029')
     )
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+def _norm_crlf(val):
+    return str(val or '').replace('\r\n', '\n')
+
+
+def _format_rfc3339_utc(val):
+    if val is None or val == '':
+        return ''
+    if hasattr(val, 'strftime'):
+        import datetime as _dt
+        dt = val
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(_dt.timezone.utc)
+        return dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+    s = str(val).strip()
+    if s.endswith('Z') or '+' in s[10:]:
+        return s
+    return s.replace(' ', 'T')[:19] + 'Z'
+
+
+def compute_hash_v2(r, file_hash, files=None):
+    """与 Go 后端 ComputeRecordHashV2WithFiles 保持字节级一致的 v2 摘要算法。"""
+    att_entries = []
+    if files:
+        for f in files:
+            att_entries.append(f"{str(f.get('file_hash') or '').strip()}|{str(f.get('ipfs_cid') or '').strip()}|{str(f.get('file_name') or '').strip()}")
+        att_entries.sort()
+    payload = {
+        'v': 2,
+        'record_no': str(r.get('record_no') or '').strip(),
+        'patient_id': int(r.get('patient_id') or 0),
+        'doctor_id': int(r.get('doctor_id') or 0),
+        'hospital_id': int(r.get('hospital_id') or 0),
+        'data_type': _norm_crlf(r.get('data_type')),
+        'title': _norm_crlf(r.get('title')),
+        'encounter_type': _norm_crlf(r.get('encounter_type')),
+        'department_name': _norm_crlf(r.get('department_name')),
+        'onset_time': _norm_crlf(r.get('onset_time')),
+        'duration': _norm_crlf(r.get('duration')),
+        'symptoms': _norm_crlf(r.get('symptoms')),
+        'etiology': _norm_crlf(r.get('etiology')),
+        'treatment_plan': _norm_crlf(r.get('treatment_plan')),
+        'diagnosis': _norm_crlf(r.get('diagnosis')),
+        'chief_complaint': _norm_crlf(r.get('chief_complaint')),
+        'present_illness': _norm_crlf(r.get('present_illness')),
+        'vital_signs': _norm_crlf(r.get('vital_signs')),
+        'initial_diagnosis': _norm_crlf(r.get('initial_diagnosis')),
+        'diagnostic_basis': _norm_crlf(r.get('diagnostic_basis')),
+        'need_exam': bool(r.get('need_exam')),
+        'exam_items': _norm_crlf(r.get('exam_items')),
+        'exam_reason': _norm_crlf(r.get('exam_reason')),
+        'exam_result': _norm_crlf(r.get('exam_result')),
+        'exam_doctor': _norm_crlf(r.get('exam_doctor')),
+        'exam_time': _norm_crlf(r.get('exam_time')),
+        'created_at': _format_rfc3339_utc(r.get('created_at')),
+        'file_hash': str(file_hash or '').strip(),
+        'attachment_hashes': att_entries,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+    raw = (
+        raw.replace('<', '\\u003c')
+        .replace('>', '\\u003e')
+        .replace('&', '\\u0026')
+        .replace('\u2028', '\\u2028')
+        .replace('\u2029', '\\u2029')
+    )
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
 
 # 预存的 Fabric 联盟链链上固化基准哈希（不可篡改，同时兼容 REC202505* 与旧版 REC202609*）
 BASELINE_CHAIN_HASHES = {
@@ -913,15 +980,30 @@ def get_records():
                 LIMIT 200
             """)
             rows = cur.fetchall()
+            files_by_record = {}
+            if rows:
+                rec_ids = [int(r['id']) for r in rows if r.get('id') is not None]
+                if rec_ids:
+                    placeholders = ','.join(['%s'] * len(rec_ids))
+                    cur.execute(
+                        f"SELECT record_id, file_hash, ipfs_cid, file_name FROM medical_files WHERE record_id IN ({placeholders})",
+                        tuple(rec_ids),
+                    )
+                    for frow in cur.fetchall() or []:
+                        rid = int(frow['record_id'])
+                        files_by_record.setdefault(rid, []).append(frow)
     finally:
         conn.close()
 
     result = []
     for r in rows:
         file_hash = r.get('file_hash') or ''
-        curr_hash = compute_hash(r, file_hash)
-        chain_hash = load_chain_hash_from_ledger(r['record_no'], curr_hash)
-        is_tampered = (curr_hash != chain_hash)
+        curr_hash_v1 = compute_hash(r, file_hash)
+        curr_hash_v2 = compute_hash_v2(r, file_hash, files_by_record.get(int(r['id']), []))
+        chain_hash = load_chain_hash_from_ledger(r['record_no'], curr_hash_v2)
+        matched = (chain_hash == curr_hash_v2) or (chain_hash == curr_hash_v1)
+        curr_hash = curr_hash_v1 if (chain_hash == curr_hash_v1 and chain_hash != curr_hash_v2) else curr_hash_v2
+        is_tampered = bool(chain_hash) and (not matched)
         result.append({
             'id': r['id'],
             'record_no': r['record_no'],
@@ -996,42 +1078,18 @@ def rollback():
                 vals = [snap.get(col) for col in SNAPSHOT_FIELDS] + [target_id]
                 cur.execute(f'UPDATE medical_records SET {set_clause} WHERE id = %s', tuple(vals))
                 restored_from_snapshot = True
-            elif target.get('record_no') == 'REC202609001':
-                cur.execute("""
-                    UPDATE medical_records
-                    SET onset_time = %s, duration = %s, symptoms = %s, etiology = %s, treatment_plan = %s, vital_signs = %s, diagnosis = %s
-                    WHERE id = %s
-                """, (
-                    LEGACY_RECORD_1['onset_time'],
-                    LEGACY_RECORD_1['duration'],
-                    LEGACY_RECORD_1['symptoms'],
-                    LEGACY_RECORD_1['etiology'],
-                    LEGACY_RECORD_1['treatment_plan'],
-                    LEGACY_RECORD_1['vital_signs'],
-                    LEGACY_RECORD_1['diagnosis'],
-                    target_id,
-                ))
             else:
-                cur.execute("""
-                    UPDATE medical_records
-                    SET onset_time = %s, duration = %s, symptoms = %s, chief_complaint = %s, etiology = %s, treatment_plan = %s, diagnosis = %s
-                    WHERE id = %s
-                """, (
-                    ORIGINAL_RECORD_1['onset_time'],
-                    ORIGINAL_RECORD_1['duration'],
-                    ORIGINAL_RECORD_1['symptoms'],
-                    ORIGINAL_RECORD_1['chief_complaint'],
-                    ORIGINAL_RECORD_1['etiology'],
-                    ORIGINAL_RECORD_1['treatment_plan'],
-                    ORIGINAL_RECORD_1['diagnosis'],
-                    target_id,
-                ))
+                return jsonify({
+                    'code': 400,
+                    'ok': False,
+                    'error': f"未找到病历 #{target_id} ({target['record_no']}) 的演练前原始快照，已拒绝使用默认基准覆盖以免损坏真实病历数据",
+                    'message': f"未找到病历 #{target_id} ({target['record_no']}) 的演练前原始快照，已拒绝使用默认基准覆盖以免损坏真实病历数据",
+                }), 400
     finally:
         conn.close()
-    src_note = '动态攻击前快照' if restored_from_snapshot else '静态基准数据'
     return jsonify({
         'code': 200,
-        'message': f"✅ [ROLLBACK SUCCESS] 还原完成！已依据{src_note}将病历 #{target['id']} ({target['record_no']}) 重置为原始医疗数据！"
+        'message': f"✅ [ROLLBACK SUCCESS] 还原完成！已依据动态攻击前快照将病历 #{target['id']} ({target['record_no']}) 重置为原始医疗数据！"
     })
 
 @app.route('/api/custom_tamper', methods=['POST'])

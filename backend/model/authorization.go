@@ -85,6 +85,7 @@ type AccessRequest struct {
 	RecordHospitalName  string `gorm:"-" json:"record_hospital_name,omitempty"`
 	RecordEncounterType string `gorm:"-" json:"record_encounter_type,omitempty"`
 	RecordCreatedAt     string `gorm:"-" json:"record_created_at,omitempty"`
+	Deduplicated        bool   `gorm:"-" json:"deduplicated,omitempty"`
 }
 
 func (AccessRequest) TableName() string {

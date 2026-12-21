@@ -288,3 +288,13 @@ export interface CrossTargetPatient {
   age?: number
   [key: string]: unknown
 }
+
+/** AI 辅助诊断报告防篡改隔离元数据 (DOC-03) */
+export interface AIDiagnosticReportMeta {
+  post_verification_guard?: string
+  excluded_tampered_count?: number
+  excluded_tampered_records?: string[]
+  analysis_summary?: string
+  authorized_record_count?: number
+  [key: string]: unknown
+}

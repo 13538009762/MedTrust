@@ -103,4 +103,79 @@ describe('API client 401 handler', () => {
     const { ElMessage } = await import('element-plus')
     expect(ElMessage.error).toHaveBeenCalledTimes(2)
   })
+
+  it('clears auth, redirects to /login, and shows toast on 403 ACCOUNT_DISABLED', async () => {
+    const auth = useAuthStore()
+    auth.setAuth('disabled-jwt-token', {
+      id: 2,
+      user_no: 'DOC02',
+      username: 'doc_disabled',
+      real_name: '被封禁医生',
+      role: 'doctor',
+      hospital_id: 1,
+      department_id: 1,
+      status: 'NORMAL',
+    })
+
+    api.defaults.adapter = async (cfg) => {
+      throw new axios.AxiosError('Forbidden', 'ERR_BAD_REQUEST', cfg, undefined, {
+        status: 403,
+        statusText: 'Forbidden',
+        headers: {},
+        config: cfg,
+        data: {
+          code: 403,
+          message: '您的账号已被监管机构停用封禁，禁止继续执行系统操作',
+          data: { reason: 'ACCOUNT_DISABLED' },
+        },
+      })
+    }
+
+    await expect(api.get('/auth/profile')).rejects.toMatchObject({
+      code: 403,
+      data: { reason: 'ACCOUNT_DISABLED' },
+    })
+
+    expect(auth.token).toBe('')
+    expect(auth.user).toBeNull()
+    expect(sessionStorage.getItem('medtrust_token')).toBeNull()
+    expect(mockRouter.replace).toHaveBeenCalledWith('/login')
+    const { ElMessage } = await import('element-plus')
+    expect(ElMessage.error).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not clear auth or redirect on regular business 403', async () => {
+    const auth = useAuthStore()
+    auth.setAuth('active-doc-token', {
+      id: 3,
+      user_no: 'DOC03',
+      username: 'doc_active',
+      real_name: '正常医生',
+      role: 'doctor',
+      hospital_id: 1,
+      department_id: 1,
+      status: 'NORMAL',
+    })
+
+    api.defaults.adapter = async (cfg) => {
+      throw new axios.AxiosError('Forbidden', 'ERR_BAD_REQUEST', cfg, undefined, {
+        status: 403,
+        statusText: 'Forbidden',
+        headers: {},
+        config: cfg,
+        data: {
+          code: 403,
+          message: '无权调阅该跨院病历',
+          data: { action: 'NEED_BREAK_GLASS' },
+        },
+      })
+    }
+
+    await expect(api.get('/medical-records/99')).rejects.toMatchObject({ code: 403 })
+
+    expect(auth.token).toBe('active-doc-token')
+    expect(auth.user?.id).toBe(3)
+    expect(sessionStorage.getItem('medtrust_token')).toBe('active-doc-token')
+    expect(mockRouter.replace).not.toHaveBeenCalled()
+  })
 })

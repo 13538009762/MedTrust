@@ -430,3 +430,111 @@ func TestEmergency_Task6_AccessRequestAndKeyUnlockHardening(t *testing.T) {
 		t.Fatalf("【Task 6 漏洞】DB 审计日志 30s 内 5 次同患者子资源加载未去重为 1 次: count=%d err=%v", dedupCnt, dbErr)
 	}
 }
+
+func TestSUP02_PatientObjectionReopensClosedApprovedAndRevokes24hFollowup(t *testing.T) {
+	_, _ = config.LoadConfig("../config/config.yaml")
+	if _, err := repository.InitDB(); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	blockchain.InitBlockchainService(t.TempDir(), blockchain.FabricGatewayConfig{Mode: "local"})
+
+	ts := time.Now().UnixNano()
+	doc := model.User{
+		UserNo: fmt.Sprintf("DOC_S2_%d", ts), Username: fmt.Sprintf("doc_s2_%d", ts),
+		RealName: "破窗重开医生", Role: "doctor", HospitalID: 2, Status: "NORMAL",
+	}
+	pat := model.User{
+		UserNo: fmt.Sprintf("PAT_S2_%d", ts), Username: fmt.Sprintf("pat_s2_%d", ts),
+		RealName: "破窗重开患者", Role: "patient", Status: "NORMAL",
+	}
+	sup := model.User{
+		UserNo: fmt.Sprintf("SUP_S2_%d", ts), Username: fmt.Sprintf("sup_s2_%d", ts),
+		RealName: "破窗重开监管", Role: "supervisor", Status: "NORMAL",
+	}
+	for _, u := range []*model.User{&doc, &pat, &sup} {
+		if err := repository.DB.Create(u).Error; err != nil {
+			t.Fatalf("create user failed: %v", err)
+		}
+	}
+	rec := model.MedicalRecord{
+		RecordNo: fmt.Sprintf("REC_S2_%d", ts), PatientID: pat.ID, DoctorID: 1,
+		HospitalID: 1, DepartmentName: "心内科", Diagnosis: "SUP02测试", Status: "COMPLETED", CreatedAt: time.Now(),
+	}
+	if err := repository.DB.Create(&rec).Error; err != nil {
+		t.Fatalf("create rec failed: %v", err)
+	}
+	t.Cleanup(func() {
+		repository.DB.Where("patient_id = ?", pat.ID).Delete(&model.EmergencyAccessEvent{})
+		repository.DB.Where("patient_id = ?", pat.ID).Delete(&model.Authorization{})
+		repository.DB.Where("user_id IN ?", []uint64{doc.ID, pat.ID, sup.ID}).Delete(&model.AuditLog{})
+		repository.DB.Unscoped().Delete(&rec)
+		repository.DB.Unscoped().Delete(&doc)
+		repository.DB.Unscoped().Delete(&pat)
+		repository.DB.Unscoped().Delete(&sup)
+	})
+
+	// Subscribe supervisor SSE channel to assert emergency_reopened push
+	supCh := sse.Default.Subscribe(sup.ID)
+	defer sse.Default.Unsubscribe(sup.ID, supCh)
+
+	ev, err := service.DefaultEmergencyService.SubmitEmergencyAccess(doc.ID, rec.ID, "SHOCK", "急危重症抢救需调阅过敏与用药史", true)
+	if err != nil {
+		t.Fatalf("SubmitEmergencyAccess failed: %v", err)
+	}
+	// Supervisor closes as CLOSED_APPROVED while patient feedback is still PENDING
+	if err := service.DefaultEmergencyService.AuditEvent(sup.ID, ev.EventNo, "CLOSED_APPROVED", "先行合规结案", "NORMAL"); err != nil {
+		t.Fatalf("AuditEvent CLOSED_APPROVED failed: %v", err)
+	}
+	// Patient later submits OBJECTED -> must auto-reopen to UNDER_INVESTIGATION, revoke AUTH_EMG*, and push SSE
+	reason := "本人当日未在该院就诊，申请监管重开核查"
+	if err := service.DefaultEmergencyService.SubmitPatientFeedback(pat.ID, ev.EventNo, "OBJECTED", reason); err != nil {
+		t.Fatalf("SubmitPatientFeedback OBJECTED failed: %v", err)
+	}
+
+	var refreshedEv model.EmergencyAccessEvent
+	if err := repository.DB.Where("event_no = ?", ev.EventNo).First(&refreshedEv).Error; err != nil {
+		t.Fatalf("reload event failed: %v", err)
+	}
+	if refreshedEv.AuditStatus != "UNDER_INVESTIGATION" {
+		t.Fatalf("SUP-02 expected CLOSED_APPROVED -> UNDER_INVESTIGATION on OBJECTED, got %s", refreshedEv.AuditStatus)
+	}
+	if refreshedEv.PatientFeedback != "OBJECTED" {
+		t.Fatalf("expected patient_feedback=OBJECTED, got %s", refreshedEv.PatientFeedback)
+	}
+	var activeEmgCnt int64
+	repository.DB.Model(&model.Authorization{}).
+		Where("patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'", pat.ID, doc.ID, rec.ID).
+		Count(&activeEmgCnt)
+	if activeEmgCnt != 0 {
+		t.Fatalf("SUP-02 expected 24h AUTH_EMG* revoked on reopen, still found %d ACTIVE", activeEmgCnt)
+	}
+	if repository.DefaultEmergencyRepository.CountPendingAudits() == 0 {
+		t.Fatalf("expected CountPendingAudits to include reopened UNDER_INVESTIGATION event")
+	}
+
+	select {
+	case msg := <-supCh:
+		if msg.Type != "emergency_reopened" {
+			t.Fatalf("expected SSE type=emergency_reopened, got %s", msg.Type)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected emergency_reopened SSE notification sent to supervisor")
+	}
+
+	// SUP-03: LiftDoctorRestriction persists comment in audit_logs.reason
+	if err := repository.DefaultUserRepository.UpdateStatus(doc.ID, "RESTRICTED"); err != nil {
+		t.Fatalf("restrict doctor failed: %v", err)
+	}
+	liftReason := "经核查整改完成并考核合格，准予复权"
+	if err := service.DefaultEmergencyService.LiftDoctorRestriction(sup.ID, doc.ID, liftReason); err != nil {
+		t.Fatalf("LiftDoctorRestriction failed: %v", err)
+	}
+	var liftLog model.AuditLog
+	if err := repository.DB.Where("user_id = ? AND operation_type = 'UNRESTRICT_DOCTOR' AND target_id = ?", sup.ID, fmt.Sprintf("%d", doc.ID)).
+		Order("id desc").First(&liftLog).Error; err != nil {
+		t.Fatalf("expected UNRESTRICT_DOCTOR audit log persisted: %v", err)
+	}
+	if liftLog.Reason != liftReason {
+		t.Fatalf("SUP-03 expected audit_logs.reason=%q, got %q", liftReason, liftLog.Reason)
+	}
+}

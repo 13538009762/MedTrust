@@ -159,6 +159,16 @@ class TestAIAgentSecurity(unittest.TestCase):
         res_name = self.agent.run("查询患者林秀芝的病历", self.doctor_token)
         self.assertEqual(res_name["tool_called"], "query_patient_records(keyword='林秀芝')")
 
+        # 5b. 不带"患者"前缀的"查询林秀芝最近的检查记录"同样准确提取姓名
+        res_name_prefix = self.agent.run("查询林秀芝最近的检查记录", self.doctor_token)
+        self.assertEqual(res_name_prefix["tool_called"], "query_patient_records(keyword='林秀芝')")
+
+        # 5c. 监管待审核紧急访问事件路由
+        res_sup_emg = self.agent.run("查看待审核的紧急访问事件", self.supervisor_token)
+        self.assertEqual(res_sup_emg["tool_called"], "query_emergency_events(status='PENDING_AUDIT')")
+        self.assertEqual(res_sup_emg["tool_status"], "EXECUTED")
+        self.assertEqual(res_sup_emg["tool_trace"][0]["tool"], "query_emergency_events")
+
         # 6. 未提供病历 ID 时，核验不得静默默认 record_id=1
         res_missing_id = self.agent.run("核验病历完整性", self.doctor_token)
         self.assertEqual(res_missing_id["tool_called"], "NEED_PARAMETER")

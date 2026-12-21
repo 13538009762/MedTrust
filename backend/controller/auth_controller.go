@@ -47,6 +47,12 @@ func (ctrl *AuthController) GetCaptcha(c *gin.Context) {
 	})
 }
 
+func normalizeUserForResponse(u *model.User) {
+	if u != nil && !config.AppConfig.IsProduction() {
+		u.MustChangePwd = false
+	}
+}
+
 func (ctrl *AuthController) Login(c *gin.Context) {
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -72,9 +78,7 @@ func (ctrl *AuthController) Login(c *gin.Context) {
 
 	weakWarning := security.IsWeakPassword(req.Password)
 	// 在 demo 模式下不强制阻断改密，保障答辩演示与多角色无缝切换
-	if !config.AppConfig.IsProduction() && user != nil {
-		user.MustChangePwd = false
-	}
+	normalizeUserForResponse(user)
 
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
@@ -94,6 +98,7 @@ func (ctrl *AuthController) Profile(c *gin.Context) {
 		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "用户不存在"})
 		return
 	}
+	normalizeUserForResponse(user)
 	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "获取成功", Data: user})
 }
 
@@ -123,6 +128,7 @@ func (ctrl *AuthController) Register(c *gin.Context) {
 		return
 	}
 
+	normalizeUserForResponse(user)
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
 		Message: "患者健康档案账户建档注册成功，请使用新账号登录",
@@ -152,6 +158,7 @@ func (ctrl *AuthController) UpdateProfile(c *gin.Context) {
 		return
 	}
 
+	normalizeUserForResponse(user)
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
 		Message: "个人信息更新成功",
@@ -177,6 +184,7 @@ func (ctrl *AuthController) UpdateAvatar(c *gin.Context) {
 		return
 	}
 
+	normalizeUserForResponse(user)
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
 		Message: "头像更新成功",
@@ -185,7 +193,7 @@ func (ctrl *AuthController) UpdateAvatar(c *gin.Context) {
 }
 
 func (ctrl *AuthController) UploadAvatar(c *gin.Context) {
-	const maxAvatarBytes = 5 << 20
+	const maxAvatarBytes = 1536 * 1024
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAvatarBytes+(64<<10))
 	userID := c.GetUint64("user_id")
 	file, err := c.FormFile("avatar")
@@ -200,7 +208,7 @@ func (ctrl *AuthController) UploadAvatar(c *gin.Context) {
 	}()
 
 	if file.Size > maxAvatarBytes {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "头像文件大小不能超过 5MB"})
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "头像文件大小不能超过 1.5MB"})
 		return
 	}
 
@@ -221,7 +229,7 @@ func (ctrl *AuthController) UploadAvatar(c *gin.Context) {
 		return
 	}
 	if len(buf) > maxAvatarBytes {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "头像文件大小不能超过 5MB"})
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "头像文件大小不能超过 1.5MB"})
 		return
 	}
 
@@ -245,6 +253,7 @@ func (ctrl *AuthController) UploadAvatar(c *gin.Context) {
 		return
 	}
 
+	normalizeUserForResponse(user)
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
 		Message: "头像上传成功",
@@ -270,15 +279,26 @@ func (ctrl *AuthController) ChangePassword(c *gin.Context) {
 		return
 	}
 
-	if err := service.DefaultAuthService.ChangePasswordWithContext(userID, req.OldPassword, req.NewPassword, c.ClientIP(), c.Request.UserAgent()); err != nil {
+	updatedUser, err := service.DefaultAuthService.ChangePasswordWithContext(userID, req.OldPassword, req.NewPassword, c.ClientIP(), c.Request.UserAgent())
+	if err != nil {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 		return
 	}
 
+	newToken, err := middleware.GenerateToken(updatedUser)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "密码已修改，但续签会话令牌失败，请重新登录"})
+		return
+	}
+
+	normalizeUserForResponse(updatedUser)
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
 		Message: "密码修改成功，请牢记新密码",
-		Data:    nil,
+		Data: gin.H{
+			"token": newToken,
+			"user":  updatedUser,
+		},
 	})
 }
 
@@ -401,6 +421,10 @@ func (ctrl *AuthController) CreateSSETicket(c *gin.Context) {
 	ticket := hex.EncodeToString(ticketBytes)
 
 	// 结构化 JSON 序列化用户上下文，杜绝用户名/编号含分隔符引发字段注入，并记录签发纳秒时间戳用于改密即时吊销
+	ticketIatNs := time.Now().UnixNano()
+	if pwdChangedNs, ok := repository.GetPasswordChangedAtNs(userID); ok && pwdChangedNs > ticketIatNs {
+		ticketIatNs = pwdChangedNs
+	}
 	payloadBytes, err := json.Marshal(middleware.TicketPayload{
 		UserID:       userID,
 		UserNo:       userNo,
@@ -408,7 +432,7 @@ func (ctrl *AuthController) CreateSSETicket(c *gin.Context) {
 		Username:     username,
 		HospitalID:   hospitalID,
 		DepartmentID: departmentID,
-		IssuedAtNano: time.Now().UnixNano(),
+		IssuedAtNano: ticketIatNs,
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "序列化票据失败"})

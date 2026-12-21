@@ -427,6 +427,135 @@ class TestTask8_ThreeLayerDefenseAndHardening(unittest.TestCase):
         self.assertLessEqual(len(main_module._rate_limit_buckets), 8192)
         main_module._rate_limit_buckets.clear()
 
+    def test_technician_role_forbidden_at_api_agent_and_tool_layers(self):
+        from fastapi.testclient import TestClient
+        from unittest.mock import patch
+        import agent as agent_module
+        import main as main_module
+
+        # 1. Tool allowlist 必须显式包含 technician 且为空集（Fail-Closed）
+        self.assertIn("technician", tools.ROLE_TOOL_ALLOWLIST)
+        self.assertEqual(tools.ROLE_TOOL_ALLOWLIST["technician"], set())
+
+        tech_tok = _make_signed_jwt(
+            tools.MEDTRUST_JWT_SECRET,
+            {"user_id": 28, "role": "technician", "username": "tech_lab_a"},
+        )
+
+        # 2. Agent 层直接阻断 technician，禁止调用 LLM 或任何临床工具
+        ag = agent_module.MedTrustAgent()
+        res = ag.run("查询患者张三的历史病历", tech_tok, session_verified=True)
+        self.assertEqual(res.get("tool_status"), "RBAC_DENIED")
+
+        # 3. FastAPI 入口 /api/v1/ai/chat 必须返回 403 统一信封
+        client = TestClient(main_module.app)
+        with patch.object(main_module, "verify_session_with_gateway", return_value=(True, 200, "")):
+            resp = client.post(
+                "/api/v1/ai/chat",
+                json={"message": "查询患者张三的病历"},
+                headers={"Authorization": f"Bearer {tech_tok}"},
+            )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json().get("code"), 403)
+
+
+class TestP1Batch3_G06_EmergencyToolAndQuickPrompts(unittest.TestCase):
+    """P1-Batch 3 G-06 回归：紧急破窗事件 Tool、全部角色快捷词路由、姓名提取增强与 technician 隔离"""
+
+    def setUp(self):
+        self._saved_secret = tools.MEDTRUST_JWT_SECRET
+        tools.MEDTRUST_JWT_SECRET = "p1-b3-g06-test-secret"
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        tools.MEDTRUST_JWT_SECRET = self._saved_secret
+
+    def test_allowlist_and_role_isolation_for_emergency_events(self):
+        self.assertTrue(tools.is_tool_allowed_for_role("tool_query_emergency_events", "supervisor"))
+        self.assertTrue(tools.is_tool_allowed_for_role("tool_query_emergency_events", "admin"))
+        self.assertTrue(tools.is_tool_allowed_for_role("tool_query_emergency_events", "patient"))
+        self.assertFalse(tools.is_tool_allowed_for_role("tool_query_emergency_events", "doctor"))
+        self.assertFalse(tools.is_tool_allowed_for_role("tool_query_emergency_events", "technician"))
+
+    def test_builtin_quick_prompts_route_correctly(self):
+        from unittest.mock import MagicMock, patch
+        import agent as agent_module
+
+        importlib.reload(agent_module)
+        ag = agent_module.MedTrustAgent()
+
+        sup_tok = _make_signed_jwt(tools.MEDTRUST_JWT_SECRET, {"user_id": 2, "role": "supervisor", "username": "supervisor"})
+        pat_tok = _make_signed_jwt(tools.MEDTRUST_JWT_SECRET, {"user_id": 3, "role": "patient", "username": "pat_zhang"})
+        doc_tok = _make_signed_jwt(tools.MEDTRUST_JWT_SECRET, {"user_id": 4, "role": "doctor", "username": "doc_li"})
+        adm_tok = _make_signed_jwt(tools.MEDTRUST_JWT_SECRET, {"user_id": 1, "role": "admin", "username": "admin"})
+        tech_tok = _make_signed_jwt(tools.MEDTRUST_JWT_SECRET, {"user_id": 28, "role": "technician", "username": "tech_lab_a"})
+
+        fake_events_resp = MagicMock(status_code=200)
+        fake_events_resp.json.return_value = {
+            "code": 200,
+            "data": [
+                {
+                    "event_no": "EMG_20261220_001",
+                    "patient_name": "张伟",
+                    "doctor_name": "李明",
+                    "audit_status": "PENDING_AUDIT",
+                    "patient_feedback": "PENDING",
+                    "created_at": "2026-12-20T10:00:00Z",
+                }
+            ],
+        }
+        fake_records_resp = MagicMock(status_code=200)
+        fake_records_resp.json.return_value = {"code": 200, "data": []}
+        fake_audits_resp = MagicMock(status_code=200)
+        fake_audits_resp.json.return_value = {"code": 200, "data": []}
+
+        def _route_get(url, **kwargs):
+            if "/supervisor/emergency-events" in url:
+                return fake_events_resp
+            if "/medical-records" in url:
+                return fake_records_resp
+            return fake_audits_resp
+
+        with patch("requests.Session.get", side_effect=_route_get):
+            # 1. 监管：查看待审核的紧急访问事件
+            res_sup = ag.run("查看待审核的紧急访问事件", sup_tok, session_verified=True)
+            self.assertEqual(res_sup["tool_called"], "query_emergency_events(status='PENDING_AUDIT')")
+            self.assertEqual(res_sup["tool_status"], "EXECUTED")
+            self.assertIn("EMG_20261220_001", res_sup["reply"])
+
+            # 2. 患者：查看近期有没有紧急破窗调阅通知
+            res_pat = ag.run("查看近期有没有紧急破窗调阅通知", pat_tok, session_verified=True)
+            self.assertEqual(res_pat["tool_called"], "query_emergency_events(status='')")
+            self.assertEqual(res_pat["tool_status"], "EXECUTED")
+
+            # 3. 医生：查询本院近期接诊记录 -> keyword='' 不再误返 NEED_PARAMETER
+            res_doc_recent = ag.run("查询本院近期接诊记录", doc_tok, session_verified=True)
+            self.assertEqual(res_doc_recent["tool_called"], "query_patient_records(keyword='')")
+            self.assertEqual(res_doc_recent["tool_status"], "EXECUTED")
+
+            # 4. 医生：查询林秀芝最近的检查记录 -> 正确提取非硬编码姓名 '林秀芝'
+            res_doc_lin = ag.run("查询林秀芝最近的检查记录", doc_tok, session_verified=True)
+            self.assertEqual(res_doc_lin["tool_called"], "query_patient_records(keyword='林秀芝')")
+            self.assertEqual(res_doc_lin["tool_status"], "EXECUTED")
+
+            # 5. 医生：查询张三最近的检查记录
+            res_doc_zs = ag.run("查询张三最近的检查记录", doc_tok, session_verified=True)
+            self.assertEqual(res_doc_zs["tool_called"], "query_patient_records(keyword='张三')")
+            self.assertEqual(res_doc_zs["tool_status"], "EXECUTED")
+
+            # 6. 管理员：查看全网存证与风险概况
+            res_adm = ag.run("查看全网存证与风险概况", adm_tok, session_verified=True)
+            self.assertTrue(res_adm["tool_called"].startswith("analyze_audit_anomalies"))
+            self.assertEqual(res_adm["tool_status"], "EXECUTED")
+
+            # 7. 医生调用紧急访问事件查询被拦截
+            res_doc_emg = ag.run("查看待审核的紧急访问事件", doc_tok, session_verified=True)
+            self.assertEqual(res_doc_emg["tool_status"], "INTERCEPTED")
+
+            # 8. 医技角色严格拒绝
+            res_tech_emg = ag.run("查看待审核的紧急访问事件", tech_tok, session_verified=True)
+            self.assertEqual(res_tech_emg["tool_status"], "RBAC_DENIED")
+
 
 if __name__ == "__main__":
     unittest.main()

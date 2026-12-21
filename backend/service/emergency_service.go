@@ -10,6 +10,7 @@ import (
 
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/blockchain"
+	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
 )
 
@@ -28,6 +29,11 @@ var DefaultEmergencyService = &EmergencyService{}
 
 // SubmitEmergencyAccess 提交 Break-Glass 紧急访问申请并直接生成事件上链
 func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reason, desc string, confirmed bool, clientIP ...string) (*model.EmergencyAccessEvent, error) {
+	return s.SubmitEmergencyAccessWithBatch(doctorID, recordID, reason, desc, confirmed, "", clientIP...)
+}
+
+// SubmitEmergencyAccessWithBatch 提交 Break-Glass 紧急访问申请（支持可选 batchNo 标识同批次批量破窗）
+func (s *EmergencyService) SubmitEmergencyAccessWithBatch(doctorID, recordID uint64, reason, desc string, confirmed bool, batchNo string, clientIP ...string) (*model.EmergencyAccessEvent, error) {
 	ip := "SYSTEM_INTERNAL"
 	if len(clientIP) > 0 && clientIP[0] != "" {
 		ip = clientIP[0]
@@ -83,7 +89,7 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 	endTime := now.Add(24 * time.Hour)
 
 	// 上链存证 (WP-10: 失败自动登记补偿队列，而非硬失败中断急救流程)
-	txID, _, cErr := CommitAssetWithCompensation("EMERGENCY_ACCESS", eventNo, map[string]interface{}{
+	eventPayload := map[string]interface{}{
 		"event_no":    eventNo,
 		"doctor_id":   fmt.Sprintf("%d", doctorID),
 		"patient_id":  fmt.Sprintf("%d", record.PatientID),
@@ -93,7 +99,11 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 		"description": desc,
 		"timestamp":   now.Format(time.RFC3339),
 		"status":      "PENDING_AUDIT",
-	})
+	}
+	if batchNo != "" {
+		eventPayload["batch_no"] = batchNo
+	}
+	txID, _, cErr := CommitAssetWithCompensation("EMERGENCY_ACCESS", eventNo, eventPayload)
 	if cErr != nil {
 		// 修复 5：破窗事件已落库（急救不中断），但链上凭证缺失必须显式审计，禁止静默
 		AuditChainAnchoringPending(doctorID, "BREAK_GLASS_ANCHOR_PENDING", "EVENT", eventNo, doctor.HospitalID, cErr)
@@ -120,6 +130,7 @@ func (s *EmergencyService) SubmitEmergencyAccess(doctorID, recordID uint64, reas
 
 	event := model.EmergencyAccessEvent{
 		EventNo:          eventNo,
+		BatchNo:          batchNo,
 		DoctorID:         doctorID,
 		PatientID:        record.PatientID,
 		RecordID:         recordID,
@@ -197,6 +208,15 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 	}
 
 	var revokedAuths []model.Authorization
+	var targetEvents []model.EmergencyAccessEvent
+	var reopenedEvents []model.EmergencyAccessEvent
+	targetEvents = append(targetEvents, event)
+	if feedback == "OBJECTED" {
+		if siblings, sibErr := repository.DefaultEmergencyRepository.FindPendingFeedbackSiblings(event, now.Add(-24*time.Hour)); sibErr == nil && len(siblings) > 0 {
+			targetEvents = append(targetEvents, siblings...)
+		}
+	}
+
 	if err := repository.Transaction(func(tx *repository.TxRunner) error {
 		// 条件 CAS：仅允许从 PENDING（或空初态）迁移到终态 CONFIRMED/OBJECTED
 		rows, err := tx.Model(&model.EmergencyAccessEvent{}).
@@ -209,17 +229,65 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 			return fmt.Errorf("该紧急事件单已完成患者反馈或无权操作，终态不可修改")
 		}
 
-		// 若患者提出异议 (OBJECTED)，同一事务内立即收回关联的 24h 紧急授权记录并收集待上链撤销的 auth_no
+		// SUP-02: 若监管已提前合规结案 (CLOSED_APPROVED)，患者提出异议后自动重开为 UNDER_INVESTIGATION
+		if feedback == "OBJECTED" && event.AuditStatus == "CLOSED_APPROVED" {
+			if reRows, reErr := tx.Model(&model.EmergencyAccessEvent{}).
+				Where("event_no = ? AND patient_id = ? AND audit_status = 'CLOSED_APPROVED'", eventNo, patientID).
+				UpdatesRows(map[string]interface{}{
+					"audit_status": "UNDER_INVESTIGATION",
+					"updated_at":   now,
+				}); reErr != nil {
+				return fmt.Errorf("重开已结案紧急事件单失败: %w", reErr)
+			} else if reRows > 0 {
+				reopenedEvents = append(reopenedEvents, event)
+			}
+		}
+
+		// PAT-04: 患者提出异议 (OBJECTED) 时，整批级联标记同批次/24h内同医生-患者活跃破窗事件为 OBJECTED 并收回全部 AUTH_EMG*
 		if feedback == "OBJECTED" {
+			for i := 1; i < len(targetEvents); i++ {
+				sib := targetEvents[i]
+				sibUpdates := map[string]interface{}{
+					"patient_feedback": "OBJECTED",
+					"updated_at":       now,
+				}
+				if comment != "" {
+					sibUpdates["patient_comment"] = fmt.Sprintf("[同批级联异议自 %s] %s", eventNo, comment)
+				} else {
+					sibUpdates["patient_comment"] = fmt.Sprintf("[同批级联异议自 %s]", eventNo)
+				}
+				if _, sibErr := tx.Model(&model.EmergencyAccessEvent{}).
+					Where("event_no = ? AND patient_id = ? AND (patient_feedback = 'PENDING' OR patient_feedback = '')", sib.EventNo, patientID).
+					UpdatesRows(sibUpdates); sibErr != nil {
+					return fmt.Errorf("级联更新同批破窗事件 %s 失败: %w", sib.EventNo, sibErr)
+				}
+				if sib.AuditStatus == "CLOSED_APPROVED" {
+					if reRows, reErr := tx.Model(&model.EmergencyAccessEvent{}).
+						Where("event_no = ? AND patient_id = ? AND audit_status = 'CLOSED_APPROVED'", sib.EventNo, patientID).
+						UpdatesRows(map[string]interface{}{
+							"audit_status": "UNDER_INVESTIGATION",
+							"updated_at":   now,
+						}); reErr != nil {
+						return fmt.Errorf("重开同批已结案破窗事件 %s 失败: %w", sib.EventNo, reErr)
+					} else if reRows > 0 {
+						reopenedEvents = append(reopenedEvents, sib)
+					}
+				}
+			}
+
+			recordIDs := make([]uint64, 0, len(targetEvents))
+			for _, te := range targetEvents {
+				recordIDs = append(recordIDs, te.RecordID)
+			}
 			if activeEmgAuths, findErr := repository.DefaultAuthPolicyRepository.FindAuthorizationsByMultiField(
-				"patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
-				event.PatientID, event.DoctorID, event.RecordID,
+				"patient_id = ? AND auth_target_id = ? AND record_id IN (?) AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
+				event.PatientID, event.DoctorID, recordIDs,
 			); findErr == nil {
 				revokedAuths = activeEmgAuths
 			}
 			if err := tx.Model(&model.Authorization{}).
-				Where("patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
-					event.PatientID, event.DoctorID, event.RecordID).
+				Where("patient_id = ? AND auth_target_id = ? AND record_id IN (?) AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
+					event.PatientID, event.DoctorID, recordIDs).
 				Updates(map[string]interface{}{
 					"status":        "REVOKED",
 					"revoke_reason": "患者对破窗行为提出异议，紧急放行即时终止",
@@ -258,6 +326,55 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 		}
 	}
 
+	// SUP-02: 对从 CLOSED_APPROVED 自动重开的事件，上链留痕并实时 SSE 推送监管员
+	if len(reopenedEvents) > 0 {
+		supervisors, _ := repository.DefaultUserRepository.ListUsers("supervisor", "", 0)
+		reopenComment := strings.TrimSpace("[PATIENT_OBJECTED_REOPEN] " + comment)
+		for _, reEv := range reopenedEvents {
+			if blockchain.DefaultService != nil {
+				if _, _, cErr := CommitAssetWithCompensation("EMERGENCY_AUDIT", reEv.EventNo, map[string]interface{}{
+					"event_no":      reEv.EventNo,
+					"supervisor_id": "PATIENT_REOPEN_SYSTEM",
+					"audit_status":  "UNDER_INVESTIGATION",
+					"audit_comment": reopenComment,
+					"comment":       reopenComment,
+					"punishment":    "NONE",
+					"timestamp":     now.Format(time.RFC3339),
+				}); cErr != nil {
+					AuditChainAnchoringPending(patientID, "EMERGENCY_REOPEN_ANCHOR_PENDING", "EVENT", reEv.EventNo, reEv.TargetHospitalID, cErr)
+				}
+			}
+			DefaultAuditService.LogDetailed(AuditEntry{
+				UserID:        patientID,
+				OperationType: "EMERGENCY_REOPENED",
+				TargetType:    "EVENT",
+				TargetID:      reEv.EventNo,
+				HospitalID:    reEv.TargetHospitalID,
+				Result:        "SUCCESS",
+				RiskLevel:     "HIGH",
+				Source:        "WEB",
+				IPAddress:     ip,
+				Reason:        reopenComment,
+			})
+			for _, sup := range supervisors {
+				if sup.Status != "NORMAL" {
+					continue
+				}
+				sse.Default.Publish(sup.ID, sse.NotifyEvent{
+					Type:    "emergency_reopened",
+					Title:   "已结案破窗事件因患者异议自动重开",
+					Message: fmt.Sprintf("事件单 %s 原已合规结案，现患者提出异议已自动重开为待调查状态，24h 随访授权已同步阻断，请立即复核", reEv.EventNo),
+					Payload: map[string]interface{}{
+						"event_no":   reEv.EventNo,
+						"patient_id": patientID,
+						"doctor_id":  reEv.DoctorID,
+						"batch_no":   reEv.BatchNo,
+					},
+				})
+			}
+		}
+	}
+
 	DefaultAuditService.Log(patientID, "FEEDBACK", "EVENT", eventNo, event.TargetHospitalID, "SUCCESS", "LOW", ip)
 	return nil
 }
@@ -280,6 +397,12 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 	case "", "NORMAL", "RESTRICTED", "DISABLED":
 	default:
 		return fmt.Errorf("非法的阶梯惩戒措施: %s", punishment)
+	}
+	if auditStatus == "CLOSED_APPROVED" && punishment != "" && punishment != "NORMAL" {
+		return fmt.Errorf("合规结案 (CLOSED_APPROVED) 不得附加限制或停用惩戒措施")
+	}
+	if auditStatus == "UNDER_INVESTIGATION" && (punishment == "RESTRICTED" || punishment == "DISABLED") {
+		return fmt.Errorf("立案调查中 (UNDER_INVESTIGATION) 尚无最终违规结论，不得提前施加 RESTRICTED/DISABLED 惩戒")
 	}
 
 	eventPtr, emgErr := repository.DefaultEmergencyRepository.FindByEventNo(eventNo)
@@ -341,6 +464,19 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 		return err
 	}
 	repository.InvalidateUserStatus(event.DoctorID)
+	if punishment == "DISABLED" {
+		sse.Default.DisconnectUser(event.DoctorID)
+	} else if punishment == "RESTRICTED" {
+		sse.Default.Publish(event.DoctorID, sse.NotifyEvent{
+			Type:    "user_status_changed",
+			Title:   "账号执业状态已变更",
+			Message: "监管审核已将您的账号调整为 RESTRICTED 受限状态，请刷新查看最新权限",
+			Payload: map[string]interface{}{
+				"status":   "RESTRICTED",
+				"event_no": eventNo,
+			},
+		})
+	}
 
 	// 若裁定违规收回了紧急授权，同步 REVOKE_AUTH 上链
 	if blockchain.DefaultService != nil {
@@ -422,8 +558,27 @@ func (s *EmergencyService) LiftDoctorRestriction(supervisorID, doctorID uint64, 
 		return err
 	}
 	repository.InvalidateUserStatus(doctorID)
+	sse.Default.Publish(doctorID, sse.NotifyEvent{
+		Type:    "user_status_changed",
+		Title:   "账号执业状态已恢复",
+		Message: "监管机构已解除您的处罚限制，账号已恢复 NORMAL 正常执业状态",
+		Payload: map[string]interface{}{
+			"status": "NORMAL",
+		},
+	})
 
-	DefaultAuditService.Log(supervisorID, "UNRESTRICT_DOCTOR", "USER", fmt.Sprintf("%d", doctorID), doc.HospitalID, "SUCCESS", "LOW", ip)
+	DefaultAuditService.LogDetailed(AuditEntry{
+		UserID:        supervisorID,
+		OperationType: "UNRESTRICT_DOCTOR",
+		TargetType:    "USER",
+		TargetID:      fmt.Sprintf("%d", doctorID),
+		HospitalID:    doc.HospitalID,
+		Result:        "SUCCESS",
+		RiskLevel:     "LOW",
+		Source:        "WEB",
+		IPAddress:     ip,
+		Reason:        strings.TrimSpace(comment),
+	})
 	return nil
 }
 
@@ -443,14 +598,19 @@ func (s *EmergencyService) EvaluateRulePreScreenWithCount(event *model.Emergency
 	reasonUpper := strings.ToUpper(strings.TrimSpace(event.EmergencyReason))
 	descUpper := strings.ToUpper(strings.TrimSpace(event.Description))
 
-	// 判断是否为明确的危急重症指征 (COMA, SHOCK, CARDIAC_ARREST, RESCUE, CRITICAL, 昏迷, 休克, 骤停)
+	// 判断是否为明确的危急重症指征 (COMA, SHOCK, CARDIAC_ARREST, RESCUE, CRITICAL, EMERGENCY, POISONING, RESPIRATORY 等)
 	isCritical := strings.Contains(reasonUpper, "COMA") || strings.Contains(reasonUpper, "SHOCK") ||
 		strings.Contains(reasonUpper, "CARDIAC") || strings.Contains(reasonUpper, "ARREST") ||
 		strings.Contains(reasonUpper, "RESCUE") || strings.Contains(reasonUpper, "CRITICAL") ||
+		strings.Contains(reasonUpper, "EMERGENCY") || strings.Contains(reasonUpper, "POISONING") ||
+		strings.Contains(reasonUpper, "RESPIRATORY") ||
 		strings.Contains(reasonUpper, "昏迷") || strings.Contains(reasonUpper, "休克") ||
-		strings.Contains(reasonUpper, "呼吸衰竭") || strings.Contains(reasonUpper, "心跳骤停") ||
+		strings.Contains(reasonUpper, "中毒") || strings.Contains(reasonUpper, "呼吸衰竭") ||
+		strings.Contains(reasonUpper, "心跳骤停") ||
 		strings.Contains(descUpper, "抢救") || strings.Contains(descUpper, "意识丧失") ||
-		strings.Contains(descUpper, "心室颤动") || strings.Contains(descUpper, "大出血")
+		strings.Contains(descUpper, "心室颤动") || strings.Contains(descUpper, "大出血") ||
+		strings.Contains(descUpper, "中毒") || strings.Contains(descUpper, "呼吸衰竭") ||
+		strings.Contains(descUpper, "休克") || strings.Contains(descUpper, "昏迷")
 
 	// recentBursts 已由调用方预计算传入 (WP-13: 零 SQL 循环安全判定)
 
@@ -485,15 +645,34 @@ func (s *EmergencyService) GenerateAuditComparisonSummary(event *model.Emergency
 	}
 
 	patientClaim := event.PatientComment
-	if patientClaim == "" {
-		if event.PatientFeedback == "OBJECTED" {
-			patientClaim = "患者对本次紧急破窗调阅提出异议，声明就诊时段自身意识清醒未授权或未在该院急诊接受抢救。"
-		} else {
-			patientClaim = "患者暂未补充文字陈述（状态：等待知情核验）。"
+	var sb strings.Builder
+	if event.PatientFeedback == "CONFIRMED" {
+		if patientClaim == "" {
+			patientClaim = "患者已完成知情核验，确认本次紧急破窗调阅情况属实且无异议。"
 		}
+		sb.WriteString("【AI 医患核验陈述客观对比】\n")
+		sb.WriteString(fmt.Sprintf("• 【医生抢救陈述】：%s\n", docClaim))
+		sb.WriteString(fmt.Sprintf("• 【患者核验反馈】：%s\n", patientClaim))
+		sb.WriteString("• 【合规状态说明】：患者已确认无异议，请结合急诊病程与规则初筛结果进行合规归档或例行抽查。\n")
+		sb.WriteString("• 【监管裁决提示】：AI 严禁自动作出裁决或惩戒。请由监管人员复核后人工结案。")
+		return sb.String()
+	}
+	if event.PatientFeedback != "OBJECTED" {
+		if patientClaim == "" {
+			patientClaim = "患者暂未提交异议或确认反馈（状态：等待知情核验）。"
+		}
+		sb.WriteString("【AI 医患核验陈述客观对比】\n")
+		sb.WriteString(fmt.Sprintf("• 【医生抢救陈述】：%s\n", docClaim))
+		sb.WriteString(fmt.Sprintf("• 【患者当前状态】：%s\n", patientClaim))
+		sb.WriteString("• 【合规状态说明】：当前尚未收到患者异议申诉；若需先行合规结案，后续患者一旦提交异议系统将自动重开为立案调查。\n")
+		sb.WriteString("• 【监管裁决提示】：AI 严禁自动作出裁决或惩戒。请依据临床抢救证据链审慎决定是否等待患者反馈或先行结案。")
+		return sb.String()
 	}
 
-	var sb strings.Builder
+	if patientClaim == "" {
+		patientClaim = "患者对本次紧急破窗调阅提出异议，声明就诊时段自身意识清醒未授权或未在该院急诊接受抢救。"
+	}
+
 	sb.WriteString("【AI 医患陈述争议焦点客观对比】\n")
 	sb.WriteString(fmt.Sprintf("• 【医生抢救陈述】：%s\n", docClaim))
 	sb.WriteString(fmt.Sprintf("• 【患者异议申诉】：%s\n", patientClaim))

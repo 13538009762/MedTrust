@@ -196,4 +196,35 @@ describe('useSSE singleton lifecycle across child route disposal', () => {
       vi.useRealTimers()
     }
   })
+
+  it('stops reconnecting when SSE ticket endpoint rejects with 403 ACCOUNT_DISABLED', async () => {
+    vi.useFakeTimers()
+    try {
+      const { useSSE } = await import('../useSSE')
+      const scope = effectScope()
+      let sse!: ReturnType<typeof useSSE>
+      scope.run(() => {
+        sse = useSSE()
+      })
+
+      createSSETicketApiMock.mockRejectedValueOnce({
+        code: 403,
+        message: '您的账号已被监管机构停用封禁',
+        data: { reason: 'ACCOUNT_DISABLED' },
+      })
+
+      await sse.connect('jwt-token-123')
+      expect(createSSETicketApiMock).toHaveBeenCalledTimes(1)
+      expect(MockEventSource.instances).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(65000)
+      expect(createSSETicketApiMock).toHaveBeenCalledTimes(1)
+      expect(MockEventSource.instances).toHaveLength(0)
+
+      sse.disconnect()
+      scope.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -575,6 +575,16 @@
   background: #fef2f2;
 }
 
+.infection-card.is-caution {
+  border-left: 3px solid #d97706;
+  background: #fffbeb;
+}
+
+.infection-card.is-loading {
+  border-left: 3px solid #64748b;
+  background: #f8fafc;
+}
+
 .infect-danger-pill {
   font-size: 12px;
   background: #dc2626;
@@ -582,6 +592,26 @@
   padding: 2px 7px;
   border-radius: 4px;
   font-weight: 700;
+  white-space: nowrap;
+}
+
+.infect-caution-pill {
+  font-size: 12px;
+  background: #d97706;
+  color: #ffffff;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.infect-loading-pill {
+  font-size: 12px;
+  background: #64748b;
+  color: #ffffff;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -595,6 +625,26 @@
   font-size: 11px;
   color: #dc2626;
   margin-top: 3px;
+}
+
+.infect-caution-title {
+  color: #b45309;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.infect-caution-guide {
+  font-size: 11px;
+  color: #92400e;
+  margin-top: 3px;
+}
+
+.infect-loading-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #475569;
 }
 
 .infect-safe-box {

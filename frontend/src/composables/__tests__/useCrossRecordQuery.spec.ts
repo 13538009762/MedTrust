@@ -495,4 +495,40 @@ describe('useCrossRecordQuery transition & lifecycle optimization', () => {
 
     void q1
   })
+
+  it('DOC-06: queries by exact patient_id when navigated from encounter without stuffing masked id_card into keyword', async () => {
+    const route = createMockRoute('all')
+    route.query = {
+      patient_id: '42',
+      patient_name: '张伟',
+      scope: 'all',
+      from: 'encounter_create',
+    }
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+
+    expect(q.routePatientId.value).toBe(42)
+    expect(q.searchKeyword.value).toBe('')
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+
+    const firstCallParams = listRecordsApiMock.mock.calls[0]?.[0]
+    expect(firstCallParams).toMatchObject({
+      patient_id: 42,
+      keyword: '',
+    })
+
+    // Clearing target patient drops patient_id filter and refetches
+    vi.clearAllMocks()
+    listRecordsApiMock.mockResolvedValue({ code: 200, data: sampleRecords })
+    q.clearRoutePatient()
+    await flushMicrotasks()
+
+    expect(q.routePatientId.value).toBeUndefined()
+    const afterClearParams = listRecordsApiMock.mock.calls[0]?.[0]
+    expect(afterClearParams?.patient_id).toBeUndefined()
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
 })

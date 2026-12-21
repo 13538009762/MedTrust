@@ -179,11 +179,11 @@
               <span class="ml-2"><strong>区块高度：</strong><span class="mono text-emerald-700 font-bold">{{ record.block_height ? `#${record.block_height}` : '待同步' }}</span></span>
             </div>
             <div><strong>底层加密算法：</strong><span class="mono text-slate-700">AES-256-GCM (AAD 关联认证数据绑定)</span></div>
-            <div v-if="record.files && record.files.length">
-              <strong>IPFS 分布式存证 CID：</strong><code class="mono" style="word-break: break-all;">{{ record.files[0].ipfs_cid || '—' }}</code>
+            <div v-if="record.ipfs_cid || (record.files && record.files.length)">
+              <strong>IPFS 分布式存证 CID：</strong><code class="mono" style="word-break: break-all;">{{ record.ipfs_cid || record.files?.[record.files.length - 1]?.ipfs_cid || '—' }}</code>
             </div>
-            <div v-if="record.files && record.files.length">
-              <strong>原始数据 SHA-256 指纹：</strong><code class="mono" style="word-break: break-all;">{{ record.files[0].file_hash || '—' }}</code>
+            <div v-if="record.file_hash || (record.files && record.files.length)">
+              <strong>原始数据 SHA-256 指纹：</strong><code class="mono" style="word-break: break-all;">{{ record.file_hash || record.files?.[record.files.length - 1]?.file_hash || '—' }}</code>
             </div>
             <div class="text-xs text-emerald-700 mt-1">本病历经 Hyperledger Fabric 真实存证，数字签名抗抵赖、防篡改</div>
           </div>

@@ -81,12 +81,28 @@
 
     <!-- 诊断结果主体展示区 -->
     <div v-else-if="diagnosticResult" class="diagnostic-result-container">
+      <!-- DOC-03: 若存在链上防篡改核验异常病历，顶部强制展示红色隔离告警 -->
+      <el-alert
+        v-if="(diagnosticResult.excluded_tampered_count || 0) > 0"
+        type="error"
+        :closable="false"
+        show-icon
+        class="mb-3"
+        :title="`安全隔离提示：已自动剔除 ${diagnosticResult.excluded_tampered_count} 份链上篡改异常病历`"
+        :description="`以下病历因防篡改核验异常未纳入本次 SOAP 摘要与 AI 推理：${(diagnosticResult.excluded_tampered_records || []).join('、')}。请先在病历详情执行防篡改核验与链上恢复。`"
+      />
+
       <!-- 1. 综合诊断简述卡片 -->
       <div class="summary-hero-card">
         <div class="shc-header">
           <el-icon :size="20" color="#0369a1"><DocumentChecked /></el-icon>
           <span class="shc-title">跨院病历多维演进分析与 SOAP 结构化提炼</span>
-          <el-tag size="small" type="success" effect="light" class="ml-auto">
+          <el-tag
+            size="small"
+            :type="(diagnosticResult.excluded_tampered_count || 0) > 0 ? 'danger' : 'success'"
+            effect="light"
+            class="ml-auto"
+          >
             {{ verificationGuardLabel }}
           </el-tag>
         </div>

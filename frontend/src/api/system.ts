@@ -6,12 +6,28 @@ import type {
   Hospital,
   Department,
   User,
+  PagedUsersResp,
   CreateHospitalReq,
   UpdateHospitalReq,
   CreateDepartmentReq,
   UpdateDepartmentReq,
   CreateUserReq,
+  UpdateUserReq,
+  ResetPasswordReq,
 } from '@/types'
+
+export interface CreateUserResp {
+  user: User
+  temp_password?: string
+  notice?: string
+}
+
+export interface ResetUserPasswordResp {
+  user_id: number
+  username: string
+  temp_password?: string
+  notice?: string
+}
 
 export function getBlockchainStatusApi(config?: AxiosRequestConfig): Promise<ApiEnvelope<BlockchainStatus>> {
   return client.get('/system/blockchain/status', config)
@@ -50,12 +66,35 @@ export function deleteDepartmentApi(id: number): Promise<ApiEnvelope<unknown>> {
   return client.delete(`/system/departments/${id}`)
 }
 
-export function listUsersApi(): Promise<ApiEnvelope<User[]>> {
-  return client.get('/system/users')
+export interface ListUsersParams {
+  page?: number
+  page_size?: number
+  role?: string
+  status?: string
+  keyword?: string
 }
 
-export function createUserApi(data: CreateUserReq | Record<string, unknown>): Promise<ApiEnvelope<User>> {
+export function listUsersApi(params?: ListUsersParams): Promise<ApiEnvelope<User[] | PagedUsersResp>> {
+  return client.get('/system/users', params ? { params } : undefined)
+}
+
+export function createUserApi(data: CreateUserReq | Record<string, unknown>): Promise<ApiEnvelope<CreateUserResp>> {
   return client.post('/system/users', data)
+}
+
+export function updateUserApi(id: number | string, data: UpdateUserReq): Promise<ApiEnvelope<User>> {
+  return client.put(`/system/users/${id}`, data)
+}
+
+export function unlockUserApi(id: number | string): Promise<ApiEnvelope<unknown>> {
+  return client.post(`/system/users/${id}/unlock`)
+}
+
+export function resetUserPasswordApi(
+  id: number | string,
+  data?: ResetPasswordReq
+): Promise<ApiEnvelope<ResetUserPasswordResp>> {
+  return client.post(`/system/users/${id}/reset-password`, data ?? {})
 }
 
 export function updateUserStatusApi(id: number, status: string): Promise<ApiEnvelope<unknown>> {

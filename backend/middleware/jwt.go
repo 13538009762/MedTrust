@@ -76,6 +76,10 @@ func isMustChangePassword(userID uint64, claimFlag bool) bool {
 	return claimFlag
 }
 
+func isDisabledUserAllowedEndpoint(method, path string) bool {
+	return method == http.MethodPost && path == "/api/v1/auth/logout"
+}
+
 func isPasswordChangeAllowedEndpoint(method, path string) bool {
 	if method == http.MethodPut && path == "/api/v1/auth/password" {
 		return true
@@ -134,6 +138,10 @@ func isTokenRevokedByPasswordChange(userID uint64, claims *CustomClaims) bool {
 
 func GenerateToken(u *model.User) (string, error) {
 	now := time.Now()
+	iatNs := now.UnixNano()
+	if u != nil && u.PasswordChangedAtNs > iatNs {
+		iatNs = u.PasswordChangedAtNs
+	}
 	expire := now.Add(time.Duration(config.AppConfig.Server.JWTExpireHours) * time.Hour)
 	claims := CustomClaims{
 		UserID:        u.ID,
@@ -143,7 +151,7 @@ func GenerateToken(u *model.User) (string, error) {
 		HospitalID:    u.HospitalID,
 		DepartmentID:  u.DepartmentID,
 		MustChangePwd: u.MustChangePwd,
-		IssuedAtNano:  now.UnixNano(),
+		IssuedAtNano:  iatNs,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expire),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -181,6 +189,7 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 						c.AbortWithStatusJSON(http.StatusForbidden, model.Response{
 							Code:    403,
 							Message: "您的账号已被监管机构停用封禁，禁止继续执行系统操作",
+							Data:    gin.H{"reason": "ACCOUNT_DISABLED"},
 						})
 						return
 					}
@@ -283,10 +292,11 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 		}
 
 		// 实时核验账号状态 (通过 Redis / MemoryCache 高频削峰，仅在缓存未命中时回源 MySQL)
-		if isUserDisabled(claims.UserID) {
+		if isUserDisabled(claims.UserID) && !isDisabledUserAllowedEndpoint(c.Request.Method, c.Request.URL.Path) {
 			c.AbortWithStatusJSON(http.StatusForbidden, model.Response{
 				Code:    403,
 				Message: "您的账号已被监管机构停用封禁，禁止继续执行系统操作",
+				Data:    gin.H{"reason": "ACCOUNT_DISABLED"},
 			})
 			return
 		}

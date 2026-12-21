@@ -62,8 +62,9 @@ export function batchConsentRequestApi(data: BatchAccessRequestReq | Record<stri
   return client.post('/access/batch-consent', data)
 }
 
-export function approveAccessRequestApi(id: number): Promise<ApiEnvelope<unknown>> {
-  return client.post(`/access/requests/${id}/approve`)
+export function approveAccessRequestApi(id: number, days?: number): Promise<ApiEnvelope<unknown>> {
+  const payload = typeof days === 'number' && Number.isFinite(days) ? { days } : undefined
+  return client.post(`/access/requests/${id}/approve`, payload)
 }
 
 export function rejectAccessRequestApi(id: number): Promise<ApiEnvelope<unknown>> {

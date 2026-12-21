@@ -210,7 +210,9 @@ type DiagnosticAssistResult struct {
 	SOAPSummary            SOAPSummaryDTO              `json:"soap_summary"`
 	HiddenAllergyClues     []HiddenClueDTO             `json:"hidden_allergy_clues"`
 	SemanticContradictions []SemanticContradictionDTO  `json:"semantic_contradictions"`
-	PostVerificationGuard  string                      `json:"post_verification_guard"`
+	PostVerificationGuard   string                      `json:"post_verification_guard"`
+	ExcludedTamperedCount   int                         `json:"excluded_tampered_count,omitempty"`
+	ExcludedTamperedRecords []string                    `json:"excluded_tampered_records,omitempty"`
 	TimelineCorrelation    []TimelineCorrelationItem   `json:"timeline_correlation"`
 	SymptomCorrelation     SymptomCorrelationDetail    `json:"symptom_correlation"`
 	MedicationCorrelation  MedicationCorrelationDetail `json:"medication_correlation"`

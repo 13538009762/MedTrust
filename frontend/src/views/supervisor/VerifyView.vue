@@ -10,7 +10,16 @@
     <!-- 选择核验记录与演练操作栏 -->
     <el-card shadow="hover" class="box-card mb-4">
       <div class="verify-bar">
-        <el-select v-model="selectedRecordId" filterable placeholder="搜索或选择需要核验的病历档案" style="width: min(380px, 100%);">
+        <el-select
+          v-model="selectedRecordId"
+          filterable
+          remote
+          reserve-keyword
+          :remote-method="searchRecordsRemote"
+          :loading="searchingRecords"
+          placeholder="搜索病历单号、患者姓名或选择档案"
+          style="width: min(380px, 100%);"
+        >
           <el-option
             v-for="r in records"
             :key="r.id"
@@ -28,7 +37,14 @@
         >
           查看区块链原始存证 (Raw Asset)
         </el-button>
-        <el-button type="danger" plain :loading="tampering" :disabled="!selectedRecordId" @click="simulateTamper">
+        <el-button
+          type="danger"
+          plain
+          :loading="tampering"
+          :disabled="!canSimulateTamper"
+          :title="canSimulateTamper ? '向已完成终诊上链病历注入可逆模拟篡改' : '仅已完成终诊归档且已上链存证的病历允许模拟篡改演练'"
+          @click="simulateTamper"
+        >
           模拟数据库篡改 (演练)
         </el-button>
         <el-button v-if="hasTampered" type="success" :loading="restoring" @click="restoreTamper">
@@ -39,14 +55,20 @@
 
     <!-- 核验结论看板 -->
     <el-card v-if="verifyResult" shadow="hover" class="box-card mb-4">
-      <div class="result-badge" :class="verifyResult.verified ? 'verified-bg' : 'tampered-bg'">
+      <div class="result-badge" :class="verifyResult.verified ? 'verified-bg' : (isResultTampered ? 'tampered-bg' : 'pending-bg')">
         <el-icon :size="48" class="result-icon">
           <CircleCheck v-if="verifyResult.verified" />
           <CircleClose v-else />
         </el-icon>
         <div class="result-info">
           <div class="result-title">
-            {{ verifyResult.verified ? 'VERIFIED · 数据真实完整 (区块链存证一致)' : 'TAMPER_ALERT · 检测到数据完整性哈希不匹配 (已被恶意篡改)' }}
+            {{
+              verifyResult.verified
+                ? 'VERIFIED · 数据真实完整 (区块链存证一致)'
+                : isResultTampered
+                  ? 'TAMPER_ALERT · 检测到数据完整性哈希不匹配 (已被恶意篡改)'
+                  : 'UNVERIFIED · 暂未完成链上验真 (待同步或存储节点不可达)'
+            }}
           </div>
           <p class="result-desc">{{ verifyResult.message }}</p>
         </div>
@@ -146,6 +168,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
@@ -153,12 +176,15 @@ import HashCapsule from '@/components/common/HashCapsule.vue'
 import TrustedFlowTimeline from '../../components/TrustedFlowTimeline.vue'
 import {
   listRecordsApi,
+  getRecordDetailApi,
   verifyRecordApi,
   simulateTamperRecordApi,
   restoreRecordApi
 } from '../../api'
 
+const route = useRoute()
 const records = ref<any[]>([])
+const searchingRecords = ref(false)
 const selectedRecordId = ref<number | null>(null)
 const verifying = ref(false)
 const tampering = ref(false)
@@ -172,6 +198,14 @@ let isUnmounted = false
 
 const selectedRecord = computed(() => {
   return records.value.find(r => r.id === selectedRecordId.value) || null
+})
+
+const canSimulateTamper = computed(() => {
+  return Boolean(selectedRecord.value?.id && selectedRecord.value?.fabric_tx_id && selectedRecord.value?.status === 'COMPLETED')
+})
+
+const isResultTampered = computed(() => {
+  return Boolean(verifyResult.value && verifyResult.value.is_tampered === true)
 })
 
 // 切换待核验病历时立即使在途异步操作失效并清空上一条病历的核验结果与篡改标记，防止结果串档误恢复
@@ -258,14 +292,73 @@ async function copyRawJSON() {
   }
 }
 
+async function searchRecordsRemote(query: string) {
+  searchingRecords.value = true
+  try {
+    const res: any = await listRecordsApi({ keyword: query.trim(), page: 1, page_size: 50 })
+    if (isUnmounted) return
+    if (res.code === 200 && Array.isArray(res.data)) {
+      const current = selectedRecord.value
+      const next = [...res.data]
+      if (current && !next.some(r => r.id === current.id)) {
+        next.unshift(current)
+      }
+      records.value = next
+    }
+  } catch (err) {
+    console.error(err)
+  } finally {
+    searchingRecords.value = false
+  }
+}
+
 onMounted(async () => {
   isUnmounted = false
+  const queryRecordId = Number(route.query.record_id || 0)
+  const queryRecordNo = typeof route.query.record_no === 'string' ? route.query.record_no.trim() : ''
   try {
-    const res: any = await listRecordsApi()
+    const res: any = await listRecordsApi({ page: 1, page_size: 50 })
     if (isUnmounted) return
-    if (res.code === 200 && Array.isArray(res.data) && res.data.length) {
+    if (res.code === 200 && Array.isArray(res.data)) {
       records.value = res.data
-      selectedRecordId.value = res.data[0].id
+    }
+
+    if (queryRecordId > 0) {
+      let matched = records.value.find(r => r.id === queryRecordId)
+      if (!matched) {
+        try {
+          const detailRes: any = await getRecordDetailApi(queryRecordId)
+          if (detailRes?.code === 200 && detailRes.data) {
+            matched = detailRes.data
+            records.value = [matched, ...records.value]
+          }
+        } catch {}
+      }
+      if (matched) {
+        selectedRecordId.value = matched.id
+        await triggerVerify()
+        return
+      }
+    } else if (queryRecordNo) {
+      let matched = records.value.find(r => r.record_no === queryRecordNo)
+      if (!matched) {
+        const searchRes: any = await listRecordsApi({ keyword: queryRecordNo, page: 1, page_size: 20 })
+        if (searchRes?.code === 200 && Array.isArray(searchRes.data) && searchRes.data.length) {
+          matched = searchRes.data.find((r: any) => r.record_no === queryRecordNo) || searchRes.data[0]
+          if (!records.value.some(r => r.id === matched.id)) {
+            records.value = [matched, ...records.value]
+          }
+        }
+      }
+      if (matched) {
+        selectedRecordId.value = matched.id
+        await triggerVerify()
+        return
+      }
+    }
+
+    if (records.value.length > 0 && !selectedRecordId.value) {
+      selectedRecordId.value = records.value[0].id
     }
   } catch (err) {
     console.error(err)
@@ -287,11 +380,13 @@ async function triggerVerify() {
     if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
     if (res.code === 200) {
       verifyResult.value = res.data
-      hasTampered.value = !res.data.verified
+      hasTampered.value = Boolean(res.data.is_tampered)
       if (res.data.verified) {
         ElMessage.success('核验通过：IPFS 文件指纹与 Fabric 账本凭据完全一致！')
-      } else {
+      } else if (res.data.is_tampered) {
         ElMessage.error('核验失败：检测到病历已被篡改，系统已记录高危审计警报！')
+      } else {
+        ElMessage.warning(res.data.message || '该病历暂未完成链上最终验真')
       }
     }
   } catch (err: any) {
@@ -354,8 +449,12 @@ async function restoreTamper() {
     if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
     if (res.code === 200) {
       verifyResult.value = res.data
-      hasTampered.value = false
-      ElMessage.success('基准数据已恢复！重算 SHA-256 与 Fabric 链上指纹恢复一致，校验通过。')
+      hasTampered.value = Boolean(res.data?.is_tampered)
+      if (res.data?.verified) {
+        ElMessage.success('基准数据已恢复！重算 SHA-256 与 Fabric 链上指纹恢复一致，校验通过。')
+      } else {
+        ElMessage.warning(res.message || '已尝试恢复基准字段，但复验仍未通过，请核查详情')
+      }
     }
   } catch (err: any) {
     if (isUnmounted || seq !== verifyOpSeq) return
@@ -415,6 +514,11 @@ async function restoreTamper() {
   background: #fef2f2;
   border: 1px solid #fca5a5;
   color: #b91c1c;
+}
+.pending-bg {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
 }
 .result-icon {
   flex-shrink: 0;

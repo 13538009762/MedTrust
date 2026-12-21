@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -26,7 +27,16 @@ func (ctrl *SupervisorController) Overview(c *gin.Context) {
 	pendingAudits := repository.DefaultEmergencyRepository.CountPendingAudits()
 	totalLogs := repository.DefaultAuditRepository.CountTotal()
 
-	totalTx, blockHeight := blockchain.DefaultService.GetStats()
+	rawTotalTx, blockHeight := blockchain.DefaultService.GetStats()
+	totalTx := int64(rawTotalTx)
+	if dbTxCount, dbMaxBlock := repository.DefaultAuditRepository.GetBlockchainTxStats(); dbTxCount > totalTx || dbMaxBlock > blockHeight {
+		if dbTxCount > totalTx {
+			totalTx = dbTxCount
+		}
+		if dbMaxBlock > blockHeight {
+			blockHeight = dbMaxBlock
+		}
+	}
 
 	// 1. 统计不同机构病历占比
 	hospStats := repository.DefaultAuditRepository.GetHospStats()
@@ -37,14 +47,13 @@ func (ctrl *SupervisorController) Overview(c *gin.Context) {
 	// 3. 统计近7天全局流转量与风险拦截走势 (ECharts 折线/柱状图数据源)
 	trendList := repository.DefaultAuditRepository.GetThroughputTrends(7)
 
-	// 4. 统计防篡改核验通过率与拦截总量
-	// WP-12: 改用索引化 COUNT 查询（由单记录核验端点回写的 IntegrityStatus 持久化结论），
-	// 替代原 ListAllRecords + 全表 VerifyRecord 的 O(N) Fabric+IPFS 同步核验循环
+	// 4. 统计防篡改核验通过率与拦截总量 (SUP-09: 仅统计已锚定上链记录，不将未归档病历虚报为已验真)
 	tamperedCount := repository.DefaultMedicalRepository.CountIntegrityStatus("TAMPERED")
-	verifiedCount := totalRecords - tamperedCount
+	verifiedCount := repository.DefaultMedicalRepository.CountAnchoredVerified()
+	anchoredTotal := verifiedCount + tamperedCount
 	passRate := 100.0
-	if totalRecords > 0 {
-		passRate = float64(verifiedCount) / float64(totalRecords) * 100.0
+	if anchoredTotal > 0 {
+		passRate = float64(verifiedCount) / float64(anchoredTotal) * 100.0
 		if passRate < 0 {
 			passRate = 0
 		}
@@ -107,11 +116,18 @@ func (ctrl *SupervisorController) ListEmergencyEvents(c *gin.Context) {
 	recMap := loadRecordsBatch(recordIDSet)
 	hospMap := loadHospitalsBatch(hospIDSet)
 
-	// Batch 2: 按医生分组时间排序后双指针滑窗，在 O(N log N) 内计算每位医生在 [t-1h, t] 窗口期内的破窗次数
+	// Batch 2 + DOC-11: 按医生分组时间排序后双指针滑窗，在 O(N log N) 内计算每位医生在 [t-1h, t] 窗口期内的去重破窗突发次数
+	// 同批次 batch_no（或独立单次的 event_no）计为 1 次，防止单次抢救解锁同一患者 N 份病历误触发 >8 次高频告警
 	burstCountMap := make(map[int]int64, len(list)*2)
 	docEvents := make(map[uint64][]int)
 	for i := range list {
 		docEvents[list[i].DoctorID] = append(docEvents[list[i].DoctorID], i)
+	}
+	burstKey := func(ev *model.EmergencyAccessEvent) string {
+		if ev.BatchNo != "" {
+			return "B:" + ev.BatchNo
+		}
+		return "E:" + ev.EventNo
 	}
 	for _, indices := range docEvents {
 		sort.Slice(indices, func(a, b int) bool {
@@ -119,16 +135,24 @@ func (ctrl *SupervisorController) ListEmergencyEvents(c *gin.Context) {
 		})
 		left := 0
 		upper := 0
+		windowKeyCounts := make(map[string]int)
 		for pos := 0; pos < len(indices); pos++ {
 			curTime := list[indices[pos]].CreatedAt
 			windowStart := curTime.Add(-1 * time.Hour)
-			for left < len(indices) && list[indices[left]].CreatedAt.Before(windowStart) {
-				left++
-			}
 			for upper < len(indices) && !list[indices[upper]].CreatedAt.After(curTime) {
+				k := burstKey(&list[indices[upper]])
+				windowKeyCounts[k]++
 				upper++
 			}
-			burstCountMap[indices[pos]] = int64(upper - left)
+			for left < upper && list[indices[left]].CreatedAt.Before(windowStart) {
+				k := burstKey(&list[indices[left]])
+				windowKeyCounts[k]--
+				if windowKeyCounts[k] <= 0 {
+					delete(windowKeyCounts, k)
+				}
+				left++
+			}
+			burstCountMap[indices[pos]] = int64(len(windowKeyCounts))
 		}
 	}
 
@@ -149,14 +173,15 @@ func (ctrl *SupervisorController) ListEmergencyEvents(c *gin.Context) {
 			list[i].TargetHospitalName = h2.Name
 		}
 
-		// 第一道关卡：Go 纯代码客观合理性初筛 (WP-13: 内存预计算 burst 次数，零 SQL)
-		code, desc := service.DefaultEmergencyService.EvaluateRulePreScreenWithCount(&list[i], burstCountMap[i])
-		list[i].RulePreScreen = code
-		list[i].RulePreScreenDesc = desc
+		// 第一道关卡：Go 纯代码客观合理性初筛；SUP-09: 对患者角色隐藏内部监管风控与惩戒建议，且仅在患者真实异议时生成争议对比摘要
+		if role != "patient" {
+			code, desc := service.DefaultEmergencyService.EvaluateRulePreScreenWithCount(&list[i], burstCountMap[i])
+			list[i].RulePreScreen = code
+			list[i].RulePreScreenDesc = desc
 
-		// 第二道关卡：当触发异议或存疑时，生成 AI 医患陈述争议对比摘要
-		if list[i].PatientFeedback == "OBJECTED" || code == "RULE_WARN_SUSPICIOUS" {
-			list[i].AuditComparisonSummary = service.DefaultEmergencyService.GenerateAuditComparisonSummary(&list[i])
+			if list[i].PatientFeedback == "OBJECTED" {
+				list[i].AuditComparisonSummary = service.DefaultEmergencyService.GenerateAuditComparisonSummary(&list[i])
+			}
 		}
 	}
 
@@ -210,6 +235,10 @@ func (ctrl *SupervisorController) AuditEmergencyEvent(c *gin.Context) {
 func (ctrl *SupervisorController) ListAuditLogs(c *gin.Context) {
 	opType := c.Query("operation_type")
 	riskLevel := c.Query("risk_level")
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	pageStr := strings.TrimSpace(c.Query("page"))
+	pageSizeStr := strings.TrimSpace(c.Query("page_size"))
+	hasPagination := pageStr != "" || pageSizeStr != ""
 	currentUserID := c.GetUint64("user_id")
 	role := c.GetString("role")
 
@@ -256,7 +285,31 @@ func (ctrl *SupervisorController) ListAuditLogs(c *gin.Context) {
 		}
 	}
 
-	list, _ := repository.DefaultAuditRepository.ListAuditLogsWithFilter(opType, riskLevel, filter, 100)
+	var list []model.AuditLog
+	var total int64
+	var page, pageSize int
+	var err error
+	if hasPagination {
+		page, _ = strconv.Atoi(pageStr)
+		if page < 1 {
+			page = 1
+		}
+		pageSize, _ = strconv.Atoi(pageSizeStr)
+		if pageSize <= 0 {
+			pageSize = 20
+		} else if pageSize > 200 {
+			pageSize = 200
+		}
+		list, total, err = repository.DefaultAuditRepository.ListAuditLogsPaged(opType, riskLevel, keyword, filter, page, pageSize)
+	} else if keyword != "" {
+		list, total, err = repository.DefaultAuditRepository.ListAuditLogsPaged(opType, riskLevel, keyword, filter, 1, 100)
+	} else {
+		list, err = repository.DefaultAuditRepository.ListAuditLogsWithFilter(opType, riskLevel, filter, 100)
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "查询审计日志失败: " + err.Error()})
+		return
+	}
 
 	if len(list) > 0 {
 		userIDs := make([]uint64, 0, len(list))
@@ -283,6 +336,19 @@ func (ctrl *SupervisorController) ListAuditLogs(c *gin.Context) {
 		}
 	}
 
+	if hasPagination {
+		c.JSON(http.StatusOK, model.Response{
+			Code:    200,
+			Message: "查询成功",
+			Data: gin.H{
+				"list":      list,
+				"total":     total,
+				"page":      page,
+				"page_size": pageSize,
+			},
+		})
+		return
+	}
 	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "查询成功", Data: list})
 }
 
@@ -345,7 +411,7 @@ func (ctrl *SupervisorController) VerifyRecord(c *gin.Context) {
 		}
 	}
 
-	res, err := service.DefaultVerificationService.Verify(recordID, c.ClientIP())
+	res, err := service.DefaultVerificationService.VerifyByActor(recordID, callerID, c.ClientIP())
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 		return
@@ -371,7 +437,7 @@ func (ctrl *SupervisorController) SimulateTamper(c *gin.Context) {
 		return
 	}
 	recordID, _ := strconv.ParseUint(c.Param("record_id"), 10, 64)
-	res, err := service.DefaultVerificationService.SimulateTamper(recordID, c.ClientIP())
+	res, err := service.DefaultVerificationService.SimulateTamperByActor(recordID, c.GetUint64("user_id"), c.ClientIP())
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 		return
@@ -395,14 +461,18 @@ func (ctrl *SupervisorController) RestoreTamperedRecord(c *gin.Context) {
 		return
 	}
 	recordID, _ := strconv.ParseUint(c.Param("record_id"), 10, 64)
-	res, err := service.DefaultVerificationService.RestoreTamperedRecord(recordID, c.ClientIP())
+	res, err := service.DefaultVerificationService.RestoreTamperedRecordByActor(recordID, c.GetUint64("user_id"), c.ClientIP())
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 		return
 	}
+	msg := "数据已成功一键恢复！重新计算哈希与 Fabric 链上指纹恢复一致，绿标通过！"
+	if res != nil && !res.Verified {
+		msg = "已尝试恢复基准字段，但复验仍未通过（可能存在外部工具篡改其他字段或附件），请核查详情"
+	}
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
-		Message: "数据已成功一键恢复！重新计算哈希与 Fabric 链上指纹恢复一致，绿标通过！",
+		Message: msg,
 		Data:    res,
 	})
 }

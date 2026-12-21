@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, onScopeDispose } from 'vue'
 import { onAuthCleared } from './auth'
 
 export type ClinicalSubTabKind = 'CREATE' | 'FINAL' | 'DETAIL' | 'CROSS_DETAIL'
@@ -27,21 +27,26 @@ export interface OpenSubTabPayload {
 
 export const MAX_SUB_TABS = 8
 
-let authClearHookRegistered = false
-
 export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
   const subTabs = ref<ClinicalSubTab[]>([])
   const activeSubTabId = ref<string | null>(null)
   const baseListHandlers = new Map<string, () => void>()
 
-  if (!authClearHookRegistered) {
-    authClearHookRegistered = true
-    onAuthCleared(() => {
-      subTabs.value = []
-      activeSubTabId.value = null
-      baseListHandlers.clear()
+  const unregisterAuthCleared = onAuthCleared(() => {
+    const toClose = [...subTabs.value]
+    subTabs.value = []
+    activeSubTabId.value = null
+    baseListHandlers.clear()
+    toClose.forEach((t) => {
+      try {
+        t.onClose?.()
+      } catch {}
     })
-  }
+  })
+
+  onScopeDispose(() => {
+    unregisterAuthCleared()
+  })
 
   function registerBaseListHandler(routeKey: string, handler: () => void): () => void {
     baseListHandlers.set(routeKey, handler)
@@ -67,6 +72,7 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
     }
 
     const nextTabs = [...subTabs.value]
+    let evicted: ClinicalSubTab | undefined
     // 超过上限时按 LRU 淘汰同路由下最早未激活的旧标签，避免无限叠加
     if (nextTabs.length >= MAX_SUB_TABS) {
       let evictIdx = -1
@@ -79,7 +85,7 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
         }
       }
       if (evictIdx === -1) evictIdx = 0
-      nextTabs.splice(evictIdx, 1)
+      ;[evicted] = nextTabs.splice(evictIdx, 1)
     }
 
     nextTabs.push({
@@ -88,6 +94,11 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
     })
     subTabs.value = nextTabs
     activeSubTabId.value = payload.id
+    if (evicted) {
+      try {
+        evicted.onClose?.()
+      } catch {}
+    }
   }
 
   function updateSubTabTitle(id: string, title: string, tooltip?: string): void {
@@ -166,11 +177,17 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
   }
 
   function clearRouteSubTabs(routeKey: string): void {
+    const toClose = subTabs.value.filter((t) => t.routeKey === routeKey)
     subTabs.value = subTabs.value.filter((t) => t.routeKey !== routeKey)
     const active = subTabs.value.find((t) => t.id === activeSubTabId.value)
     if (!active) {
       activeSubTabId.value = null
     }
+    toClose.forEach((t) => {
+      try {
+        t.onClose?.()
+      } catch {}
+    })
   }
 
   return {

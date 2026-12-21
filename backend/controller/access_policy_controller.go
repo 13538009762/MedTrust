@@ -58,9 +58,10 @@ func (ctrl *AccessController) SetRecordAccessPolicy(c *gin.Context) {
 }
 
 type BatchSetAccessPolicyDTO struct {
-	PolicyType   string `json:"policy_type" binding:"required"` // ALL_DOCTORS, HOSPITAL, DOCTOR, PRIVATE
-	AuthTargetID uint64 `json:"auth_target_id"`
-	Days         int    `json:"days"`
+	PolicyType           string `json:"policy_type" binding:"required"` // ALL_DOCTORS, HOSPITAL, DOCTOR, PRIVATE
+	AuthTargetID         uint64 `json:"auth_target_id"`
+	Days                 int    `json:"days"`
+	UnlockPrivateRecords bool   `json:"unlock_private_records"`
 }
 
 // BatchSetAccessPolicy 患者批量设置全部健康档案的访问共享权限
@@ -73,9 +74,10 @@ func (ctrl *AccessController) BatchSetAccessPolicy(c *gin.Context) {
 	}
 
 	result, err := service.DefaultAccessPolicyService.BatchSetAccessPolicy(serviceCtx(c), patientID, service.BatchSetAccessPolicyInput{
-		PolicyType:   req.PolicyType,
-		AuthTargetID: req.AuthTargetID,
-		Days:         req.Days,
+		PolicyType:           req.PolicyType,
+		AuthTargetID:         req.AuthTargetID,
+		Days:                 req.Days,
+		UnlockPrivateRecords: req.UnlockPrivateRecords,
 	})
 	if err != nil {
 		respondAccessPolicyError(c, err)
@@ -90,7 +92,17 @@ func (ctrl *AccessController) BatchSetAccessPolicy(c *gin.Context) {
 	}
 	service.DefaultAuditService.Log(patientID, result.AuditOp, "ALL_RECORDS", auditID, 0, "SUCCESS", "LOW", c.ClientIP())
 
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: result.Message, Data: result.Auth})
+	c.JSON(http.StatusOK, model.Response{
+		Code:    200,
+		Message: result.Message,
+		Data: gin.H{
+			"auth":                   result.Auth,
+			"affected_count":         result.AffectedCount,
+			"skipped_private_count":  result.SkippedPrivateCount,
+			"unlocked_private_count": result.UnlockedPrivateCount,
+			"locked_record_count":    result.LockedRecordCount,
+		},
+	})
 }
 
 // respondAccessPolicyError 依据领域错误类型映射 HTTP 状态码

@@ -1,6 +1,7 @@
 /**
  * 审计日志、区块链与系统看板监控模型定义
  */
+import type { User } from './user'
 
 export interface AuditLog {
   id: number
@@ -86,11 +87,20 @@ export interface AuthFunnelStats {
 
 export interface NotificationItem {
   id: number
+  biz_key?: string
   type: string
   title: string
   message: string
   created_at: string
   payload?: any
+}
+
+export interface PagedUsersResp {
+  list: User[]
+  total: number
+  page: number
+  page_size: number
+  role_counts?: Record<string, number>
 }
 
 export interface VerificationStageItem {
@@ -107,6 +117,9 @@ export interface VerificationResult {
   calculated_hash: string
   chain_hash: string
   verified: boolean
+  is_tampered?: boolean
+  tamper_reason?: string
+  sync_status?: string
   cid: string
   fabric_tx_id: string
   block_height: number

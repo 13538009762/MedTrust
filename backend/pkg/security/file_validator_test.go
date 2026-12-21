@@ -1,6 +1,7 @@
 package security
 
 import (
+	"encoding/base64"
 	"testing"
 )
 
@@ -98,5 +99,32 @@ func TestValidateMedicalFile_PositiveMagicAndActivePDFBlocking(t *testing.T) {
 		if err := ValidateMedicalFile(name+".pdf", payload); err == nil {
 			t.Fatalf("含危险活动载荷(%s)的 PDF 必须被拒绝，但校验通过", name)
 		}
+	}
+}
+
+func TestValidateAvatarDataURI_AcceptsRasterPNG_RejectsSVGAndOversize(t *testing.T) {
+	pngBytes := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 128)...)
+	validPNG := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	if err := ValidateAvatarDataURI(validPNG); err != nil {
+		t.Fatalf("合法栅格 PNG Data URI 应校验通过，实际错误: %v", err)
+	}
+
+	svgPayload := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	svgURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svgPayload)
+	if err := ValidateAvatarDataURI(svgURI); err == nil {
+		t.Fatalf("SVG Data URI 必须被拒绝")
+	}
+
+	// 完整 1.5MB PNG 二进制编码后的 Data URI 必须刚好被允许
+	exactLimitBytes := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 1536*1024-8)...)
+	exactLimitURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(exactLimitBytes)
+	if err := ValidateAvatarDataURI(exactLimitURI); err != nil {
+		t.Fatalf("完整 1.5MB PNG Data URI 应校验通过，实际错误: %v", err)
+	}
+
+	oversizeBytes := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 1536*1024+1024)...)
+	oversizeURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(oversizeBytes)
+	if err := ValidateAvatarDataURI(oversizeURI); err == nil {
+		t.Fatalf("超过 MaxAvatarDataURILength 的头像 Data URI 必须被拒绝")
 	}
 }

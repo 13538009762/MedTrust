@@ -27,7 +27,9 @@
         type="warning"
         show-icon
         :closable="false"
-        :description="`跨机构就诊调阅申请单已生成（单号：${riskDecisionReqNo || 'REQ20261014888'}），当前处于中风险受控状态。系统已实时推送通知，等待患者在个人端点击同意；或患者在诊室现场可输入 6 位专属调阅密钥即时解锁！`"
+        :description="riskDecisionReqNo
+          ? `跨机构就诊调阅申请单已生成（单号：${riskDecisionReqNo}），当前处于中风险受控状态。系统已实时推送通知，等待患者在个人端点击同意；或患者在诊室现场可输入 6 位专属调阅密钥即时解锁！`
+          : '当前调阅需经患者二次授权确认（仅风控预检，尚未产生申请单）。可由患者在诊室现场输入 6 位专属调阅密钥即时解锁，或在下方显式发起在线知情同意申请！'"
       />
       <el-alert
         v-else
@@ -244,7 +246,6 @@
                 <el-option label="7 天 (常规门诊)" :value="7" />
                 <el-option label="14 天 (两周疗程)" :value="14" />
                 <el-option label="30 天 (慢病随访)" :value="30" />
-                <el-option label="90 天 (长程康复)" :value="90" />
               </el-select>
             </el-form-item>
           </el-form>
@@ -278,6 +279,7 @@
               <el-option label="SHOCK - 多发创伤失血性休克，急需抢救手术" value="SHOCK" />
               <el-option label="EMERGENCY - 急危重症抢救生命关键期，急需用药与过敏史" value="EMERGENCY" />
               <el-option label="CRITICAL - 突发急性危重病多学科综合救治" value="CRITICAL" />
+              <el-option label="POISONING - 急性中毒 / 呼吸衰竭抢救" value="POISONING" />
               <el-option label="OTHER - 其他危及生命的特殊医学紧急场景" value="OTHER" />
             </el-select>
           </el-form-item>
@@ -286,7 +288,7 @@
               v-model="bgForm.description"
               type="textarea"
               :rows="3"
-              placeholder="请详细录入急救诊断情况、抢救必要性说明，此说明将直接作为不可篡改证据固化上链并推送卫健监管审查..."
+              placeholder="请详细录入急救诊断情况、抢救必要性说明（至少 15 字），此说明将直接作为不可篡改证据固化上链并推送卫健监管审查..."
             />
           </el-form-item>
           <el-form-item>
@@ -320,7 +322,7 @@
       <template v-else>
         <el-button
           type="danger"
-          :disabled="!bgForm.doctor_confirmed || bgForm.description.trim().length < 10 || restricted"
+          :disabled="!bgForm.doctor_confirmed || bgForm.description.trim().length < 15 || restricted"
           :loading="submittingBG"
           @click="$emit('submit-break-glass')"
         >

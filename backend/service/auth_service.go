@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,6 +23,11 @@ import (
 type AuthService struct{}
 
 var DefaultAuthService = &AuthService{}
+
+var (
+	reCNPhone  = regexp.MustCompile(`^1[3-9]\d{9}$`)
+	reCNIDCard = regexp.MustCompile(`^[1-9]\d{5}(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]$`)
+)
 
 // HashMedicalKey 使用患者专属编号作为盐值对调阅密钥执行 SHA-256 哈希（保留以兼容历史存量校验）
 func HashMedicalKey(key, userNo string) string {
@@ -274,6 +280,8 @@ func (s *AuthService) LoginWithContext(username, password, clientIP, userAgent s
 	if user.HospitalID > 0 {
 		if hosp, err := repository.DefaultHospitalRepository.FindByID(user.HospitalID); err == nil {
 			user.HospitalName = hosp.Name
+			st := hosp.Status
+			user.HospitalStatus = &st
 		}
 	}
 	if user.DepartmentID > 0 {
@@ -315,6 +323,8 @@ func (s *AuthService) GetProfile(userID uint64) (*model.User, error) {
 	if u.HospitalID > 0 {
 		if hosp, err := repository.DefaultHospitalRepository.FindByID(u.HospitalID); err == nil {
 			u.HospitalName = hosp.Name
+			st := hosp.Status
+			u.HospitalStatus = &st
 		}
 	}
 	if u.DepartmentID > 0 {
@@ -347,6 +357,14 @@ func (s *AuthService) RegisterPatientWithContext(username, password, realName, i
 	}
 	if realName == "" {
 		return nil, errors.New("请填写就诊人真实姓名")
+	}
+	phone = strings.TrimSpace(phone)
+	idCard = strings.TrimSpace(idCard)
+	if phone != "" && !reCNPhone.MatchString(phone) {
+		return nil, errors.New("手机号格式不正确，请输入合法的 11 位中国大陆手机号")
+	}
+	if idCard != "" && !reCNIDCard.MatchString(idCard) {
+		return nil, errors.New("身份证号格式不正确，请输入合法的 18 位居民身份证号码")
 	}
 
 	count := repository.DefaultUserRepository.CountByUsername(username)
@@ -427,11 +445,22 @@ func (s *AuthService) UpdateProfileWithContext(userID uint64, realName, phone, i
 		updates["real_name"] = realName
 		u.RealName = realName
 	}
+	phone = strings.TrimSpace(phone)
+	idCard = strings.TrimSpace(idCard)
 	if phone != "" {
+		if !reCNPhone.MatchString(phone) {
+			return nil, errors.New("手机号格式不正确，请输入合法的 11 位中国大陆手机号")
+		}
+		if phone != u.Phone && repository.DefaultUserRepository.UserExistsByPhone(phone, userID) {
+			return nil, errors.New("该联系电话已被其他账号占用")
+		}
 		updates["phone"] = phone
 		u.Phone = phone
 	}
 	if idCard != "" && idCard != u.IDCard {
+		if !reCNIDCard.MatchString(idCard) {
+			return nil, errors.New("身份证号格式不正确，请输入合法的 18 位居民身份证号码")
+		}
 		if repository.DefaultUserRepository.UserExistsByIDCard(idCard, userID) {
 			return nil, errors.New("该居民身份证号已被其他健康档案占用")
 		}
@@ -457,6 +486,8 @@ func (s *AuthService) UpdateProfileWithContext(userID uint64, realName, phone, i
 	if u.HospitalID > 0 {
 		if hosp, err := repository.DefaultHospitalRepository.FindByID(u.HospitalID); err == nil {
 			u.HospitalName = hosp.Name
+			st := hosp.Status
+			u.HospitalStatus = &st
 		}
 	}
 	if u.DepartmentID > 0 {
@@ -478,6 +509,10 @@ func (s *AuthService) UpdateProfileWithContext(userID uint64, realName, phone, i
 		IPAddress:     clientIP,
 		UserAgent:     userAgent,
 	})
+	u.HasMedicalKey = (strings.TrimSpace(u.MedicalKeyHash) != "" || strings.TrimSpace(u.MedicalKey) != "")
+	u.PasswordHash = ""
+	u.MedicalKey = ""
+	u.MedicalKeyHash = ""
 	return u, nil
 }
 
@@ -511,6 +546,8 @@ func (s *AuthService) UpdateAvatar(userID uint64, avatarData, clientIP, userAgen
 	if u.HospitalID > 0 {
 		if hosp, err := repository.DefaultHospitalRepository.FindByID(u.HospitalID); err == nil {
 			u.HospitalName = hosp.Name
+			st := hosp.Status
+			u.HospitalStatus = &st
 		}
 	}
 	if u.DepartmentID > 0 {
@@ -534,15 +571,20 @@ func (s *AuthService) UpdateAvatar(userID uint64, avatarData, clientIP, userAgen
 		UserAgent:     userAgent,
 	})
 
+	u.HasMedicalKey = (strings.TrimSpace(u.MedicalKeyHash) != "" || strings.TrimSpace(u.MedicalKey) != "")
+	u.PasswordHash = ""
+	u.MedicalKey = ""
+	u.MedicalKeyHash = ""
 	return u, nil
 }
 
 // ChangePassword 用户自主修改登录密码
 func (s *AuthService) ChangePassword(userID uint64, oldPassword, newPassword string) error {
-	return s.ChangePasswordWithContext(userID, oldPassword, newPassword, "SYSTEM_INTERNAL", "Internal")
+	_, err := s.ChangePasswordWithContext(userID, oldPassword, newPassword, "SYSTEM_INTERNAL", "Internal")
+	return err
 }
 
-func (s *AuthService) ChangePasswordWithContext(userID uint64, oldPassword, newPassword, clientIP, userAgent string) error {
+func (s *AuthService) ChangePasswordWithContext(userID uint64, oldPassword, newPassword, clientIP, userAgent string) (*model.User, error) {
 	if clientIP == "" {
 		clientIP = "UNKNOWN"
 	}
@@ -551,12 +593,12 @@ func (s *AuthService) ChangePasswordWithContext(userID uint64, oldPassword, newP
 	}
 
 	if err := security.ValidatePasswordStrength(newPassword); err != nil {
-		return err
+		return nil, err
 	}
 
 	u, err := repository.DefaultUserRepository.FindByID(userID)
 	if err != nil {
-		return errors.New("用户不存在")
+		return nil, errors.New("用户不存在")
 	}
 
 	// 严格校验原密码（坚决杜绝任何明文固定密码绕过漏洞）
@@ -575,29 +617,32 @@ func (s *AuthService) ChangePasswordWithContext(userID uint64, oldPassword, newP
 			IPAddress:     clientIP,
 			UserAgent:     userAgent,
 		})
-		return errors.New("原登录密码校验错误，请输入正确的当前密码")
+		return nil, errors.New("原登录密码校验错误，请输入正确的当前密码")
 	}
 
 	// 禁止新密码与当前密码相同（防止通过提交相同密码清空 MustChangePwd 强制改密标记）
 	if newPassword == oldPassword || strings.TrimSpace(newPassword) == strings.TrimSpace(oldPassword) ||
 		bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(newPassword)) == nil {
-		return errors.New("新密码不能与原密码相同，请设置新的强密码")
+		return nil, errors.New("新密码不能与原密码相同，请设置新的强密码")
 	}
 
 	newHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	now := time.Now()
 	nowNs := now.UnixNano()
+	if u.PasswordChangedAtNs >= nowNs {
+		nowNs = u.PasswordChangedAtNs + 1
+	}
 	if err := repository.DefaultUserRepository.UpdateUserFields(userID, map[string]interface{}{
 		"password_hash":          string(newHash),
 		"must_change_pwd":        false,
 		"password_changed_at_ns": nowNs,
 		"updated_at":             now,
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	repository.CachePasswordChangedAtNs(userID, nowNs, 24*time.Hour)
 	repository.CacheUserMustChangePwd(userID, false, 24*time.Hour)
@@ -617,7 +662,27 @@ func (s *AuthService) ChangePasswordWithContext(userID uint64, oldPassword, newP
 		IPAddress:     clientIP,
 		UserAgent:     userAgent,
 	})
-	return nil
+
+	u.MustChangePwd = false
+	u.PasswordChangedAtNs = nowNs
+	u.UpdatedAt = now
+	if u.HospitalID > 0 {
+		if hosp, hErr := repository.DefaultHospitalRepository.FindByID(u.HospitalID); hErr == nil {
+			u.HospitalName = hosp.Name
+			st := hosp.Status
+			u.HospitalStatus = &st
+		}
+	}
+	if u.DepartmentID > 0 {
+		if dept, dErr := repository.DefaultHospitalRepository.FindDepartmentByID(u.DepartmentID); dErr == nil {
+			u.DepartmentName = dept.Name
+		}
+	}
+	u.HasMedicalKey = (u.MedicalKeyHash != "" || u.MedicalKey != "")
+	u.PasswordHash = ""
+	u.MedicalKey = ""
+	u.MedicalKeyHash = ""
+	return u, nil
 }
 
 // UpdateMedicalKey 用户/患者修改跨院病历调阅专属密钥（用于现场调阅即时授权解锁）

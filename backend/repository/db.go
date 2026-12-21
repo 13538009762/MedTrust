@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 	"medtrust-backend/config"
 	"medtrust-backend/model"
@@ -34,6 +35,16 @@ func (t *TxRunner) Create(value interface{}) error {
 // Save 在事务内整体保存一条记录
 func (t *TxRunner) Save(value interface{}) error {
 	return t.db.Save(value).Error
+}
+
+// FirstForUpdate 在事务内按主键查询并施加排他行锁 (SELECT ... FOR UPDATE)
+func (t *TxRunner) FirstForUpdate(dest interface{}, id uint64) error {
+	return t.db.Clauses(clause.Locking{Strength: "UPDATE"}).First(dest, id).Error
+}
+
+// WhereFind 在事务内按条件查询记录列表（按主键升序返回，保证并发聚合顺序确定）
+func (t *TxRunner) WhereFind(dest interface{}, query interface{}, args ...interface{}) error {
+	return t.db.Where(query, args...).Order("id ASC").Find(dest).Error
 }
 
 // Model 在事务内指定目标表模型（批量更新场景）

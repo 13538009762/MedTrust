@@ -98,6 +98,22 @@ func (r *EmergencyRepository) FindPendingFeedbackEventsByPatient(patientID uint6
 	return emgs, err
 }
 
+// ListPendingAuditEvents G-08: 查询监管待审核或立案调查中的紧急破窗事件（供监管端离线/刷新后通知中心聚合）
+func (r *EmergencyRepository) ListPendingAuditEvents(limit int) ([]model.EmergencyAccessEvent, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	var emgs []model.EmergencyAccessEvent
+	err := DB.Where("audit_status IN ('PENDING_AUDIT', 'UNDER_INVESTIGATION')").
+		Order("updated_at desc, id desc").
+		Limit(limit).
+		Find(&emgs).Error
+	return emgs, err
+}
+
 func (r *EmergencyRepository) CountTotal() int64 {
 	if DB == nil {
 		return 0
@@ -112,7 +128,7 @@ func (r *EmergencyRepository) CountPendingAudits() int64 {
 		return 0
 	}
 	var count int64
-	DB.Model(&model.EmergencyAccessEvent{}).Where("audit_status = 'PENDING_AUDIT'").Count(&count)
+	DB.Model(&model.EmergencyAccessEvent{}).Where("audit_status IN ('PENDING_AUDIT', 'UNDER_INVESTIGATION')").Count(&count)
 	return count
 }
 
@@ -187,7 +203,7 @@ func (r *EmergencyRepository) FindRecentActiveEvent(doctorID, patientID, recordI
 	return &activeEvt, nil
 }
 
-// CountRecentBreakGlassBursts 统计某医生在窗口期内的破窗次数（用于 EvaluateRulePreScreen）
+// CountRecentBreakGlassBursts 统计某医生在窗口期内的破窗突发次数（DOC-11: 按 batch_no 去重，同一批次破窗 N 条病历仅记 1 次突发）
 func (r *EmergencyRepository) CountRecentBreakGlassBursts(doctorID uint64, eventTime time.Time) int64 {
 	if DB == nil {
 		return 0
@@ -195,8 +211,9 @@ func (r *EmergencyRepository) CountRecentBreakGlassBursts(doctorID uint64, event
 	var count int64
 	windowStart := eventTime.Add(-1 * time.Hour)
 	DB.Model(&model.EmergencyAccessEvent{}).
+		Select("COUNT(DISTINCT COALESCE(NULLIF(batch_no, ''), event_no))").
 		Where("doctor_id = ? AND created_at >= ? AND created_at <= ?", doctorID, windowStart, eventTime).
-		Count(&count)
+		Scan(&count)
 	return count
 }
 
@@ -251,5 +268,22 @@ func (r *EmergencyRepository) ListRecentActiveEmgs(userID uint64, windowStart ti
 		return list, errors.New("database not initialized")
 	}
 	err := DB.Where("doctor_id = ? AND created_at >= ? AND audit_status != 'CLOSED_VIOLATION' AND patient_feedback != 'OBJECTED'", userID, windowStart).Find(&list).Error
+	return list, err
+}
+
+// FindPendingFeedbackSiblings 查询同批次（或 24h 内同医生-患者）尚未反馈的关联破窗事件，供患者整批异议级联处置 (PAT-04)
+func (r *EmergencyRepository) FindPendingFeedbackSiblings(event model.EmergencyAccessEvent, windowStart time.Time) ([]model.EmergencyAccessEvent, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	var list []model.EmergencyAccessEvent
+	q := DB.Where("doctor_id = ? AND patient_id = ? AND event_no != ? AND (patient_feedback = 'PENDING' OR patient_feedback = '')",
+		event.DoctorID, event.PatientID, event.EventNo)
+	if event.BatchNo != "" {
+		q = q.Where("batch_no = ?", event.BatchNo)
+	} else {
+		q = q.Where("created_at >= ?", windowStart)
+	}
+	err := q.Find(&list).Error
 	return list, err
 }

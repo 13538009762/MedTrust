@@ -15,6 +15,7 @@ import (
 	"medtrust-backend/middleware"
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/crypto"
+	"medtrust-backend/pkg/ipfs"
 	"medtrust-backend/pkg/pdf"
 	"medtrust-backend/pkg/security"
 	"medtrust-backend/repository"
@@ -24,6 +25,20 @@ import (
 type MedicalController struct{}
 
 var DefaultMedicalController = &MedicalController{}
+
+func isCallerHospitalDisabled(userID, ctxHospID uint64) bool {
+	hospID := ctxHospID
+	if hospID == 0 && userID > 0 {
+		if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil && u != nil {
+			hospID = u.HospitalID
+		}
+	}
+	if hospID == 0 {
+		return false
+	}
+	hosp, err := repository.DefaultHospitalRepository.FindByID(hospID)
+	return err != nil || hosp == nil || hosp.Status == 0
+}
 
 func (ctrl *MedicalController) Upload(c *gin.Context) {
 	const maxUploadBytes = 50 << 20
@@ -125,6 +140,10 @@ func (ctrl *MedicalController) Upload(c *gin.Context) {
 		IdempotencyKey:   idempotencyKey,
 	})
 	if err != nil {
+		if errors.Is(err, service.ErrEncounterDoctorDisabled) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "所属医疗机构已停用或账号受限，暂停病历直传归档"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
 		return
 	}
@@ -171,6 +190,13 @@ func (ctrl *MedicalController) List(c *gin.Context) {
 		})
 		return
 	}
+	if role == "doctor" && isCallerHospitalDisabled(currentUserID, c.GetUint64("hospital_id")) {
+		c.JSON(http.StatusForbidden, model.Response{
+			Code:    403,
+			Message: "所属医疗机构已停用，暂停临床病历与患者目录调阅",
+		})
+		return
+	}
 	if role == "patient" {
 		patientID = currentUserID
 	}
@@ -206,20 +232,27 @@ func (ctrl *MedicalController) List(c *gin.Context) {
 
 func (ctrl *MedicalController) GetByID(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
-	rec, err := service.DefaultMedicalService.GetRecordByID(id)
+	currentUserID := c.GetUint64("user_id")
+	role := c.GetString("role")
+
+	rec, err := service.DefaultMedicalService.GetRecordByIDForCaller(id, currentUserID, role)
 	if err != nil {
 		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "记录不存在"})
 		return
 	}
 
-	currentUserID := c.GetUint64("user_id")
-	role := c.GetString("role")
-
-	// 1. 若当前用户角色为 admin：直接返回 403 Forbidden（管理员严禁查阅患者病历详情）
+	// 1. 若当前用户角色为 admin/technician：直接返回 403 Forbidden（职责隔离，禁止查阅患者临床病历详情）
 	if role == "admin" {
 		c.JSON(http.StatusForbidden, model.Response{
 			Code:    403,
 			Message: "权限拦截 (403 Forbidden): 系统管理权限与临床数据分离，管理员严禁查阅患者病历详情",
+		})
+		return
+	}
+	if role == "technician" {
+		c.JSON(http.StatusForbidden, model.Response{
+			Code:    403,
+			Message: "权限拦截 (403 Forbidden): 医技角色职责隔离，禁止查阅患者临床病历详情",
 		})
 		return
 	}
@@ -255,7 +288,9 @@ func (ctrl *MedicalController) GetByID(c *gin.Context) {
 		return
 	}
 
-	if role == "doctor" {
+	if role == "patient" {
+		service.DefaultMedicalService.EnrichRecordSharingForPatient(rec, currentUserID)
+	} else if role == "doctor" {
 		service.DefaultAccessEngine.RecordSuccessfulAccess(currentUserID, rec.PatientID)
 	} else if role == "supervisor" {
 		// 监管人员进行治理与审计核验，执行严格字段脱敏，分离治理权限与医疗数据查阅权限
@@ -291,6 +326,13 @@ func (ctrl *MedicalController) Download(c *gin.Context) {
 
 	currentUserID := c.GetUint64("user_id")
 	role := c.GetString("role")
+	if role == "technician" {
+		c.JSON(http.StatusForbidden, model.Response{
+			Code:    403,
+			Message: "权限拦截 (403 Forbidden): 医技角色职责隔离，禁止导出患者临床病历凭证",
+		})
+		return
+	}
 
 	// 统一由 DefaultAccessEngine.Evaluate 鉴权 (针对 patient 校验 IDOR，针对 admin/supervisor 校验下载禁令，针对 doctor 校验授权与风控)
 	decision, err := service.DefaultAccessEngine.Evaluate(service.AccessRequest{
@@ -417,7 +459,16 @@ func (ctrl *MedicalController) serveRecordAttestationPDF(c *gin.Context, current
 // ListPatients 供医生选择患者或通过姓名/手机号/身份证号检索患者
 func (ctrl *MedicalController) ListPatients(c *gin.Context) {
 	keyword := c.Query("keyword")
-	patients, err := service.DefaultMedicalService.ListPatients(keyword)
+	userID := c.GetUint64("user_id")
+	role := c.GetString("role")
+	if role == "doctor" && isCallerHospitalDisabled(userID, c.GetUint64("hospital_id")) {
+		c.JSON(http.StatusForbidden, model.Response{
+			Code:    403,
+			Message: "所属医疗机构已停用，暂停临床病历与患者目录调阅",
+		})
+		return
+	}
+	patients, err := service.DefaultMedicalService.ListPatientsForCaller(keyword, userID, role)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
 		return
@@ -438,6 +489,7 @@ func (ctrl *MedicalController) CreateEncounterInitial(c *gin.Context) {
 		return
 	}
 	p.DoctorID = doctorID
+	p.ClientIP = c.ClientIP()
 	if p.PatientID == 0 {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "缺少必要参数：患者ID"})
 		return
@@ -445,6 +497,14 @@ func (ctrl *MedicalController) CreateEncounterInitial(c *gin.Context) {
 
 	record, orders, err := service.DefaultMedicalService.CreateEncounterInitial(p)
 	if err != nil {
+		if errors.Is(err, service.ErrEncounterEmptyExamItems) {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
+			return
+		}
+		if errors.Is(err, service.ErrEncounterDoctorDisabled) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "所属医疗机构已停用或账号受限，暂停初诊接诊与开单"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
 		return
 	}
@@ -492,6 +552,8 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 	var hospitalID uint64
 	if role == "supervisor" {
 		hospitalID, _ = strconv.ParseUint(c.Query("hospital_id"), 10, 64)
+	} else if role == "patient" {
+		hospitalID = 0
 	} else {
 		hospitalID = userHospID
 		if hospitalID == 0 {
@@ -499,8 +561,23 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 				hospitalID = u.HospitalID
 			}
 		}
-		if role != "patient" && hospitalID == 0 {
+		if hospitalID == 0 {
 			respondError(c, http.StatusForbidden, 403, "权限不足：当前账号未绑定所属医疗机构，禁止调取检查申请单")
+			return
+		}
+	}
+
+	recordIDFilter, _ := strconv.ParseUint(c.Query("record_id"), 10, 64)
+
+	// TECH-03 / ADM-04: 校验医生/技师自身账号非停用状态及所属机构启用态
+	if role == "doctor" || role == "technician" {
+		caller, uErr := repository.DefaultUserRepository.FindByID(userID)
+		if uErr != nil || caller == nil || caller.Status == "DISABLED" {
+			respondError(c, http.StatusForbidden, 403, "账号已被停用或不存在，禁止调取检查申请单")
+			return
+		}
+		if hosp, hErr := repository.DefaultHospitalRepository.FindByID(hospitalID); hErr != nil || hosp == nil || hosp.Status == 0 {
+			respondError(c, http.StatusForbidden, 403, "所属医疗机构已停用，暂停医技检查单调阅")
 			return
 		}
 	}
@@ -510,6 +587,58 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
 		return
 	}
+	if recordIDFilter > 0 {
+		byRec := make([]model.MedicalExamOrder, 0, len(list))
+		for _, ord := range list {
+			if ord.RecordID == recordIDFilter {
+				byRec = append(byRec, ord)
+			}
+		}
+		list = byRec
+	}
+
+	// TECH-03: 医生按单份母病历严格执行 AccessEngine 鉴权（尊重 PRIVATE 锁 / DD-02 科室与职称 / RESTRICTED / 患者授权）
+	if role == "doctor" {
+		allowedList := make([]model.MedicalExamOrder, 0, len(list))
+		recDecisionCache := make(map[uint64]bool)
+		for _, ord := range list {
+			if ord.DoctorID == userID {
+				allowedList = append(allowedList, ord)
+				continue
+			}
+			if ord.RecordID == 0 {
+				continue
+			}
+			allowed, cached := recDecisionCache[ord.RecordID]
+			if !cached {
+				dec, dErr := service.DefaultAccessEngine.Evaluate(service.AccessRequest{
+					UserID:    userID,
+					Role:      "doctor",
+					PatientID: ord.PatientID,
+					RecordID:  ord.RecordID,
+					Action:    "VIEW",
+					DryRun:    true,
+				})
+				allowed = dErr == nil && dec != nil && dec.Allowed
+				recDecisionCache[ord.RecordID] = allowed
+			}
+			if allowed {
+				allowedList = append(allowedList, ord)
+			}
+		}
+		list = allowedList
+	}
+
+	// TECH-03: 医技角色遵循最小知情原则，清空非必要临床初诊细节
+	if role == "technician" {
+		for i := range list {
+			list[i].PatientChiefComplaint = ""
+			list[i].PatientInitialDiagnosis = ""
+			list[i].PatientDiagnosticBasis = ""
+			list[i].PatientVitalSigns = ""
+		}
+	}
+
 	// 监管员查阅检查单时脱敏临床诊断与检验结论明文，分离治理权限与临床数据查阅边界
 	if role == "supervisor" {
 		for i := range list {
@@ -533,10 +662,16 @@ func (ctrl *MedicalController) ProcessExamOrder(c *gin.Context) {
 	role := c.GetString("role")
 
 	userName := "检验科技师"
-	if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil && u.RealName != "" {
-		userName = u.RealName
+	effectiveRole := role
+	if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil {
+		if u.RealName != "" {
+			userName = u.RealName
+		}
 		if userHospID == 0 {
 			userHospID = u.HospitalID
+		}
+		if u.Role != "" {
+			effectiveRole = u.Role
 		}
 	}
 
@@ -547,13 +682,17 @@ func (ctrl *MedicalController) ProcessExamOrder(c *gin.Context) {
 		return
 	}
 	order := *orderPtr
-	if role != "doctor" || userHospID == 0 || order.HospitalID != userHospID {
+	if (effectiveRole != "doctor" && effectiveRole != "technician") || userHospID == 0 || order.HospitalID != userHospID {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限不足：医技中心仅可接单处理本院申请单，禁止跨机构越权操作"})
 		return
 	}
 
-	if err := service.DefaultMedicalService.ProcessExamOrder(orderID, userID, userName); err != nil {
-		if strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
+	if err := service.DefaultMedicalService.ProcessExamOrder(orderID, userID, userName, c.ClientIP()); err != nil {
+		if errors.Is(err, service.ErrEncounterDoctorDisabled) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "所属医疗机构已停用或账号受限，暂停医技接单操作"})
+			return
+		}
+		if errors.Is(err, service.ErrExamOrderAlreadyClaimed) || strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
 			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: err.Error()})
 			return
 		}
@@ -571,10 +710,16 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 	role := c.GetString("role")
 
 	userName := "检验科/影像中心主管"
-	if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil && u.RealName != "" {
-		userName = u.RealName
+	effectiveRole := role
+	if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil {
+		if u.RealName != "" {
+			userName = u.RealName
+		}
 		if userHospID == 0 {
 			userHospID = u.HospitalID
+		}
+		if u.Role != "" {
+			effectiveRole = u.Role
 		}
 	}
 
@@ -585,7 +730,7 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 		return
 	}
 	order := *orderPtr
-	if role != "doctor" || userHospID == 0 || order.HospitalID != userHospID {
+	if (effectiveRole != "doctor" && effectiveRole != "technician") || userHospID == 0 || order.HospitalID != userHospID {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限不足：医技中心仅可出具本院检查报告，禁止跨机构越权操作"})
 		return
 	}
@@ -643,9 +788,14 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 		FileType:       fileType,
 		FileData:       fileBytes,
 		FileTitle:      fileTitle,
+		ClientIP:       c.ClientIP(),
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
+		if errors.Is(err, service.ErrEncounterDoctorDisabled) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "所属医疗机构已停用或账号受限，暂停检查报告回传"})
+			return
+		}
+		if errors.Is(err, service.ErrEncounterAlreadyCompleted) || strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
 			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: err.Error()})
 			return
 		}
@@ -692,7 +842,7 @@ func (ctrl *MedicalController) CompleteEncounterFinal(c *gin.Context) {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: service.ErrEncounterForbidden.Error()})
 		return
 	}
-	if existing.Status == "COMPLETED" && existing.FabricTxID != "" {
+	if existing.Status == "COMPLETED" || existing.FabricTxID != "" {
 		c.JSON(http.StatusConflict, model.Response{Code: 409, Message: service.ErrEncounterAlreadyCompleted.Error()})
 		return
 	}
@@ -704,6 +854,7 @@ func (ctrl *MedicalController) CompleteEncounterFinal(c *gin.Context) {
 	}
 	p.RecordID = recordID
 	p.DoctorID = doctorID
+	p.ClientIP = c.ClientIP()
 
 	record, err := service.DefaultMedicalService.CompleteEncounterFinal(p)
 	if err != nil {
@@ -712,7 +863,7 @@ func (ctrl *MedicalController) CompleteEncounterFinal(c *gin.Context) {
 			c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: err.Error()})
 		case errors.Is(err, service.ErrEncounterForbidden), errors.Is(err, service.ErrEncounterDoctorDisabled):
 			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: err.Error()})
-		case errors.Is(err, service.ErrEncounterAlreadyCompleted):
+		case errors.Is(err, service.ErrEncounterAlreadyCompleted), errors.Is(err, service.ErrEncounterPendingExams):
 			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: err.Error()})
 		default:
 			c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
@@ -757,29 +908,64 @@ func (ctrl *MedicalController) retrieveAndDecryptMedicalFile(c *gin.Context, act
 		purpose = "FILE_DOWNLOAD"
 	}
 
-	decision, err := service.DefaultAccessEngine.Evaluate(service.AccessRequest{
-		UserID:      currentUserID,
-		Role:        role,
-		PatientID:   rec.PatientID,
-		RecordID:    rec.ID,
-		Action:      action,
-		Purpose:     purpose,
-		Source:      c.GetHeader("X-Source"),
-		IPAddress:   c.ClientIP(),
-		UserAgent:   c.Request.UserAgent(),
-		IsEmergency: false,
-	})
-	if err != nil || !decision.Allowed {
-		c.JSON(http.StatusForbidden, model.Response{
-			Code:    403,
-			Message: fmt.Sprintf("医疗附件调阅拦截 (403 Forbidden): %s", decision.Reason),
-			Data:    decision,
+	// 医技角色最小只读白名单（TECH-01）：仅允许查阅/下载本院且由本人承接回传的 MedicalExamOrder 关联附件并记审计日志
+	if role == "technician" {
+		techUser, uErr := repository.DefaultUserRepository.FindByID(currentUserID)
+		if uErr != nil || techUser == nil || techUser.Role != "technician" || techUser.Status == "DISABLED" || techUser.HospitalID == 0 {
+			service.DefaultAuditService.Log(currentUserID, "TECHNICIAN_FILE_DENIED", "MEDICAL_FILE", fmt.Sprintf("%d", file.ID), rec.HospitalID, "INTERCEPTED", "HIGH", c.ClientIP())
+			c.JSON(http.StatusForbidden, model.Response{
+				Code:    403,
+				Message: "医疗附件调阅拦截 (403 Forbidden): 医技账号身份或所属机构状态异常，拒绝访问",
+			})
+			return nil, nil, nil, "", fmt.Errorf("technician access denied")
+		}
+		if hosp, hErr := repository.DefaultHospitalRepository.FindByID(techUser.HospitalID); hErr != nil || hosp == nil || hosp.Status == 0 {
+			service.DefaultAuditService.Log(currentUserID, "TECHNICIAN_FILE_DENIED", "MEDICAL_FILE", fmt.Sprintf("%d", file.ID), techUser.HospitalID, "INTERCEPTED", "HIGH", c.ClientIP())
+			c.JSON(http.StatusForbidden, model.Response{
+				Code:    403,
+				Message: "所属医疗机构已停用，暂停医技附件查阅",
+			})
+			return nil, nil, nil, "", fmt.Errorf("technician hospital disabled")
+		}
+		owned, ownErr := repository.DefaultExamOrderRepository.HasTechnicianOwnedFile(currentUserID, techUser.HospitalID, rec.ID, file.IPFSCID)
+		if ownErr != nil || !owned {
+			service.DefaultAuditService.Log(currentUserID, "TECHNICIAN_FILE_DENIED", "MEDICAL_FILE", fmt.Sprintf("%d", file.ID), techUser.HospitalID, "INTERCEPTED", "HIGH", c.ClientIP())
+			c.JSON(http.StatusForbidden, model.Response{
+				Code:    403,
+				Message: "医疗附件调阅拦截 (403 Forbidden): 医技角色仅限查阅本院且由本人承接/回传的检查申请单关联附件",
+			})
+			return nil, nil, nil, "", fmt.Errorf("technician file whitelist denied")
+		}
+		auditAction := "TECHNICIAN_FILE_VIEW"
+		if action == "DOWNLOAD" {
+			auditAction = "TECHNICIAN_FILE_DOWNLOAD"
+		}
+		service.DefaultAuditService.Log(currentUserID, auditAction, "MEDICAL_FILE", fmt.Sprintf("%d", file.ID), techUser.HospitalID, "SUCCESS", "LOW", c.ClientIP())
+	} else {
+		decision, err := service.DefaultAccessEngine.Evaluate(service.AccessRequest{
+			UserID:      currentUserID,
+			Role:        role,
+			PatientID:   rec.PatientID,
+			RecordID:    rec.ID,
+			Action:      action,
+			Purpose:     purpose,
+			Source:      c.GetHeader("X-Source"),
+			IPAddress:   c.ClientIP(),
+			UserAgent:   c.Request.UserAgent(),
+			IsEmergency: false,
 		})
-		return nil, nil, nil, "", fmt.Errorf("access denied")
-	}
+		if err != nil || !decision.Allowed {
+			c.JSON(http.StatusForbidden, model.Response{
+				Code:    403,
+				Message: fmt.Sprintf("医疗附件调阅拦截 (403 Forbidden): %s", decision.Reason),
+				Data:    decision,
+			})
+			return nil, nil, nil, "", fmt.Errorf("access denied")
+		}
 
-	if role == "doctor" {
-		service.DefaultAccessEngine.RecordSuccessfulAccess(currentUserID, rec.PatientID)
+		if role == "doctor" {
+			service.DefaultAccessEngine.RecordSuccessfulAccess(currentUserID, rec.PatientID)
+		}
 	}
 
 	var plainData []byte
@@ -794,16 +980,23 @@ func (ctrl *MedicalController) retrieveAndDecryptMedicalFile(c *gin.Context, act
 				})
 				return nil, nil, nil, "", fmt.Errorf("attachment KEK mismatch: %w", decErr)
 			}
-			// 若已启用信封密钥或已成功拉取 IPFS 密文却验签/解密失败，严禁静默降级为仿真预览或重定向
-			if file.EncryptedDEK != "" || !strings.Contains(decErr.Error(), "从 IPFS 拉取密文失败") {
-				_ = repository.DefaultMedicalRepository.UpdateIntegrityStatus(rec.ID, "TAMPERED")
-				service.DefaultAuditService.Log(currentUserID, "FILE_INTEGRITY_FAILED", "RECORD", rec.RecordNo, rec.HospitalID, "INTERCEPTED", "HIGH", c.ClientIP())
-				c.JSON(http.StatusConflict, model.Response{
-					Code:    409,
-					Message: fmt.Sprintf("安全拦截：附件密文块拉取或 AES-256-GCM 认证标签校验失败，文件可能已遭篡改或损坏 (%v)", decErr),
+			// SUP-07: 区分 IPFS 存储暂不可达 (503，绝不标 TAMPERED) 与密文/DEK/GCM 篡改失败 (409，标 TAMPERED)
+			if errors.Is(decErr, ipfs.ErrIPFSNodeUnavailable) || strings.Contains(decErr.Error(), "从 IPFS 拉取密文失败") {
+				service.DefaultAuditService.Log(currentUserID, "FILE_STORAGE_UNAVAILABLE", "RECORD", rec.RecordNo, rec.HospitalID, "FAILED", "MEDIUM", c.ClientIP())
+				c.JSON(http.StatusServiceUnavailable, model.Response{
+					Code:    503,
+					Message: "IPFS 分布式存储节点暂时不可达，附件暂不可访问，请稍后重试；该病历未被判定为篡改",
 				})
-				return nil, nil, nil, "", fmt.Errorf("attachment integrity check failed: %w", decErr)
+				return nil, nil, nil, "", fmt.Errorf("ipfs unavailable: %w", decErr)
 			}
+			// 解密验签/DEK 解包/密文损坏均视为完整性受损，严禁静默降级为仿真预览或重定向
+			_ = repository.DefaultMedicalRepository.UpdateIntegrityStatus(rec.ID, "TAMPERED")
+			service.DefaultAuditService.Log(currentUserID, "FILE_INTEGRITY_FAILED", "RECORD", rec.RecordNo, rec.HospitalID, "INTERCEPTED", "HIGH", c.ClientIP())
+			c.JSON(http.StatusConflict, model.Response{
+				Code:    409,
+				Message: fmt.Sprintf("安全拦截：附件密文块拉取或 AES-256-GCM 认证标签校验失败，文件可能已遭篡改或损坏 (%v)", decErr),
+			})
+			return nil, nil, nil, "", fmt.Errorf("attachment integrity check failed: %w", decErr)
 		} else {
 			if file.FileHash != "" && decryptedHash != file.FileHash {
 				_ = repository.DefaultMedicalRepository.UpdateIntegrityStatus(rec.ID, "TAMPERED")
@@ -1132,6 +1325,16 @@ func (ctrl *MedicalController) GetRecordInfectionRisks(c *gin.Context) {
 		}
 	}
 
+	if role == "patient" && rec.PatientID == currentUserID && rec.PatientID > 0 {
+		alert, err := service.GetInfectionService().AnalyzePatientRisks(rec.PatientID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "排查病历传染病风险失败: " + err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, model.Response{Code: 200, Message: "success", Data: alert})
+		return
+	}
+
 	alert, err := service.GetInfectionService().AnalyzeRecordRisks(recordID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "排查病历传染病风险失败: " + err.Error()})
@@ -1183,6 +1386,10 @@ func (ctrl *MedicalController) DiagnosticAssist(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, service.ErrAIDiagnosticForbidden) {
 			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: err.Error()})
+			return
+		}
+		if errors.Is(err, service.ErrAIDiagnosticAllTampered) {
+			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: err.Error()})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "AI 辅助诊断执行失败: " + err.Error()})

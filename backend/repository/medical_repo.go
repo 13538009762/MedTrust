@@ -168,6 +168,18 @@ func (r *MedicalRepository) CountIntegrityStatus(status string) int64 {
 	return count
 }
 
+// CountAnchoredVerified SUP-09: 仅统计已锚定上链且校验通过的病历，避免将未归档草稿虚计为已验真
+func (r *MedicalRepository) CountAnchoredVerified() int64 {
+	if DB == nil {
+		return 0
+	}
+	var count int64
+	DB.Model(&model.MedicalRecord{}).
+		Where("fabric_tx_id != '' AND integrity_status = 'VERIFIED'").
+		Count(&count)
+	return count
+}
+
 func (r *MedicalRepository) ListAllRecords() ([]model.MedicalRecord, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
@@ -406,13 +418,13 @@ func (r *MedicalRepository) FindLatestByPatient(patientID uint64) (*model.Medica
 	return &rec, nil
 }
 
-// FindVitalsByPatientIDs 批量查询指定患者在有生命体征的最新病历
+// FindVitalsByPatientIDs 批量查询指定患者在有生命体征的最新病历（含院科与经治医生字段供调用方按权限过滤）
 func (r *MedicalRepository) FindVitalsByPatientIDs(patientIDs []uint64) ([]model.MedicalRecord, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var recs []model.MedicalRecord
-	err := DB.Select("id, patient_id, vital_signs").
+	err := DB.Select("id, patient_id, doctor_id, hospital_id, department_id, department_name, vital_signs").
 		Where("patient_id IN ? AND vital_signs != ''", patientIDs).
 		Order("id desc").Find(&recs).Error
 	return recs, err

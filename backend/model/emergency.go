@@ -8,6 +8,7 @@ import (
 type EmergencyAccessEvent struct {
 	ID               uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
 	EventNo          string    `gorm:"size:64;uniqueIndex" json:"event_no"`
+	BatchNo          string    `gorm:"type:varchar(64);default:'';index" json:"batch_no,omitempty"`
 	DoctorID         uint64    `gorm:"index:idx_doc_pat;index:idx_emg_doc_pat_rec_time,priority:1" json:"doctor_id"`
 	PatientID        uint64    `gorm:"index:idx_doc_pat;index:idx_emg_doc_pat_rec_time,priority:2;index:idx_emg_pat_feedback,priority:1" json:"patient_id"`
 	RecordID         uint64    `gorm:"index:idx_emg_doc_pat_rec_time,priority:3" json:"record_id"`

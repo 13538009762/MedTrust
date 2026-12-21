@@ -3,8 +3,10 @@ package repository
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"gorm.io/gorm"
 	"medtrust-backend/model"
 )
 
@@ -108,9 +110,9 @@ func (r *AuditRepository) GetDashboardStats() (*model.DashboardStatsDTO, error) 
 	DB.Model(&model.AuditLog{}).Where("risk_level = 'HIGH' OR result = 'INTERCEPTED'").Count(&highRiskCount)
 	stats.HighRiskAlerts = highRiskCount
 
-	// 待审急诊事件
+	// 待审急诊事件（对齐 EmergencyRepository.CountPendingAudits）
 	var pendingEmg int64
-	DB.Model(&model.EmergencyAccessEvent{}).Where("audit_status = 'PENDING_AUDIT'").Count(&pendingEmg)
+	DB.Model(&model.EmergencyAccessEvent{}).Where("audit_status IN ('PENDING_AUDIT', 'UNDER_INVESTIGATION')").Count(&pendingEmg)
 	stats.PendingEmergencies = pendingEmg
 
 	// 风险分布
@@ -256,6 +258,7 @@ func (r *AuditRepository) GetAccessHeatmapMatrix() [][3]int {
 		SELECT WEEKDAY(created_at) AS wd, HOUR(created_at) AS hr, COUNT(*) AS cnt
 		FROM audit_logs
 		WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+			AND operation_type IN ('ACCESS', 'ACCESS_EVALUATE', 'VIEW', 'DOWNLOAD', 'BREAK_GLASS', 'KEY_UNLOCK_SUCCESS', 'LIST_RECORDS')
 		GROUP BY wd, hr
 	`).Scan(&dbItems)
 
@@ -288,6 +291,8 @@ func (r *AuditRepository) GetHospitalFlows() []FlowItem {
 		FROM access_requests ar
 		JOIN hospitals sh ON ar.source_hospital_id = sh.id
 		JOIN hospitals th ON ar.target_hospital_id = th.id
+		WHERE ar.source_hospital_id != ar.target_hospital_id
+			AND ar.status = 'APPROVED'
 		GROUP BY sh.name, th.name
 	`).Scan(&flows)
 	return flows
@@ -300,8 +305,24 @@ func (r *AuditRepository) GetAuthFunnelStats() (total, handled, approved, active
 	DB.Model(&model.AccessRequest{}).Count(&total)
 	DB.Model(&model.AccessRequest{}).Where("status IN ('APPROVED', 'REJECTED')").Count(&handled)
 	DB.Model(&model.AccessRequest{}).Where("status = 'APPROVED'").Count(&approved)
-	DB.Model(&model.Authorization{}).Where("status = 'ACTIVE'").Count(&active)
+	DB.Model(&model.Authorization{}).
+		Where("status = 'ACTIVE' AND auth_target_type != 'PRIVATE' AND end_time > ?", time.Now()).
+		Count(&active)
 	return total, handled, approved, active
+}
+
+// GetBlockchainTxStats SUP-09: 从持久化交易表聚合真实存证交易总数与最大区块高度，防止重启归零
+func (r *AuditRepository) GetBlockchainTxStats() (int64, uint64) {
+	if DB == nil {
+		return 0, 0
+	}
+	var total int64
+	DB.Model(&model.BlockchainTransaction{}).Count(&total)
+	var maxBlock struct {
+		MaxBlock uint64 `gorm:"column:max_block"`
+	}
+	DB.Model(&model.BlockchainTransaction{}).Select("COALESCE(MAX(block_no), 0) AS max_block").Scan(&maxBlock)
+	return total, maxBlock.MaxBlock
 }
 
 func (r *AuditRepository) ListBlockchainTransactions(businessType, txID, status string, offset, limit int) ([]model.BlockchainTransaction, int64, error) {
@@ -332,11 +353,7 @@ func (r *AuditRepository) ListBlockchainTransactions(businessType, txID, status 
 	return list, total, err
 }
 
-func (r *AuditRepository) ListAuditLogsWithFilter(opType, riskLevel string, filter *PatientAuditFilter, limit int) ([]model.AuditLog, error) {
-	if DB == nil {
-		return nil, errors.New("database not initialized")
-	}
-	query := DB.Model(&model.AuditLog{})
+func applyAuditLogFilters(query *gorm.DB, opType, riskLevel, keyword string, filter *PatientAuditFilter) *gorm.DB {
 	if opType != "" {
 		query = query.Where("operation_type = ?", opType)
 	}
@@ -347,6 +364,21 @@ func (r *AuditRepository) ListAuditLogsWithFilter(opType, riskLevel string, filt
 		query = query.Where("user_id = ? OR (target_type = 'RECORD' AND target_id IN (?)) OR (target_type = 'PATIENT' AND (target_id = ? OR target_id = ?)) OR (target_type = 'AUTH' AND target_id IN (?)) OR (target_type = 'EVENT' AND target_id IN (?)) OR (target_type = 'REQUEST' AND target_id IN (?))",
 			filter.PatientID, filter.RecordTargets, filter.UserNo, fmt.Sprintf("PATIENT_%d", filter.PatientID), filter.AuthNos, filter.EventNos, filter.RequestNos)
 	}
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		like := "%" + escapeLikePattern(kw) + "%"
+		query = query.Where(
+			"log_id LIKE ? OR target_id LIKE ? OR operation_type LIKE ? OR reason LIKE ? OR user_id IN (SELECT id FROM users WHERE real_name LIKE ? OR username LIKE ?)",
+			like, like, like, like, like, like,
+		)
+	}
+	return query
+}
+
+func (r *AuditRepository) ListAuditLogsWithFilter(opType, riskLevel string, filter *PatientAuditFilter, limit int) ([]model.AuditLog, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	query := applyAuditLogFilters(DB.Model(&model.AuditLog{}), opType, riskLevel, "", filter)
 	if limit <= 0 {
 		limit = 100
 	} else if limit > 200 {
@@ -355,6 +387,30 @@ func (r *AuditRepository) ListAuditLogsWithFilter(opType, riskLevel string, filt
 	var list []model.AuditLog
 	err := query.Order("id desc").Limit(limit).Find(&list).Error
 	return list, err
+}
+
+// ListAuditLogsPaged SUP-06: 支持关键词检索与服务端分页的审计日志查询
+func (r *AuditRepository) ListAuditLogsPaged(opType, riskLevel, keyword string, filter *PatientAuditFilter, page, pageSize int) ([]model.AuditLog, int64, error) {
+	if DB == nil {
+		return nil, 0, errors.New("database not initialized")
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	} else if pageSize > 200 {
+		pageSize = 200
+	}
+	query := applyAuditLogFilters(DB.Model(&model.AuditLog{}), opType, riskLevel, keyword, filter)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var list []model.AuditLog
+	offset := (page - 1) * pageSize
+	err := query.Order("id desc").Offset(offset).Limit(pageSize).Find(&list).Error
+	return list, total, err
 }
 
 // RecentAuditAccessCount 查询指定用户在窗口期内的有效独立就诊访问次数（带 30 秒同患者子资源去重）

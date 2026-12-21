@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -8,6 +9,9 @@ import (
 	"medtrust-backend/config"
 	"medtrust-backend/repository"
 )
+
+// ErrRecordNotAnchoredForTamper 拒绝针对未归档/未上链病历执行模拟篡改演练
+var ErrRecordNotAnchoredForTamper = errors.New("未完成终诊归档或尚未锚定上链的病历禁止执行模拟篡改演练")
 
 type VerificationStageItem struct {
 	StageName string `json:"stage_name"`
@@ -23,6 +27,9 @@ type VerificationResult struct {
 	CalculatedHash string                  `json:"calculated_hash"`
 	ChainHash      string                  `json:"chain_hash"`
 	Verified       bool                    `json:"verified"`
+	IsTampered     bool                    `json:"is_tampered"`
+	TamperReason   string                  `json:"tamper_reason,omitempty"`
+	SyncStatus     string                  `json:"sync_status,omitempty"`
 	CID            string                  `json:"cid"`
 	FabricTxID     string                  `json:"fabric_tx_id"`
 	BlockHeight    uint64                  `json:"block_height"`
@@ -48,6 +55,11 @@ var DefaultVerificationService = &VerificationService{
 
 // Verify 执行动态闭环验真：从 IPFS 拉取密文解密，重算临床与明文哈希，自动比对 Fabric 账本原始指纹
 func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*VerificationResult, error) {
+	return s.VerifyByActor(recordID, 0, clientIP...)
+}
+
+// VerifyByActor SUP-05 / SUP-07: 带真实操作人 ID 的三阶段动态核验，返回完整 is_tampered / sync_status 状态
+func (s *VerificationService) VerifyByActor(recordID, actorUserID uint64, clientIP ...string) (*VerificationResult, error) {
 	ip := "SYSTEM_INTERNAL"
 	if len(clientIP) > 0 && clientIP[0] != "" {
 		ip = clientIP[0]
@@ -138,7 +150,7 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 		}
 	}
 
-	DefaultAuditService.Log(0, "VERIFY", "RECORD", record.RecordNo, record.HospitalID, func() string {
+	DefaultAuditService.Log(actorUserID, "VERIFY", "RECORD", record.RecordNo, record.HospitalID, func() string {
 		if verified {
 			return "SUCCESS"
 		}
@@ -164,6 +176,9 @@ func (s *VerificationService) Verify(recordID uint64, clientIP ...string) (*Veri
 		CalculatedHash: record.CurrentHash,
 		ChainHash:      record.ChainHash,
 		Verified:       verified,
+		IsTampered:     record.IsTampered,
+		TamperReason:   record.TamperReason,
+		SyncStatus:     record.SyncStatus,
 		CID:            cid,
 		FabricTxID:     record.FabricTxID,
 		BlockHeight:    record.BlockHeight,
@@ -181,6 +196,11 @@ const (
 
 // SimulateTamper 模拟真实数据库恶意篡改演练 (可逆后缀标记，服务重启后亦可 100% 无损恢复原文)
 func (s *VerificationService) SimulateTamper(recordID uint64, clientIP ...string) (*VerificationResult, error) {
+	return s.SimulateTamperByActor(recordID, 0, clientIP...)
+}
+
+// SimulateTamperByActor SUP-05 / SUP-07: 记录真实操作人 ID 并拒绝未归档/未上链病历篡改演练
+func (s *VerificationService) SimulateTamperByActor(recordID, actorUserID uint64, clientIP ...string) (*VerificationResult, error) {
 	ip := "SYSTEM_INTERNAL"
 	if len(clientIP) > 0 && clientIP[0] != "" {
 		ip = clientIP[0]
@@ -189,6 +209,9 @@ func (s *VerificationService) SimulateTamper(recordID uint64, clientIP ...string
 	record, err := repository.DefaultMedicalRepository.FindRecordSimpleByID(recordID)
 	if err != nil {
 		return nil, fmt.Errorf("病历不存在: %w", err)
+	}
+	if record.FabricTxID == "" || record.Status != "COMPLETED" {
+		return nil, ErrRecordNotAnchoredForTamper
 	}
 
 	s.mu.Lock()
@@ -215,14 +238,19 @@ func (s *VerificationService) SimulateTamper(recordID uint64, clientIP ...string
 		return nil, fmt.Errorf("模拟篡改保存失败: %w", err)
 	}
 
-	DefaultAuditService.Log(0, "TAMPER_ATTACK", "RECORD", record.RecordNo, record.HospitalID, "INTERCEPTED", "HIGH", ip)
+	DefaultAuditService.Log(actorUserID, "TAMPER_ATTACK", "RECORD", record.RecordNo, record.HospitalID, "INTERCEPTED", "HIGH", ip)
 
 	// 触发即时比对核验，立即产生红标高危警报
-	return s.Verify(recordID, ip)
+	return s.VerifyByActor(recordID, actorUserID, ip)
 }
 
 // RestoreTamperedRecord 一键恢复病历真实数据并重新核验通过
 func (s *VerificationService) RestoreTamperedRecord(recordID uint64, clientIP ...string) (*VerificationResult, error) {
+	return s.RestoreTamperedRecordByActor(recordID, 0, clientIP...)
+}
+
+// RestoreTamperedRecordByActor SUP-05 / SUP-07: 记录真实操作人 ID 并在复验后按真实结果落库审计状态
+func (s *VerificationService) RestoreTamperedRecordByActor(recordID, actorUserID uint64, clientIP ...string) (*VerificationResult, error) {
 	ip := "SYSTEM_INTERNAL"
 	if len(clientIP) > 0 && clientIP[0] != "" {
 		ip = clientIP[0]
@@ -254,7 +282,18 @@ func (s *VerificationService) RestoreTamperedRecord(recordID uint64, clientIP ..
 	if err := repository.DefaultMedicalRepository.UpdateMedicalRecord(record); err != nil {
 		return nil, fmt.Errorf("恢复病历保存失败: %w", err)
 	}
-	DefaultAuditService.Log(0, "TAMPER_RESTORE", "RECORD", record.RecordNo, record.HospitalID, "SUCCESS", "LOW", ip)
 
-	return s.Verify(recordID, ip)
+	res, vErr := s.VerifyByActor(recordID, actorUserID, ip)
+	auditRes := "PARTIAL"
+	riskLvl := "MEDIUM"
+	if vErr == nil && res != nil && res.Verified {
+		auditRes = "SUCCESS"
+		riskLvl = "LOW"
+	} else if vErr != nil {
+		auditRes = "FAILED"
+		riskLvl = "HIGH"
+	}
+	DefaultAuditService.Log(actorUserID, "TAMPER_RESTORE", "RECORD", record.RecordNo, record.HospitalID, auditRes, riskLvl, ip)
+
+	return res, vErr
 }

@@ -135,7 +135,8 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
       const res: any = await createAccessRequestApi({
         patient_id: row.patient_id,
         record_id: row.id,
-        purpose: accessPurpose
+        purpose: accessPurpose,
+        precheck_only: true
       })
 
       if (res.code === 200) {
@@ -191,15 +192,34 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
       if (isForbidden) {
         // 兼容 axios 拦截器已提取 data 或未提取原生 response 的双重格式
         const errData = err?.data || err?.response?.data?.data || {}
-        riskDecisionState.value = 'REJECTED'
-        riskDecisionReason.value = err?.message || err?.response?.data?.message || '高风险拦截：已被风控安全网关阻断 (HTTP 403 Forbidden)'
-        riskDecisionReqNo.value = errData.request_no || ''
-        accessChannel.value = 'BREAK_GLASS'
+        const decisionStr = String(errData.decision || '').toUpperCase()
+        const isPendingConfirm =
+          decisionStr === 'PENDING_CONFIRM' || decisionStr === 'REQUIRE_AUTHORIZATION'
+
+        if (isPendingConfirm) {
+          riskDecisionState.value = 'PENDING_CONFIRM'
+          riskDecisionReason.value =
+            err?.message || err?.response?.data?.message || '中风险调阅：需要患者在移动端确认知情同意或在现场输入专属密钥'
+          riskDecisionReqNo.value = errData.request_no || ''
+          accessChannel.value = 'CONSENT'
+        } else {
+          riskDecisionState.value = 'REJECTED'
+          riskDecisionReason.value =
+            err?.message || err?.response?.data?.message || '高风险拦截：已被风控安全网关阻断 (HTTP 403 Forbidden)'
+          riskDecisionReqNo.value = errData.request_no || ''
+          accessChannel.value = 'BREAK_GLASS'
+        }
+
         const catchEval = errData.risk_evaluation || {
           strategy: 'RULE_ENGINE_WEIGHTED',
-          level: 'HIGH',
-          total_score: 75,
-          factors: [
+          level: isPendingConfirm ? 'MEDIUM' : 'HIGH',
+          total_score: isPendingConfirm ? 45 : 75,
+          factors: isPendingConfirm ? [
+            { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 25, triggered: true, description: '跨医疗机构协同调阅' },
+            { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '需患者在线知情授权二次核准' },
+            { rule_id: 'RULE-T1', factor_name: '调阅时间窗口与频次', weight: 15, score: 0, triggered: false, description: '正常工作时间窗口且调阅频次正常' },
+            { rule_id: 'RULE-F1', factor_name: '病历敏感度等级', weight: 15, score: 0, triggered: false, description: '常规病历数据，未触及极高敏感隐私标记' },
+          ] : [
             { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 35, triggered: true, description: '跨医疗机构调阅（非本院开具且无有效门诊关联）' },
             { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '患者未显式预签发有效知情授权策略' },
             { rule_id: 'RULE-T1', factor_name: '调阅时间窗口与频次', weight: 20, score: 20, triggered: true, description: '非工作时间/夜间跨机构调阅，触发敏感时段防泄露预警' },
@@ -274,8 +294,10 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
     submittingConsent.value = true
 
     try {
+      const isAllScope = consentForm.value.scope_type === 'ALL'
       const res: any = await applyConsentRequestApi({
-        record_id: target.value.id,
+        patient_id: target.value.patient_id,
+        record_id: isAllScope ? 0 : target.value.id,
         purpose: consentForm.value.purpose,
         scope_type: consentForm.value.scope_type,
         days: consentForm.value.days
@@ -303,8 +325,8 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
   /** 选项二：Break-Glass 危重急救破窗放行 */
   async function submitBreakGlass() {
     if (submittingBG.value || !target.value) return
-    if (bgForm.value.description.trim().length < 10) {
-      ElMessage.warning('请详细录入至少 10 个字的临床急救说明，该说明将固化上链供监管核查')
+    if (bgForm.value.description.trim().length < 15) {
+      ElMessage.warning('请详细录入至少 15 个字的临床急救说明，该说明将固化上链供监管核查')
       return
     }
     if (!bgForm.value.doctor_confirmed) {

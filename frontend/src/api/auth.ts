@@ -27,11 +27,16 @@ export function getCaptchaApi(): Promise<ApiEnvelope<CaptchaResp>> {
   return client.get('/auth/captcha')
 }
 
-export function getMeApi(): Promise<ApiEnvelope<User>> {
-  return client.get('/auth/profile')
+export function getMeApi(options?: { silent?: boolean }): Promise<ApiEnvelope<User>> {
+  return client.get('/auth/profile', options)
 }
 
-export function updatePasswordApi(data: { old_password?: string; new_password: string }): Promise<ApiEnvelope<unknown>> {
+export interface UpdatePasswordResp {
+  token?: string
+  user?: User
+}
+
+export function updatePasswordApi(data: { old_password?: string; new_password: string }): Promise<ApiEnvelope<UpdatePasswordResp | null>> {
   return client.put('/auth/password', data)
 }
 

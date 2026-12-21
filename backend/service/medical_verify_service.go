@@ -580,6 +580,10 @@ func EnsureBaselineLedgerAnchored() {
 			}
 
 			if !recFound {
+				seedSyncStatus := SyncStatusCompleted
+				if txID == "" {
+					seedSyncStatus = SyncStatusPending
+				}
 				record := model.MedicalRecord{
 					RecordNo:       seed.RecordNo,
 					PatientID:      pat.ID,
@@ -598,7 +602,7 @@ func EnsureBaselineLedgerAnchored() {
 					FabricTxID:     txID,
 					BlockHeight:    height,
 					Status:         "COMPLETED",
-					SyncStatus:     SyncStatusCompleted,
+					SyncStatus:     seedSyncStatus,
 					CreatedAt:      seedNow,
 				}
 				_ = repository.DefaultMedicalRepository.CreateRecord(&record)
@@ -647,11 +651,18 @@ func EnsureBaselineLedgerAnchored() {
 		if rec.Status == "INITIAL_DIAGNOSIS" || rec.Status == "WAITING_EXAM" || rec.Status == "PROCESSING_EXAM" || rec.Status == "EXAM_COMPLETED" {
 			continue
 		}
+		if rec.IntegrityStatus == "TAMPERED" {
+			continue
+		}
 		fileHash := ""
 		cid := ""
 		if primary := SelectPrimaryMedicalFile(&rec); primary != nil {
 			fileHash = primary.FileHash
 			cid = primary.IPFSCID
+		}
+		// SUP-08: 禁止启动兜底将因 Kubo 离线暂存的空 CID/空附件记录永久上链锁死
+		if rec.SyncStatus == SyncStatusPending && cid == "" && len(rec.Files) == 0 {
+			continue
 		}
 		clinicalHash := ComputeRecordHash(&rec)
 
@@ -669,20 +680,23 @@ func EnsureBaselineLedgerAnchored() {
 
 		if needCommit {
 			txID, height, err := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", rec.RecordNo, map[string]interface{}{
-				"record_no":     rec.RecordNo,
-				"patient_id":    rec.PatientID,
-				"doctor_id":     rec.DoctorID,
-				"hospital_id":   rec.HospitalID,
-				"cid":           cid,
-				"file_hash":     fileHash,
-				"clinical_hash": clinicalHash,
-				"data_type":     rec.DataType,
-				"create_time":   rec.CreatedAt.Format(time.RFC3339),
+				"record_no":      rec.RecordNo,
+				"patient_id":     rec.PatientID,
+				"doctor_id":      rec.DoctorID,
+				"hospital_id":    rec.HospitalID,
+				"encounter_type": rec.EncounterType,
+				"cid":            cid,
+				"file_hash":      fileHash,
+				"clinical_hash":  clinicalHash,
+				"data_type":      rec.DataType,
+				"create_time":    rec.CreatedAt.UTC().Truncate(time.Second).Format(time.RFC3339),
 			})
 			if err == nil {
 				_ = repository.DefaultMedicalRepository.UpdateMedicalRecordFields(rec.ID, map[string]interface{}{
 					"fabric_tx_id": txID,
 					"block_height": height,
+					"sync_status":  SyncStatusCompleted,
+					"sync_error":   "",
 				})
 			}
 		}

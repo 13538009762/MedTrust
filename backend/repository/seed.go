@@ -22,51 +22,73 @@ func SeedInitialData(db *gorm.DB) {
 		return
 	}
 
-	// 1. 机构数据
+	// 1. 机构数据（与 init.sql / seed_db.py 统一单一真源）
 	hospitals := []model.Hospital{
-		{ID: 1, HospitalNo: "HOSP_A", Name: "广州第一附属医院", Level: "三甲", Address: "广州市越秀区中山路1号", Status: 1},
-		{ID: 2, HospitalNo: "HOSP_B", Name: "深圳中心医院", Level: "三甲", Address: "深圳市福田区深南大道88号", Status: 1},
-		{ID: 3, HospitalNo: "HOSP_C", Name: "珠海人民医院", Level: "三甲", Address: "珠海市香洲区人民路66号", Status: 1},
+		{ID: 1, HospitalNo: "HOSP_A", Name: "第一人民医院", Level: "三甲", Address: "市中心解放路88号", Status: 1},
+		{ID: 2, HospitalNo: "HOSP_B", Name: "省立中心医院", Level: "三甲", Address: "高新区科技大道120号", Status: 1},
+		{ID: 3, HospitalNo: "HOSP_C", Name: "协和医学中心", Level: "三甲", Address: "大学城健康东路66号", Status: 1},
 	}
 	for _, h := range hospitals {
 		db.Where("id = ? OR hospital_no = ?", h.ID, h.HospitalNo).FirstOrCreate(&h)
 	}
 
-	// 2. 科室数据
+	// 2. 科室数据（与 init.sql / seed_db.py 统一，含医院 B 心内科 ID=21）
 	depts := []model.Department{
-		{ID: 1, DeptNo: "DEPT_A01", HospitalID: 1, Name: "心内科", Description: "心血管疾病诊疗中心"},
-		{ID: 2, DeptNo: "DEPT_A02", HospitalID: 1, Name: "急诊科", Description: "急危重症抢救中心"},
-		{ID: 3, DeptNo: "DEPT_B01", HospitalID: 2, Name: "心内科", Description: "心血管介入科室"},
-		{ID: 4, DeptNo: "DEPT_B02", HospitalID: 2, Name: "急诊科", Description: "创伤急救中心"},
-		{ID: 5, DeptNo: "DEPT_C01", HospitalID: 3, Name: "神经内科", Description: "脑血管与神经病变"},
+		{ID: 1, DeptNo: "DEPT_A01", HospitalID: 1, Name: "急诊科", Description: "急诊急救与综合创伤救治"},
+		{ID: 2, DeptNo: "DEPT_A02", HospitalID: 1, Name: "心血管内科", Description: "冠心病、心绞痛、高血压、心律失常诊疗"},
+		{ID: 3, DeptNo: "DEPT_A03", HospitalID: 1, Name: "医学检验科", Description: "临床生化、免疫检验、微生物与心肌标志物"},
+		{ID: 4, DeptNo: "DEPT_A04", HospitalID: 1, Name: "骨科与创伤外科", Description: "关节置换、脊柱微创与运动创伤损伤修复"},
+		{ID: 5, DeptNo: "DEPT_A05", HospitalID: 1, Name: "呼吸与危重症医学科", Description: "支气管哮喘、慢性气道阻塞疾病与肺部感染"},
+		{ID: 6, DeptNo: "DEPT_B01", HospitalID: 2, Name: "急救中心", Description: "急危重症抢救、心源性休克与生命支持"},
+		{ID: 16, DeptNo: "DEPT_A06", HospitalID: 1, Name: "放射影像与心电中心", Description: "CT/MRI/DR影像检查与心电生理诊断"},
+		{ID: 17, DeptNo: "DEPT_B06", HospitalID: 2, Name: "医学检验科", Description: "临床生化、免疫检验、微生物与心肌标志物"},
+		{ID: 18, DeptNo: "DEPT_B07", HospitalID: 2, Name: "放射影像与心电中心", Description: "CT/MRI/DR影像检查与心电生理诊断"},
+		{ID: 19, DeptNo: "DEPT_C06", HospitalID: 3, Name: "医学检验科", Description: "临床生化、免疫检验、微生物与心肌标志物"},
+		{ID: 20, DeptNo: "DEPT_C07", HospitalID: 3, Name: "放射影像与心电中心", Description: "CT/MRI/DR影像检查与心电生理诊断"},
+		{ID: 21, DeptNo: "DEPT_B08", HospitalID: 2, Name: "心血管内科", Description: "心血管疾病与介入诊疗中心"},
 	}
 	for _, d := range depts {
-		db.Where("id = ? OR dept_no = ?", d.ID, d.DeptNo).FirstOrCreate(&d)
+		var existingDept model.Department
+		if err := db.Where("id = ?", d.ID).First(&existingDept).Error; err != nil {
+			db.Where("id = ? OR (hospital_id = ? AND dept_no = ?)", d.ID, d.HospitalID, d.DeptNo).FirstOrCreate(&d)
+		} else if existingDept.DeptNo == "" || (d.ID == 4 && existingDept.HospitalID != 1) || (d.ID == 5 && existingDept.HospitalID != 1) || (d.ID == 6 && existingDept.HospitalID != 2) {
+			db.Model(&existingDept).Updates(map[string]interface{}{
+				"dept_no":     d.DeptNo,
+				"hospital_id": d.HospitalID,
+				"name":        d.Name,
+				"description": d.Description,
+			})
+		}
 	}
 
 	// 3. 用户密码同一哈希 (123456)
 	pwdHash, _ := bcrypt.GenerateFromPassword([]byte("123456"), bcrypt.DefaultCost)
 	hashStr := string(pwdHash)
 
-	// 标准测试账号清单 (updatev1.txt 第九节)
+	// 标准测试账号清单 (updatev1.txt 第九节 + ADM-06 院科一致性修正)
 	seedUsers := []model.User{
-		// doc_li: 李医生，医院A-心内科，主任医师，NORMAL
-		{UserNo: "DOC_LI_001", Username: "doc_li", PasswordHash: hashStr, RealName: "李建国医生", Role: "doctor", HospitalID: 1, DepartmentID: 1, Title: "主任医师", Phone: "13800000001", Status: "NORMAL"},
-		// doc_wang: 王医生，医院B-心内科，主治医师，NORMAL
-		{UserNo: "DOC_WANG_001", Username: "doc_wang", PasswordHash: hashStr, RealName: "王明德医生", Role: "doctor", HospitalID: 2, DepartmentID: 3, Title: "主治医师", Phone: "13800000002", Status: "NORMAL"},
-		// doc_chen: 陈医生，医院B-急诊科，主治医师，NORMAL
-		{UserNo: "DOC_CHEN_001", Username: "doc_chen", PasswordHash: hashStr, RealName: "陈建明医生", Role: "doctor", HospitalID: 2, DepartmentID: 4, Title: "主治医师", Phone: "13800000003", Status: "NORMAL"},
+		// doc_li: 李医生，第一人民医院-心血管内科，主任医师，NORMAL
+		{UserNo: "DOC_LI_001", Username: "doc_li", PasswordHash: hashStr, RealName: "李建国医生", Role: "doctor", HospitalID: 1, DepartmentID: 2, Title: "主任医师", Phone: "13800000001", Status: "NORMAL"},
+		// doc_wang: 王医生，省立中心医院-心血管内科，主治医师，NORMAL
+		{UserNo: "DOC_WANG_001", Username: "doc_wang", PasswordHash: hashStr, RealName: "王明德医生", Role: "doctor", HospitalID: 2, DepartmentID: 21, Title: "主治医师", Phone: "13800000002", Status: "NORMAL"},
+		// doc_chen: 陈医生，省立中心医院-急救中心，主治医师，NORMAL
+		{UserNo: "DOC_CHEN_001", Username: "doc_chen", PasswordHash: hashStr, RealName: "陈建明医生", Role: "doctor", HospitalID: 2, DepartmentID: 6, Title: "主治医师", Phone: "13800000003", Status: "NORMAL"},
 		// pat_zhang: 患者张三，user_no=PAT_001
 		{UserNo: "PAT_001", Username: "pat_zhang", PasswordHash: hashStr, RealName: "张三", Role: "patient", HospitalID: 0, DepartmentID: 0, Title: "患者", Phone: "13900000001", IDCard: "110101198805122315", Status: "NORMAL"},
 		// sup_zhao: 监管员赵主任，卫健委监管端
 		{UserNo: "SUP_ZHAO_001", Username: "sup_zhao", PasswordHash: hashStr, RealName: "赵主任", Role: "supervisor", HospitalID: 0, DepartmentID: 0, Title: "监管主任", Phone: "13600000001", Status: "NORMAL"},
-		// admin: 系统管理员
-		{UserNo: "ADM_001", Username: "admin", PasswordHash: hashStr, RealName: "系统管理员", Role: "admin", HospitalID: 1, DepartmentID: 0, Title: "技术主管", Phone: "13700000001", Status: "NORMAL"},
+		// admin: 系统管理员 (非临床角色不绑定院科)
+		{UserNo: "ADM_001", Username: "admin", PasswordHash: hashStr, RealName: "系统管理员", Role: "admin", HospitalID: 0, DepartmentID: 0, Title: "技术主管", Phone: "13700000001", Status: "NORMAL"},
 	}
 
 	for _, u := range seedUsers {
 		var existing model.User
 		if err := db.Where("username = ?", u.Username).First(&existing).Error; err != nil {
+			if u.Username == "pat_zhang" {
+				h := sha256.New()
+				h.Write([]byte("MedTrust:Salt:" + u.UserNo + ":123456"))
+				u.MedicalKeyHash = hex.EncodeToString(h.Sum(nil))
+			}
 			_ = db.Create(&u)
 		} else {
 			// 仅补齐基础组织与职称属性并解除临时登录锁，保留用户已修改的密码及监管处置状态 (RESTRICTED/DISABLED)
@@ -84,9 +106,36 @@ func SeedInitialData(db *gorm.DB) {
 			if existing.Status == "" {
 				updates["status"] = u.Status
 			}
+			if u.Username == "pat_zhang" && existing.MedicalKeyHash == "" && existing.MedicalKey == "" {
+				h := sha256.New()
+				h.Write([]byte("MedTrust:Salt:" + existing.UserNo + ":123456"))
+				updates["medical_key_hash"] = hex.EncodeToString(h.Sum(nil))
+			}
 			db.Model(&existing).Updates(updates)
 		}
 	}
+
+	// ADM-06: 幂等修正历史跨院错配科室医生（确保所有医生/技师 department_id 隶属自身 hospital_id）
+	var docUsers []model.User
+	if err := db.Where("role IN ('doctor', 'technician') AND hospital_id > 0 AND department_id > 0").Find(&docUsers).Error; err == nil {
+		for _, du := range docUsers {
+			var dept model.Department
+			if err := db.Select("id, hospital_id").First(&dept, du.DepartmentID).Error; err != nil || dept.HospitalID != du.HospitalID {
+				var fallbackDept model.Department
+				if err2 := db.Where("hospital_id = ?", du.HospitalID).Order("id asc").First(&fallbackDept).Error; err2 == nil {
+					db.Model(&model.User{}).Where("id = ?", du.ID).Update("department_id", fallbackDept.ID)
+				}
+			}
+		}
+	}
+
+	// ADM-06: 幂等回填 medical_records.department_id（仅补齐 department_id = 0，绝不修改 department_name 以保护 V1/V2 链上哈希）
+	db.Exec(`
+		UPDATE medical_records mr
+		JOIN users u ON u.id = mr.doctor_id AND u.hospital_id = mr.hospital_id
+		SET mr.department_id = u.department_id
+		WHERE (mr.department_id = 0 OR mr.department_id IS NULL) AND u.department_id > 0
+	`)
 
 	// 4. 确保演示辅助账号无密码时补齐初始密码 123456 并解除临时暴破锁定（不覆盖已封禁/受限状态）
 	demoUsernames := []string{
@@ -100,6 +149,11 @@ func SeedInitialData(db *gorm.DB) {
 		"failed_login_count": 0,
 		"locked_until":       nil,
 	})
+
+	// 5. 幂等迁移：将历史沿用 doctor 角色的医技账号（tech_*）升级为独立五角色模型 role = 'technician'
+	db.Model(&model.User{}).
+		Where("role = ? AND LOWER(TRIM(username)) LIKE ? ESCAPE '!'", "doctor", "tech!_%").
+		Update("role", "technician")
 
 	// 主动迁移：扫描 users 表中所有长度小于 32 的明文 medical_key，自动哈希加密并清空明文
 	var plainKeyUsers []model.User

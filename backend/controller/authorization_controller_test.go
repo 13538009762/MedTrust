@@ -199,3 +199,264 @@ func TestSystemListUsers_OmitsAvatarAndSupportsPagination(t *testing.T) {
 		t.Fatalf("expected avatar to be omitted in ListUsers, got len=%d", len(resp.Data.List[0].Avatar))
 	}
 }
+
+func TestCreateAuthorization_AllScopeRejectsRecordID_AndListNeverLeaksForeignRecord(t *testing.T) {
+	initControllerAuthTestDB(t)
+
+	nowSuffix := time.Now().UnixNano()
+	patA := model.User{UserNo: fmt.Sprintf("PAT_IDOR_A_%d", nowSuffix), Username: fmt.Sprintf("pat_idor_a_%d", nowSuffix), RealName: "患者A", Role: "patient", Status: "NORMAL"}
+	patB := model.User{UserNo: fmt.Sprintf("PAT_IDOR_B_%d", nowSuffix), Username: fmt.Sprintf("pat_idor_b_%d", nowSuffix), RealName: "患者B", Role: "patient", Status: "NORMAL"}
+	doc := model.User{UserNo: fmt.Sprintf("DOC_IDOR_%d", nowSuffix), Username: fmt.Sprintf("doc_idor_%d", nowSuffix), RealName: "王医生", Role: "doctor", HospitalID: 1, Status: "NORMAL"}
+	for _, u := range []*model.User{&patA, &patB, &doc} {
+		if err := repository.DB.Create(u).Error; err != nil {
+			t.Fatalf("create user failed: %v", err)
+		}
+	}
+	recB := model.MedicalRecord{
+		RecordNo:       fmt.Sprintf("REC_SECRET_B_%d", nowSuffix),
+		PatientID:      patB.ID,
+		DoctorID:       doc.ID,
+		HospitalID:     1,
+		DepartmentName: "精神心理科",
+		DataType:       "EMR",
+		Diagnosis:      "极度敏感隐私诊断_SECRET_B",
+		Status:         "COMPLETED",
+	}
+	if err := repository.DB.Create(&recB).Error; err != nil {
+		t.Fatalf("create recB failed: %v", err)
+	}
+	// 模拟历史脏数据：患者 A 的 ALL 授权被错误挂接了患者 B 的 record_id
+	dirtyAuth := model.Authorization{
+		AuthNo:         fmt.Sprintf("AUTH_DIRTY_%d", nowSuffix),
+		PatientID:      patA.ID,
+		AuthTargetType: "ALL_DOCTORS",
+		AuthTargetID:   0,
+		ScopeType:      "ALL",
+		RecordID:       recB.ID,
+		StartTime:      time.Now().Add(-time.Hour),
+		EndTime:        time.Now().Add(24 * time.Hour),
+		Status:         "ACTIVE",
+		CreatedAt:      time.Now(),
+	}
+	if err := repository.DB.Create(&dirtyAuth).Error; err != nil {
+		t.Fatalf("create dirtyAuth failed: %v", err)
+	}
+	t.Cleanup(func() {
+		repository.DB.Where("patient_id = ?", patA.ID).Delete(&model.Authorization{})
+		repository.DB.Unscoped().Delete(&recB)
+		repository.DB.Unscoped().Delete(&patA)
+		repository.DB.Unscoped().Delete(&patB)
+		repository.DB.Unscoped().Delete(&doc)
+	})
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("user_id", patA.ID)
+		c.Set("role", "patient")
+		c.Next()
+	})
+	r.POST("/api/v1/authorizations", controller.DefaultAccessController.CreateAuthorization)
+	r.GET("/api/v1/authorizations", controller.DefaultAccessController.ListAuthorizations)
+
+	// 1. 写入拦截：scope_type=ALL 携带非 0 record_id 必须返回 400
+	payload := fmt.Sprintf(`{"auth_target_type":"DOCTOR","auth_target_id":%d,"scope_type":"ALL","record_id":%d,"days":7}`, doc.ID, recB.ID)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/authorizations", bytes.NewBufferString(payload))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when scope_type=ALL has non-zero record_id, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	// 2. 读取隔离：即使历史库表存在脏 record_id，ListAuthorizations 也不得回填非本人病历诊断或病历号
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/authorizations", nil)
+	wList := httptest.NewRecorder()
+	r.ServeHTTP(wList, reqList)
+	if wList.Code != http.StatusOK {
+		t.Fatalf("expected 200 from ListAuthorizations, got %d body=%s", wList.Code, wList.Body.String())
+	}
+	bodyStr := wList.Body.String()
+	if bytes.Contains(wList.Body.Bytes(), []byte(recB.Diagnosis)) || bytes.Contains(wList.Body.Bytes(), []byte(recB.RecordNo)) {
+		t.Fatalf("ListAuthorizations leaked foreign patient record metadata: %s", bodyStr)
+	}
+}
+
+func TestAuthorizations_PrivateLockHiddenFromPatientListAndBlockedFromRevoke(t *testing.T) {
+	initControllerAuthTestDB(t)
+
+	nowSuffix := time.Now().UnixNano()
+	pat := model.User{UserNo: fmt.Sprintf("PAT_PRIV_%d", nowSuffix), Username: fmt.Sprintf("pat_priv_%d", nowSuffix), RealName: "隐私锁患者", Role: "patient", Status: "NORMAL"}
+	doc := model.User{UserNo: fmt.Sprintf("DOC_PRIV_%d", nowSuffix), Username: fmt.Sprintf("doc_priv_%d", nowSuffix), RealName: "李医生", Role: "doctor", HospitalID: 1, Status: "NORMAL"}
+	for _, u := range []*model.User{&pat, &doc} {
+		if err := repository.DB.Create(u).Error; err != nil {
+			t.Fatalf("create user failed: %v", err)
+		}
+	}
+	rec := model.MedicalRecord{
+		RecordNo:       fmt.Sprintf("REC_PRIV_%d", nowSuffix),
+		PatientID:      pat.ID,
+		DoctorID:       doc.ID,
+		HospitalID:     1,
+		DepartmentName: "心内科",
+		DataType:       "EMR",
+		Diagnosis:      "加密测试诊断",
+		Status:         "COMPLETED",
+	}
+	if err := repository.DB.Create(&rec).Error; err != nil {
+		t.Fatalf("create rec failed: %v", err)
+	}
+	privLock := model.Authorization{
+		AuthNo:         fmt.Sprintf("AUTH_PRIVLOCK_%d", nowSuffix),
+		PatientID:      pat.ID,
+		AuthTargetType: "PRIVATE",
+		AuthTargetID:   0,
+		ScopeType:      "SINGLE",
+		RecordID:       rec.ID,
+		StartTime:      time.Now().Add(-time.Hour),
+		EndTime:        time.Now().Add(365 * 24 * time.Hour),
+		Status:         "ACTIVE",
+		CreatedAt:      time.Now(),
+	}
+	docGrant := model.Authorization{
+		AuthNo:         fmt.Sprintf("AUTH_DOCGRANT_%d", nowSuffix),
+		PatientID:      pat.ID,
+		AuthTargetType: "DOCTOR",
+		AuthTargetID:   doc.ID,
+		ScopeType:      "SINGLE",
+		RecordID:       rec.ID,
+		StartTime:      time.Now().Add(-time.Hour),
+		EndTime:        time.Now().Add(7 * 24 * time.Hour),
+		Status:         "ACTIVE",
+		CreatedAt:      time.Now().Add(time.Second),
+	}
+	for _, a := range []*model.Authorization{&privLock, &docGrant} {
+		if err := repository.DB.Create(a).Error; err != nil {
+			t.Fatalf("create auth failed: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		repository.DB.Where("patient_id = ?", pat.ID).Delete(&model.Authorization{})
+		repository.DB.Unscoped().Delete(&rec)
+		repository.DB.Unscoped().Delete(&pat)
+		repository.DB.Unscoped().Delete(&doc)
+	})
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("user_id", pat.ID)
+		c.Set("role", "patient")
+		c.Next()
+	})
+	r.GET("/api/v1/authorizations", controller.DefaultAccessController.ListAuthorizations)
+	r.DELETE("/api/v1/authorizations/:id", controller.DefaultAccessController.RevokeAuthorization)
+
+	// 1. 患者授权管理列表必须隐藏内部 PRIVATE 隐私锁，仅展示真实授权
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/authorizations", nil)
+	wList := httptest.NewRecorder()
+	r.ServeHTTP(wList, reqList)
+	if wList.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", wList.Code, wList.Body.String())
+	}
+	if bytes.Contains(wList.Body.Bytes(), []byte(privLock.AuthNo)) {
+		t.Fatalf("patient ListAuthorizations must NOT expose PRIVATE lock %s: body=%s", privLock.AuthNo, wList.Body.String())
+	}
+	if !bytes.Contains(wList.Body.Bytes(), []byte(docGrant.AuthNo)) {
+		t.Fatalf("patient ListAuthorizations must still include DOCTOR grant %s: body=%s", docGrant.AuthNo, wList.Body.String())
+	}
+
+	// 2. 尝试通过撤销接口撤销 PRIVATE 锁必须被 400 拒绝且保持 DB 状态 ACTIVE
+	reqRev := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/v1/authorizations/%d", privLock.ID), nil)
+	wRev := httptest.NewRecorder()
+	r.ServeHTTP(wRev, reqRev)
+	if wRev.Code != http.StatusBadRequest {
+		t.Fatalf("revoking PRIVATE lock expected 400, got %d body=%s", wRev.Code, wRev.Body.String())
+	}
+	var refreshed model.Authorization
+	if err := repository.DB.First(&refreshed, privLock.ID).Error; err != nil {
+		t.Fatalf("reload privLock failed: %v", err)
+	}
+	if refreshed.Status != "ACTIVE" {
+		t.Fatalf("PRIVATE lock must remain ACTIVE after blocked revoke attempt, got %s", refreshed.Status)
+	}
+}
+
+func TestCreateAuthorization_RejectsInvalidTargetNegativeDaysInvertedWindowAndFiltersPatientList(t *testing.T) {
+	initControllerAuthTestDB(t)
+	ts := time.Now().UnixNano()
+
+	disabledHosp := model.Hospital{
+		HospitalNo: fmt.Sprintf("H_DIS_%d", ts),
+		Name:       fmt.Sprintf("已停用医院_%d", ts),
+		Status:     0,
+	}
+	repository.DB.Create(&disabledHosp)
+	repository.DB.Model(&disabledHosp).Update("status", 0)
+	defer repository.DB.Unscoped().Delete(&disabledHosp)
+
+	pat := model.User{UserNo: fmt.Sprintf("PAT_P6_%d", ts), Username: fmt.Sprintf("pat_p6_%d", ts), RealName: "PAT06患者", Role: "patient", Status: "NORMAL"}
+	docRestricted := model.User{UserNo: fmt.Sprintf("DOC_P6R_%d", ts), Username: fmt.Sprintf("doc_p6r_%d", ts), RealName: "受限医生", Role: "doctor", HospitalID: 1, Status: "RESTRICTED"}
+	docDisabledHosp := model.User{UserNo: fmt.Sprintf("DOC_P6D_%d", ts), Username: fmt.Sprintf("doc_p6d_%d", ts), RealName: "停用院医生", Role: "doctor", HospitalID: disabledHosp.ID, Status: "NORMAL"}
+	tech := model.User{UserNo: fmt.Sprintf("TECH_P6_%d", ts), Username: fmt.Sprintf("tech_p6_%d", ts), RealName: "技师账号", Role: "technician", HospitalID: 1, Status: "NORMAL"}
+	for _, u := range []*model.User{&pat, &docRestricted, &docDisabledHosp, &tech} {
+		repository.DB.Create(u)
+		defer repository.DB.Unscoped().Delete(u)
+	}
+
+	newRouter := func(role string) *gin.Engine {
+		gin.SetMode(gin.TestMode)
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set("user_id", pat.ID)
+			c.Set("role", role)
+			c.Next()
+		})
+		r.POST("/api/v1/authorizations", controller.DefaultAccessController.CreateAuthorization)
+		r.GET("/api/v1/system/hospitals", controller.DefaultSystemController.ListHospitals)
+		r.GET("/api/v1/system/doctors", controller.DefaultSystemController.ListDoctors)
+		return r
+	}
+	rPat := newRouter("patient")
+	rSup := newRouter("supervisor")
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"negative_days", `{"auth_target_type":"ALL_DOCTORS","scope_type":"ALL","days":-5}`},
+		{"inverted_window", fmt.Sprintf(`{"auth_target_type":"ALL_DOCTORS","scope_type":"ALL","start_time":%q,"end_time":%q}`, time.Now().Add(48*time.Hour).Format(time.RFC3339), time.Now().Add(24*time.Hour).Format(time.RFC3339))},
+		{"non_doctor_target", fmt.Sprintf(`{"auth_target_type":"DOCTOR","auth_target_id":%d,"scope_type":"ALL","days":7}`, tech.ID)},
+		{"restricted_doctor_target", fmt.Sprintf(`{"auth_target_type":"DOCTOR","auth_target_id":%d,"scope_type":"ALL","days":7}`, docRestricted.ID)},
+		{"disabled_hospital_doctor", fmt.Sprintf(`{"auth_target_type":"DOCTOR","auth_target_id":%d,"scope_type":"ALL","days":7}`, docDisabledHosp.ID)},
+		{"disabled_hospital_target", fmt.Sprintf(`{"auth_target_type":"HOSPITAL","auth_target_id":%d,"scope_type":"ALL","days":7}`, disabledHosp.ID)},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/authorizations", bytes.NewBufferString(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		rPat.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d body=%s", tc.name, w.Code, w.Body.String())
+		}
+	}
+
+	// Patient hospital list excludes disabled hospital
+	wHosp := httptest.NewRecorder()
+	rPat.ServeHTTP(wHosp, httptest.NewRequest(http.MethodGet, "/api/v1/system/hospitals", nil))
+	if bytes.Contains(wHosp.Body.Bytes(), []byte(disabledHosp.Name)) {
+		t.Fatalf("PAT-06 patient hospital list must exclude disabled hospital")
+	}
+	// Patient doctor list excludes RESTRICTED & disabled hospital doctors
+	wPatDoc := httptest.NewRecorder()
+	rPat.ServeHTTP(wPatDoc, httptest.NewRequest(http.MethodGet, "/api/v1/system/doctors", nil))
+	if bytes.Contains(wPatDoc.Body.Bytes(), []byte(docRestricted.Username)) || bytes.Contains(wPatDoc.Body.Bytes(), []byte(docDisabledHosp.Username)) {
+		t.Fatalf("PAT-06 patient doctor list must exclude RESTRICTED/disabled-hospital doctors")
+	}
+	// Supervisor doctor list retains RESTRICTED doctor for lift-restriction workflow
+	wSupDoc := httptest.NewRecorder()
+	rSup.ServeHTTP(wSupDoc, httptest.NewRequest(http.MethodGet, "/api/v1/system/doctors", nil))
+	if !bytes.Contains(wSupDoc.Body.Bytes(), []byte(docRestricted.Username)) {
+		t.Fatalf("SUP-03 supervisor doctor list must retain RESTRICTED doctor")
+	}
+}

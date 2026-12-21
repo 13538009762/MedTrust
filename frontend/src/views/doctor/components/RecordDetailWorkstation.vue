@@ -250,8 +250,10 @@
           :record="record"
           :token="token"
           @view-image="$emit('view-image', $event)"
+          @view-file="$emit('view-file', $event)"
           @view-pdf="$emit('view-pdf', $event)"
           @download-image="$emit('download-image', $event)"
+          @download-file="$emit('download-file', $event)"
           @download-record="$emit('download-record', $event)"
           @copy-text="(t: string, l: string) => $emit('copy-text', t, l)"
         />
@@ -511,8 +513,10 @@ const props = defineProps<{
 
 defineEmits<{
   (e: 'view-image', file: MedicalFileItem): void
+  (e: 'view-file', file: MedicalFileItem): void
   (e: 'view-pdf', record: MedicalRecordRow | null): void
   (e: 'download-image', file: MedicalFileItem): void
+  (e: 'download-file', file: MedicalFileItem): void
   (e: 'download-record', recordId?: number): void
   (e: 'copy-text', text: string, label: string): void
   (e: 'back'): void
@@ -521,14 +525,20 @@ defineEmits<{
 function getRecordCID(rec: MedicalRecordRow | null): string {
   if (!rec) return ''
   if (rec.ipfs_cid) return rec.ipfs_cid
-  if (rec.files && rec.files.length > 0 && rec.files[0].ipfs_cid) return rec.files[0].ipfs_cid
+  if (rec.files && rec.files.length > 0) {
+    const primary = rec.files[rec.files.length - 1]
+    if (primary?.ipfs_cid) return primary.ipfs_cid
+  }
   return ''
 }
 
 function getRecordFileHash(rec: MedicalRecordRow | null): string {
   if (!rec) return ''
   if (rec.file_hash) return rec.file_hash
-  if (rec.files && rec.files.length > 0 && rec.files[0].file_hash) return rec.files[0].file_hash
+  if (rec.files && rec.files.length > 0) {
+    const primary = rec.files[rec.files.length - 1]
+    if (primary?.file_hash) return primary.file_hash
+  }
   return ''
 }
 

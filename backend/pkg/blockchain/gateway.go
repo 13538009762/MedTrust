@@ -319,8 +319,11 @@ func (s *FabricGatewayService) CreateEmergencyRecord(ev EmergencyPayload) (strin
 
 func (s *FabricGatewayService) UpdateEmergencyStatus(eventNo string, newStatus string) (string, error) {
 	payload := map[string]interface{}{
-		"event_no":   eventNo,
-		"new_status": newStatus,
+		"event_no":      eventNo,
+		"new_status":    newStatus,
+		"audit_status":  newStatus,
+		"supervisor_id": "SYSTEM_SUPERVISOR",
+		"timestamp":     time.Now().Format(time.RFC3339),
 	}
 	txID, _, err := s.CommitAsset("EMERGENCY_STATUS", eventNo, payload)
 	return txID, err

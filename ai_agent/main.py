@@ -147,6 +147,13 @@ async def chat(req: ChatRequest, request: Request, authorization: str | None = H
     except JWTAuthError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
 
+    # 1.5 五角色职责隔离：医技角色禁止调用临床 AI 助手
+    if str(claims.get("role", "")).strip().lower() == "technician":
+        raise HTTPException(
+            status_code=403,
+            detail="职责隔离拦截：医技角色仅限使用检验/影像检查工作台，禁止调用受控 AI 辅助检索",
+        )
+
     # 2. 按用户维度执行滑动窗口限流保护
     client_host = request.client.host if request.client else "unknown"
     rate_key = f"uid:{claims.get('user_id', client_host)}"
@@ -178,6 +185,8 @@ async def chat(req: ChatRequest, request: Request, authorization: str | None = H
             res = maybe_res
     if res.get("tool_status") == "AUTH_REJECTED":
         raise HTTPException(status_code=401, detail=res.get("reply", "Unauthorized"))
+    if res.get("tool_status") == "RBAC_DENIED":
+        raise HTTPException(status_code=403, detail=res.get("reply", "Forbidden"))
 
     if isinstance(res, dict) and request_id:
         res.setdefault("request_id", request_id)

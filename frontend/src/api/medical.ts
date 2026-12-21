@@ -48,6 +48,7 @@ export function listExamOrdersApi(params?: {
   status?: string
   hospital_id?: number
   patient_id?: number
+  record_id?: number
 }): Promise<ApiEnvelope<MedicalExamOrder[]>> {
   return client.get('/exam-orders', { params })
 }

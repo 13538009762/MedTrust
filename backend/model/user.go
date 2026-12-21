@@ -11,7 +11,7 @@ type User struct {
 	Username         string     `gorm:"size:50;uniqueIndex" json:"username"`
 	PasswordHash     string     `gorm:"size:255" json:"-"`
 	RealName         string     `gorm:"size:50" json:"real_name"`
-	Role             string     `gorm:"size:20;index:idx_user_role_hosp,priority:1" json:"role"` // doctor, patient, admin, supervisor
+	Role             string     `gorm:"size:20;index:idx_user_role_hosp,priority:1" json:"role"` // doctor, technician, patient, admin, supervisor
 	HospitalID       uint64     `gorm:"default:0;index:idx_hosp_dept;index:idx_user_role_hosp,priority:2" json:"hospital_id"`
 	DepartmentID     uint64     `gorm:"default:0;index:idx_hosp_dept" json:"department_id"`
 	Title            string     `gorm:"size:50;default:''" json:"title"`
@@ -30,7 +30,9 @@ type User struct {
 
 	// 辅助关联展示字段
 	HasMedicalKey    bool                `gorm:"-" json:"has_medical_key"`
+	HospitalNo       string              `gorm:"-" json:"hospital_no,omitempty"`
 	HospitalName     string              `gorm:"-" json:"hospital_name,omitempty"`
+	HospitalStatus   *int8               `gorm:"-" json:"hospital_status,omitempty"`
 	DepartmentName   string              `gorm:"-" json:"department_name,omitempty"`
 	InfectionAlert   *InfectionRiskAlert `gorm:"-" json:"infection_alert,omitempty"`
 	Gender           string              `gorm:"-" json:"gender,omitempty"`

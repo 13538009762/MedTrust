@@ -567,7 +567,16 @@ async function fetchChainTelemetry(): Promise<void> {
   }
 }
 
+async function clearExistingSessionBeforeLogin(): Promise<void> {
+  if (auth.token || sessionStorage.getItem('medtrust_token')) {
+    await auth.logout()
+  }
+}
+
 onMounted(() => {
+  if (route.query.force_login === '1' || route.query.force_login === 'true') {
+    void clearExistingSessionBeforeLogin()
+  }
   const savedUser = localStorage.getItem('medtrust_remembered_username')
   if (savedUser) {
     username.value = savedUser
@@ -632,6 +641,7 @@ async function handleLogin(): Promise<void> {
 
   loading.value = true
   try {
+    await clearExistingSessionBeforeLogin()
     const res = await loginApi({
       username: username.value,
       password: password.value,
@@ -662,11 +672,9 @@ async function handleLogin(): Promise<void> {
 
       const role = res.data.user.role
       if (role === 'doctor') {
-        if (res.data.user.username?.startsWith('tech_')) {
-          await router.push('/doctor/lab-center')
-        } else {
-          await router.push('/doctor/records')
-        }
+        await router.push('/doctor/records')
+      } else if (role === 'technician') {
+        await router.push('/doctor/lab-center')
       } else if (role === 'patient') {
         await router.push('/patient/records')
       } else if (role === 'supervisor') {

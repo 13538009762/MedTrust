@@ -42,6 +42,8 @@ function teardownSSE() {
   reconnectAttempt = 0
 }
 
+const activeBreakGlassNotices: Array<{ close: () => void }> = []
+
 export function useSSE() {
   const localListeners: EventCallback[] = []
   if (!authClearRegistered) {
@@ -116,18 +118,29 @@ export function useSSE() {
     activeToken = effectiveToken
     isConnecting = true
     let ticket = ''
+    let fatalAuthDenied = false
     try {
       try {
         const res = await createSSETicketApi()
         if (res && res.code === 200 && res.data?.ticket) {
           ticket = res.data.ticket
+        } else if (res && (res.code === 401 || res.code === 403)) {
+          fatalAuthDenied = true
         }
-      } catch (err) {
+      } catch (err: any) {
+        const status = err?.code ?? err?.response?.status
+        if (status === 401 || status === 403) {
+          fatalAuthDenied = true
+        }
         console.warn('[MedTrust SSE] 获取单次 Ticket 失败:', err)
       }
 
       // 登出清理、账号切换或后续连接已接管时放弃本次过期票据建连
       if (seq !== connectSeq || activeToken !== effectiveToken || !sessionStorage.getItem('medtrust_token')) {
+        return
+      }
+
+      if (fatalAuthDenied) {
         return
       }
 
@@ -227,19 +240,42 @@ export function useSSE() {
         notifyType = 'error'
         targetPath = '/patient/emergency'
         break
+      case 'emergency_reopened':
+        notifyType = 'warning'
+        targetPath = '/supervisor/emergency'
+        break
+      case 'user_status_changed':
+        notifyType = event.payload?.status === 'RESTRICTED' ? 'warning' : 'success'
+        targetPath = '/personal'
+        break
+      case 'key_unlock':
+        notifyType = 'warning'
+        targetPath = '/patient/auth'
+        break
+      case 'key_unlock_alert':
+        notifyType = 'error'
+        targetPath = '/patient/auth'
+        break
       default:
         notifyType = 'info'
+    }
+
+    // PAT-04: 同类型 break_glass 通知去重替换防刷屏
+    if (event.type === 'break_glass') {
+      while (activeBreakGlassNotices.length > 0) {
+        activeBreakGlassNotices.pop()?.close()
+      }
     }
 
     const displayMessage = targetPath
       ? `${event.message || ''}（点击立即查看）`
       : event.message
 
-    ElNotification({
+    const instance = ElNotification({
       title: event.title || '系统即时通知',
       message: displayMessage,
       type: notifyType,
-      duration: event.type === 'break_glass' ? 0 : 9000,
+      duration: event.type === 'break_glass' || event.type === 'key_unlock_alert' ? 0 : 9000,
       position: 'top-right',
       dangerouslyUseHTMLString: false,
       onClick: () => {
@@ -248,6 +284,9 @@ export function useSSE() {
         }
       }
     })
+    if (event.type === 'break_glass' && instance && typeof instance.close === 'function') {
+      activeBreakGlassNotices.push(instance)
+    }
   }
 
   function disconnect() {

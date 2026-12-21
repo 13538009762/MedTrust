@@ -17,6 +17,33 @@
       </div>
     </div>
 
+    <!-- 强制改密引导提示横幅（首次登录/临时密码/管理员重置密码） -->
+    <el-alert
+      v-if="auth.user?.must_change_pwd"
+      title="首次登录或管理员已重置密码，请先修改登录密码后解锁全部功能"
+      type="warning"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 16px;"
+    >
+      <template #default>
+        <span>为保障医疗数据访问安全，请立即设置全新的强登录密码（至少 8 位且包含字母与数字），改密完成后当前会话将自动续期并解锁系统功能。</span>
+        <el-button type="warning" size="small" style="margin-left: 12px;" @click="openPassDialog">
+          立即修改密码
+        </el-button>
+      </template>
+    </el-alert>
+
+    <!-- 所属医疗机构停用警示横幅 (ADM-04) -->
+    <el-alert
+      v-if="auth.user?.hospital_status === 0"
+      type="error"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 16px;"
+      :title="`您所属医疗机构（${auth.user?.hospital_name || '当前机构'}）已被管理员停用，当前仅可查看个人档案，临床接诊、检查回传与病历调阅已暂停`"
+    />
+
     <!-- 个人资料主卡片 -->
     <div class="profile-card" v-loading="loading">
       <!-- 1. 顶部身份横幅 -->
@@ -145,7 +172,7 @@
               </div>
             </div>
 
-            <div v-if="auth.user?.role === 'doctor' && auth.user?.hospital_id" class="field-item">
+            <div v-if="(auth.user?.role === 'doctor' || auth.user?.role === 'technician') && auth.user?.hospital_id" class="field-item">
               <span class="field-label">联盟链节点 MSP</span>
               <div class="field-val font-mono text-muted text-xs">
                 Org{{ auth.user.hospital_id }}MSP
@@ -200,7 +227,7 @@
               <span class="field-label">跨院病历调阅专属密钥</span>
               <div class="field-val contact-val">
                 <span class="font-mono font-bold" style="color: #64748b">
-                  {{ auth.user?.has_medical_key ? '已开启加密保护（未保存明文）' : '••••••' }}
+                  {{ auth.user?.has_medical_key ? '已开启加密保护（未保存明文）' : '尚未设置（建议立即设置 6 位专属密钥）' }}
                 </span>
                 <el-button
                   type="success"
@@ -208,7 +235,7 @@
                   size="small"
                   @click="openMedicalKeyDialog"
                 >
-                  修改密钥
+                  {{ auth.user?.has_medical_key ? '修改密钥' : '设置密钥' }}
                 </el-button>
               </div>
             </div>
@@ -216,8 +243,8 @@
             <div class="field-item">
               <span class="field-label">跨院防重名索引</span>
               <div class="field-val">
-                <el-tag size="small" type="success" effect="plain">
-                  已开启跨机构精准唯一匹配
+                <el-tag size="small" :type="auth.user?.id_card ? 'success' : 'warning'" effect="plain">
+                  {{ auth.user?.id_card ? '已开启跨机构精准唯一匹配' : '待补录身份证号' }}
                 </el-tag>
               </div>
             </div>
@@ -312,13 +339,13 @@
           <div class="form-tip">发生紧急破窗调阅时，系统网关将向该手机号发送安全预警</div>
         </el-form-item>
 
-        <el-form-item v-if="auth.user?.role === 'doctor' || auth.user?.role === 'admin'" label="专业职称 / 资质级别">
+        <el-form-item v-if="auth.user?.role === 'doctor' || auth.user?.role === 'technician' || auth.user?.role === 'admin'" label="专业职称 / 资质级别">
           <el-input
             v-model="editForm.title"
-            :disabled="auth.user?.role === 'doctor'"
-            placeholder="如：主任医师、副主任医师、主治医师"
+            :disabled="auth.user?.role === 'doctor' || auth.user?.role === 'technician'"
+            placeholder="如：主任医师、副主任医师、主治医师、主管检验技师"
           />
-          <div v-if="auth.user?.role === 'doctor'" class="form-tip">执业职称涉及跨科室专家会诊权限，由医院管理员统一核定，不可自行修改</div>
+          <div v-if="auth.user?.role === 'doctor' || auth.user?.role === 'technician'" class="form-tip">执业/医技职称涉及科室业务资质权限，由医院管理员统一核定，不可自行修改</div>
         </el-form-item>
       </el-form>
 
@@ -414,7 +441,7 @@
           <el-input 
             v-model="medicalKeyForm.new_key" 
             type="password" 
-            placeholder="请输入新的专属调阅密钥（≥4位）" 
+            placeholder="请输入新的专属调阅密钥（≥6位）" 
             show-password 
             :prefix-icon="Key"
           />
@@ -654,7 +681,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { 
   User, Edit, Lock, Camera, CopyDocument, CreditCard, Iphone, Key, 
   UploadFilled, RefreshRight, Refresh, Picture, Check, InfoFilled 
@@ -665,9 +692,17 @@ import { getRoleTagType, getRoleName, presetAvatars } from '@/utils/userProfileU
 import { validatePasswordStrength, isErrorToastShown, extractApiErrorMessage } from '@/utils/passwordPolicy'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
 import { useAuthStore } from '../stores/auth'
+import { useSSE } from '../composables/useSSE'
 
 const auth = useAuthStore()
+const { connect: connectSSE } = useSSE()
 const loading = ref(false)
+
+onMounted(() => {
+  if (auth.user?.must_change_pwd) {
+    openPassDialog()
+  }
+})
 
 const formattedCreatedAt = computed(() => {
   const raw = (auth.user as { created_at?: string } | null)?.created_at
@@ -684,6 +719,7 @@ const userInitials = computed(() => {
 const avatarGradient = computed(() => {
   const role = auth.user?.role
   if (role === 'doctor') return '#0284c7'
+  if (role === 'technician') return '#0891b2'
   if (role === 'patient') return '#059669'
   if (role === 'supervisor') return '#475569'
   if (role === 'admin') return '#0369a1'
@@ -784,17 +820,14 @@ function selectPreset(item: any, idx: number) {
 }
 
 // 利用离线 Canvas 将调节后的图片优化渲染为 360x360 高清正方形 Base64
-async function generateOptimizedAvatarBase64(): Promise<string> {
+async function generateOptimizedAvatarBase64(sourceUrl?: string): Promise<string> {
   return new Promise((resolve) => {
-    if (!previewAvatarUrl.value) {
+    const targetUrl = sourceUrl || previewAvatarUrl.value
+    if (!targetUrl) {
       resolve('')
       return
     }
-    // 若为 SVG 预设且未缩放旋转，直接返回
-    if (previewAvatarUrl.value.startsWith('data:image/svg+xml') && avatarRotate.value === 0 && avatarZoom.value === 100) {
-      resolve(previewAvatarUrl.value)
-      return
-    }
+    const isSvgSource = targetUrl.startsWith('data:image/svg+xml')
 
     const img = new Image()
     img.crossOrigin = 'anonymous'
@@ -805,7 +838,7 @@ async function generateOptimizedAvatarBase64(): Promise<string> {
       canvas.height = size
       const ctx = canvas.getContext('2d')
       if (!ctx) {
-        resolve(previewAvatarUrl.value)
+        resolve(isSvgSource ? '' : targetUrl)
         return
       }
 
@@ -817,26 +850,30 @@ async function generateOptimizedAvatarBase64(): Promise<string> {
       ctx.rotate((avatarRotate.value * Math.PI) / 180)
 
       const scale = avatarZoom.value / 100
+      const srcW = img.naturalWidth || img.width || size
+      const srcH = img.naturalHeight || img.height || size
       // 保持长宽比填满居中
-      const minDimension = Math.min(img.width, img.height)
-      const drawWidth = (img.width / minDimension) * size * scale
-      const drawHeight = (img.height / minDimension) * size * scale
+      const minDimension = Math.min(srcW, srcH)
+      const drawWidth = (srcW / minDimension) * size * scale
+      const drawHeight = (srcH / minDimension) * size * scale
 
       ctx.drawImage(img, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
       ctx.restore()
 
-      // 转换为高质量 JPEG Base64
+      // SVG 预设栅格化为 PNG，自定义照片转换为高质量 JPEG Base64
       try {
-        const resultBase64 = canvas.toDataURL('image/jpeg', 0.88)
+        const resultBase64 = isSvgSource
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', 0.88)
         resolve(resultBase64)
       } catch {
-        resolve(previewAvatarUrl.value)
+        resolve(isSvgSource ? '' : targetUrl)
       }
     }
     img.onerror = () => {
-      resolve(previewAvatarUrl.value)
+      resolve(isSvgSource ? '' : targetUrl)
     }
-    img.src = previewAvatarUrl.value
+    img.src = targetUrl
   })
 }
 
@@ -845,7 +882,7 @@ async function handleSaveAvatar() {
   let finalAvatarData = ''
   try {
     if (avatarActiveTab.value === 'presets' && selectedPresetIdx.value >= 0) {
-      finalAvatarData = presetAvatars[selectedPresetIdx.value].url
+      finalAvatarData = await generateOptimizedAvatarBase64(presetAvatars[selectedPresetIdx.value].url)
     } else if (previewAvatarUrl.value) {
       finalAvatarData = await generateOptimizedAvatarBase64()
     }
@@ -925,17 +962,34 @@ const editForm = ref({
 const ID_CARD_REGEX = /^[1-9]\d{5}(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]$/
 const PHONE_REGEX = /^1[3-9]\d{9}$/
 
-const editRules: FormRules = {
-  real_name: [{ required: true, message: '请输入真实姓名', trigger: 'blur' }],
-  id_card: [
-    { required: true, message: '请输入18位身份证号', trigger: 'blur' },
-    { pattern: ID_CARD_REGEX, message: '请输入合法的18位居民身份证号码', trigger: 'blur' },
-  ],
-  phone: [
-    { required: true, message: '请输入11位手机号', trigger: 'blur' },
-    { pattern: PHONE_REGEX, message: '请输入合法的11位中国大陆手机号码', trigger: 'blur' },
-  ],
-}
+const editRules = computed<FormRules>(() => {
+  const isPatient = auth.user?.role === 'patient'
+  return {
+    real_name: [{ required: true, message: '请输入真实姓名', trigger: 'blur' }],
+    id_card: isPatient
+      ? [
+          { required: true, message: '请输入18位身份证号', trigger: 'blur' },
+          { pattern: ID_CARD_REGEX, message: '请输入合法的18位居民身份证号码', trigger: 'blur' },
+        ]
+      : [
+          {
+            validator: (_rule: unknown, value: string, callback: (err?: Error) => void) => {
+              const trimmed = (value || '').trim()
+              if (!trimmed || ID_CARD_REGEX.test(trimmed)) {
+                callback()
+              } else {
+                callback(new Error('请输入合法的18位居民身份证号码，或留空'))
+              }
+            },
+            trigger: 'blur',
+          },
+        ],
+    phone: [
+      { required: true, message: '请输入11位手机号', trigger: 'blur' },
+      { pattern: PHONE_REGEX, message: '请输入合法的11位中国大陆手机号码', trigger: 'blur' },
+    ],
+  }
+})
 
 function openEditDialog() {
   if (!auth.user) return
@@ -1013,15 +1067,24 @@ async function handleSavePassword() {
 
   savingPass.value = true
   try {
-    const res: any = await updatePasswordApi({
+    const res = await updatePasswordApi({
       old_password: passForm.value.old_password,
       new_password: passForm.value.new_password,
     })
     if (res.code === 200) {
-      ElMessage.success('登录密码已成功更新，请牢记新密码！')
-      if (auth.user) {
+      const renewedToken = res.data?.token
+      if (renewedToken) {
+        auth.setToken(renewedToken)
+      }
+      if (res.data?.user) {
+        auth.setUser({ ...(auth.user || {}), ...res.data.user, must_change_pwd: false })
+      } else if (auth.user) {
         auth.setUser({ ...auth.user, must_change_pwd: false })
       }
+      if (renewedToken) {
+        connectSSE(renewedToken)
+      }
+      ElMessage.success('登录密码已成功更新，会话已自动续期，请牢记新密码！')
       passVisible.value = false
     } else {
       ElMessage.error(res?.message || '修改密码失败')
@@ -1058,12 +1121,12 @@ function openMedicalKeyDialog() {
 }
 
 async function handleSaveMedicalKey() {
-  if (!medicalKeyForm.value.new_key) {
+  if (!medicalKeyForm.value.new_key.trim()) {
     ElMessage.warning('请输入新的专属调阅密钥')
     return
   }
-  if (medicalKeyForm.value.new_key.length < 4) {
-    ElMessage.warning('专属调阅密钥长度不能少于 4 位')
+  if (medicalKeyForm.value.new_key.trim().length < 6) {
+    ElMessage.warning('专属调阅密钥长度不能少于 6 位')
     return
   }
   if (medicalKeyForm.value.new_key !== medicalKeyForm.value.confirm_key) {

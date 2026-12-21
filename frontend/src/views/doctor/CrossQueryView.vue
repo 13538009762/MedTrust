@@ -8,10 +8,12 @@
         :has-encounter-draft="hasEncounterDraft"
         :has-id-card-query="hasIdCardQuery"
         :patient-name="routePatientName"
+        :patient-id="routePatientId"
         :id-card="routeIdCard"
         @return-encounter="returnToEncounter"
         @back-records="router.push('/doctor/records')"
         @open-cross-ai="openCrossAIDiagnostic"
+        @clear-patient="handleClearTargetPatient"
         @refresh="refreshData"
       />
 
@@ -24,6 +26,7 @@
       :stats-count="statsCount"
       :loading="loading"
       @search="searchCrossRecords"
+      @clear="handleSearchClear"
     />
 
     <!-- 该患者做过的所有检查单与医学影像概览专区 -->
@@ -143,8 +146,10 @@
         :format-hosp-name="formatHospName"
         :format-record-status="formatRecordStatus"
         @view-image="openImageModal"
+        @view-file="openAttachmentFile"
         @view-pdf="openPdfPreview"
         @download-image="downloadImageFile"
+        @download-file="downloadAttachmentFile"
         @download-record="downloadRecordFile"
         @copy-text="copyToClipboard"
         @back="currentView = 'QUERY'"
@@ -228,6 +233,8 @@
       :current-symptoms="''"
       :present-illness="''"
       :department-name="'跨机构联合就诊中心'"
+      @adopt-soap="handleAdoptCrossSOAP"
+      @adopt-treatment="handleAdoptCrossTreatment"
     />
   </div>
 </template>
@@ -289,7 +296,6 @@ const hasEncounterDraft = computed(() => {
   }
 })
 
-const hasIdCardQuery = computed(() => !!route.query.id_card)
 const routePatientName = computed(() => (route.query.patient_name as string) || undefined)
 const routeIdCard = computed(() => (route.query.id_card as string) || undefined)
 
@@ -319,11 +325,37 @@ onBeforeUnmount(() => {
 const { currentScope, scopeMeta } = useCrossQueryScope(route, router)
 
 const {
-  statsCount, selectedHospital, selectedDataType, searchKeyword, results, loading, hasLoadedOnce,
-  getParsedExam, getExamTableSummary, searchCrossRecords, refreshData,
+  statsCount, selectedHospital, selectedDataType, searchKeyword, routePatientId, results, loading, hasLoadedOnce,
+  getParsedExam, getExamTableSummary, clearRoutePatient, searchCrossRecords, refreshData,
 } = useCrossRecordQuery(route, currentScope, {
   reuseAcrossScopes: true,
 })
+
+const hasIdCardQuery = computed(() => !!routePatientId.value || !!route.query.id_card)
+
+function handleClearTargetPatient() {
+  const hadRouteFilter = Boolean(route.query.patient_id || route.query.id_card || route.query.keyword)
+  searchKeyword.value = ''
+  if (hadRouteFilter || route.query.patient_name) {
+    clearRoutePatient(!hadRouteFilter)
+    const nextQuery = { ...route.query }
+    delete nextQuery.patient_id
+    delete nextQuery.patient_name
+    delete nextQuery.id_card
+    delete nextQuery.keyword
+    void router.replace({ path: route.path, query: nextQuery })
+    return
+  }
+  clearRoutePatient(true)
+}
+
+function handleSearchClear() {
+  if (routePatientId.value || route.query.id_card) {
+    handleClearTargetPatient()
+    return
+  }
+  void searchCrossRecords()
+}
 
 watch(() => route.params.scope, () => {
   if (currentView.value !== 'QUERY') {
@@ -381,7 +413,7 @@ const { promptTamperedRecordWarning } = useTamperWarning()
 
 const {
   pdfPreviewVisible, previewingRecord, imageModalVisible, imageModalUrl, imageModalTitle,
-  openImageModal, downloadImageFile, openPdfPreview, downloadRecordFile, copyToClipboard,
+  openImageModal, downloadImageFile, openAttachmentFile, downloadAttachmentFile, openPdfPreview, downloadRecordFile, copyToClipboard,
 } = useRecordFileActions(releasedRecord)
 
 const bgFlow = useBreakGlassFlow(currentTarget, {
@@ -466,13 +498,77 @@ async function enterDetailFromAllowed() {
   }
 }
 
+function persistAdoptedAiToDraft(patch: {
+  soap?: { subjective?: string; s?: string; objective?: string; o?: string; assessment?: string; a?: string; plan?: string; p?: string }
+  treatment?: string
+}) {
+  try {
+    const uid = auth.user?.id
+    const scopedKey = uid ? `medtrust_encounter_draft_${uid}` : 'medtrust_encounter_draft'
+    const raw = sessionStorage.getItem(scopedKey) || sessionStorage.getItem('medtrust_encounter_draft')
+    if (!raw) return false
+    const draft = JSON.parse(raw) as Record<string, any>
+    if (!draft || draft.selectedPatientInfo?.id !== crossTargetPatient.value.id) return false
+    draft.initForm = draft.initForm || {}
+    draft.directForm = draft.directForm || {}
+    if (patch.soap) {
+      const s = patch.soap.subjective || patch.soap.s || ''
+      const o = patch.soap.objective || patch.soap.o || ''
+      const a = patch.soap.assessment || patch.soap.a || ''
+      const p = patch.soap.plan || patch.soap.p || ''
+      if (s) draft.initForm.chief_complaint = s
+      if (o) draft.initForm.diagnostic_basis = o
+      if (a) {
+        if (draft.encounterMode === 'DIRECT') draft.directForm.diagnosis = a
+        else draft.initForm.initial_diagnosis = a
+      }
+      if (p) draft.directForm.treatment_plan = p
+    }
+    if (patch.treatment) {
+      const cur = String(draft.directForm.treatment_plan || '').trim()
+      draft.directForm.treatment_plan = cur && !cur.includes(patch.treatment) ? `${cur}\n${patch.treatment}` : (cur || patch.treatment)
+    }
+    draft.timestamp = Date.now()
+    sessionStorage.setItem(scopedKey, JSON.stringify(draft))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function handleAdoptCrossSOAP(soap: { subjective?: string; s?: string; objective?: string; o?: string; assessment?: string; a?: string; plan?: string; p?: string }) {
+  if (!soap) return
+  const saved = persistAdoptedAiToDraft({ soap })
+  const text = `【S】${soap.subjective || soap.s || ''}\n【O】${soap.objective || soap.o || ''}\n【A】${soap.assessment || soap.a || ''}\n【P】${soap.plan || soap.p || ''}`
+  try { sessionStorage.setItem('medtrust_ai_adopted_soap', text) } catch {}
+  if (saved) {
+    ElMessage.success('已将跨院 SOAP 摘要回填至当前患者接诊草稿')
+  } else {
+    ElMessage.success('已暂存跨院 SOAP 摘要（可在接诊录入页直接粘贴引用）')
+  }
+}
+
+function handleAdoptCrossTreatment(plan: unknown) {
+  const text = typeof plan === 'string'
+    ? plan.trim()
+    : (plan && typeof plan === 'object'
+        ? String((plan as Record<string, unknown>).plan || (plan as Record<string, unknown>).treatment_plan || (plan as Record<string, unknown>).summary || JSON.stringify(plan)).trim()
+        : '')
+  if (!text) return
+  const saved = persistAdoptedAiToDraft({ treatment: text })
+  try { sessionStorage.setItem('medtrust_ai_adopted_treatment', text) } catch {}
+  if (saved) {
+    ElMessage.success('已将既往处置方案写入当前患者接诊草稿')
+  } else {
+    ElMessage.success('已暂存既往处置方案供接诊参考')
+  }
+}
+
 async function handleAccess(row: MedicalRecordRow) {
   currentTarget.value = row
-  const isSelf = row.doctor_id === auth.user?.id
-  const isSameHosp = row.hospital_id === auth.user?.hospital_id
 
-  // 1. 若当前已具备调阅权（本人责任病历、同院、跨院已授权或24小时破窗有效期内），优先直接放行展示
-  if (row.has_access || isSelf || isSameHosp) {
+  // 1. DOC-14: 严格以 row.has_access 为第一判据，避免本院未授权(PRIVATE/跨科)病历跳过安全网关预检
+  if (row.has_access) {
     try {
       const recRes = await getRecordDetailApi(row.id)
       if (recRes.code === 200) {

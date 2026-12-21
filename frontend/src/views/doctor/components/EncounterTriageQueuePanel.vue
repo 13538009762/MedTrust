@@ -381,7 +381,7 @@
           <template #default="{ row }">
             <div class="row-actions-cell" @click.stop>
               <button
-                v-if="row.status === 'EXAM_COMPLETED' || row.status === 'INITIAL_DIAGNOSIS'"
+                v-if="canFinalizeEncounter(row)"
                 type="button"
                 class="row-action-link is-urgent"
                 @click="$emit('open-final', row)"
@@ -416,7 +416,7 @@
                   <el-dropdown-menu>
                     <el-dropdown-item command="detail">调阅全景病历</el-dropdown-item>
                     <el-dropdown-item
-                      v-if="row.status === 'EXAM_COMPLETED' || row.status === 'INITIAL_DIAGNOSIS'"
+                      v-if="canFinalizeEncounter(row)"
                       command="final"
                     >
                       下达最终诊断
@@ -730,7 +730,7 @@ function getStatusPillMeta(row: MedicalRecordRow): { cls: string; label: string 
   if (st === 'PROCESSING_EXAM') return { cls: 'is-sky', label: '检查中' }
   if (st === 'EXAM_COMPLETED') return { cls: 'is-blue', label: '待确诊' }
   if (st === 'INITIAL_DIAGNOSIS') return { cls: 'is-blue', label: '待确诊' }
-  if (st === 'COMPLETED' || st === '已接诊' || st === '已归档存证' || row.diagnosis) {
+  if (st === 'COMPLETED' || st === '已接诊' || st === '已归档存证') {
     return { cls: 'is-green', label: '已归档' }
   }
   return { cls: 'is-slate', label: formatRecordStatus(st) }
@@ -791,12 +791,22 @@ function handleExportRecords() {
   ElMessage.success(`已导出 ${targetRows.length} 条临床就诊记录 (CSV)`)
 }
 
+// DOC-13: 仅本人经治且处于待确诊状态的病历允许发起终诊，避免点击同事病历填表后触发后端 403 COMPLETE_ENCOUNTER_IDOR
+function canFinalizeEncounter(row: MedicalRecordRow): boolean {
+  return (
+    (row.status === 'EXAM_COMPLETED' || row.status === 'INITIAL_DIAGNOSIS') &&
+    row.doctor_id === auth.user?.id
+  )
+}
+
 // ── 更多下拉菜单操作 ──
 function handleMoreCommand(cmd: string, row: MedicalRecordRow) {
   if (cmd === 'detail') {
     emit('view-detail', row)
   } else if (cmd === 'final') {
-    emit('open-final', row)
+    if (canFinalizeEncounter(row)) {
+      emit('open-final', row)
+    }
   } else if (cmd === 'timeline') {
     openPatientTimelineDrawer(row)
   } else if (cmd === 'pdf') {

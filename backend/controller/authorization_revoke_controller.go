@@ -49,6 +49,12 @@ func (ctrl *AccessController) RevokeAuthorization(c *gin.Context) {
 			return
 		}
 
+		// PAT-03: 隐私锁定策略不可作为普通授权被撤销
+		if currentAuth.AuthTargetType == "PRIVATE" {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "隐私锁定策略受系统保护，请前往「我的病历 -> 共享可见性设置」中调整，不可通过撤销授权接口移除", Data: currentAuth})
+			return
+		}
+
 		// 幂等性保护：若已经处于撤销终态，直接返回 200 成功
 		if currentAuth.Status == "REVOKED" {
 			c.JSON(http.StatusOK, model.Response{Code: 200, Message: "授权先前已完成撤销与链上存证，无需重复撤销", Data: currentAuth})

@@ -800,19 +800,20 @@ func countPendingChainAnchorLogs(t *testing.T, targetID string) int64 {
 	return n
 }
 
-// TestSecurity_Task5_TechnicianBlockedFromClinicalRoutes 验证 Task 5 后端 RBAC 守卫：
-// 沿用 4 角色枚举（doctor + tech_* 用户名约定，不新增第 5 角色），强制拦截 tech_* 访问临床开单/破窗/申请/密钥解锁/AI 诊断接口，
-// 同时保持 tech_* 正常访问医技检查工作台 (/api/v1/exam-orders)。
+// TestSecurity_Task5_TechnicianBlockedFromClinicalRoutes 验证五角色模型后端 RBAC 守卫：
+// 独立角色 role = "technician" 强制拦截医技访问临床开单/破窗/申请/密钥解锁/AI 诊断接口，
+// 同时保持医技正常访问医技检查工作台 (/api/v1/exam-orders)。
 func TestSecurity_Task5_TechnicianBlockedFromClinicalRoutes(t *testing.T) {
 	r := initHighVulnTestEnv(t)
 	ts := time.Now().UnixNano()
 	techUser := model.User{
-		UserNo:     fmt.Sprintf("TECH_T5_%d", ts),
-		Username:   fmt.Sprintf("tech_lab_%d", ts),
-		RealName:   "检验科技师",
-		Role:       "doctor",
-		HospitalID: 1,
-		Status:     "NORMAL",
+		UserNo:       fmt.Sprintf("TECH_T5_%d", ts),
+		Username:     fmt.Sprintf("tech_lab_%d", ts),
+		RealName:     "检验科技师",
+		Role:         "technician",
+		HospitalID:   1,
+		DepartmentID: 3,
+		Status:       "NORMAL",
 	}
 	if err := repository.DB.Create(&techUser).Error; err != nil {
 		t.Fatalf("创建医技测试账号失败: %v", err)

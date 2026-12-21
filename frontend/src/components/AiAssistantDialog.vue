@@ -1,5 +1,5 @@
 <template>
-  <div class="ai-assistant-wrapper">
+  <div v-if="auth.user?.role !== 'technician'" class="ai-assistant-wrapper">
     <!-- 悬浮触发微标按钮 -->
     <button
       type="button"

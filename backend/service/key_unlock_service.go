@@ -110,6 +110,10 @@ func validateKeyUnlockDoctorEligibility(doctorID uint64, targetRecordHospitalID 
 	return docPtr, nil
 }
 
+func hasPatientMedicalKey(patient model.User) bool {
+	return strings.TrimSpace(patient.MedicalKeyHash) != "" || strings.TrimSpace(patient.MedicalKey) != ""
+}
+
 // UnlockPatientByKeyInput 患者全档密钥解锁入参
 type UnlockPatientByKeyInput struct {
 	PatientID  uint64
@@ -139,6 +143,10 @@ func (s *KeyUnlockService) UnlockPatientByKey(ctx context.Context, doctorID uint
 
 	if err := checkKeyUnlockRiskBlocked(doctor, patient.ID, true, "PATIENT", patient.UserNo, clientIPFromContext(ctx)); err != nil {
 		return nil, nil, err
+	}
+	// DOC-16: 未设密钥患者前置拦截，绝不扣减医生防爆破计数或向患者发送误报暴力破解告警
+	if !hasPatientMedicalKey(patient) {
+		return nil, nil, ErrMedicalKeyNotSet
 	}
 
 	// 单医生分片串行锁：确保高并发暴力试探严格在第 5 次失败时即刻锁定
@@ -176,6 +184,11 @@ func (s *KeyUnlockService) UnlockPatientByKey(ctx context.Context, doctorID uint
 	auth, err := commitAndCreateAuthorizationWithMethod("AUTHORIZATION_KEY", authNo, "DOCTOR", doctorID, "ALL", 0, patient.ID, startTime, endTime, "")
 	if err != nil {
 		return nil, nil, err
+	}
+
+	// DOC-16: 全档现场密钥解锁成功后自动核销该医生对该患者的待审申请单
+	if err := repository.DefaultAuthPolicyRepository.ApprovePendingRequestsForPatient(patient.ID, doctorID); err != nil {
+		return nil, nil, fmt.Errorf("核准关联待处理调阅申请失败: %w", err)
 	}
 
 	DefaultAuditService.Log(doctorID, "KEY_UNLOCK_SUCCESS", "PATIENT", patient.UserNo, doctor.HospitalID, "SUCCESS", "LOW", clientIPFromContext(ctx))
@@ -238,6 +251,10 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 
 	if err := checkKeyUnlockRiskBlocked(doctor, patient.ID, rec.HospitalID != doctor.HospitalID, "RECORD", rec.RecordNo, clientIPFromContext(ctx)); err != nil {
 		return nil, err
+	}
+	// DOC-16: 未设密钥患者前置拦截，绝不扣减医生防爆破计数或向患者发送误报暴力破解告警
+	if !hasPatientMedicalKey(patient) {
+		return nil, ErrMedicalKeyNotSet
 	}
 
 	// 单医生分片串行锁：确保高并发暴力试探严格在第 5 次失败时即刻锁定
@@ -304,7 +321,7 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 	})
 
 	// 加载完整解锁病历
-	fullRecord, err := DefaultMedicalService.GetRecordByID(input.RecordID)
+	fullRecord, err := DefaultMedicalService.GetRecordByIDForCaller(input.RecordID, doctorID, "doctor")
 	if err != nil {
 		return nil, fmt.Errorf("解锁病历失败: %w", err)
 	}
@@ -324,6 +341,7 @@ func commitAndCreateAuthorizationWithMethod(businessType, authNo, targetType str
 		"scope":       scopeType,
 		"record_id":   recordID,
 		"status":      "ACTIVE",
+		"expire_time": endTime.Format(time.RFC3339),
 		"timestamp":   time.Now().Format(time.RFC3339),
 	}
 	if authMethod != "" {

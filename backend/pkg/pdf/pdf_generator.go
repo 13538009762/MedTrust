@@ -31,6 +31,7 @@ type AttestationData struct {
 	Diagnosis        string
 	Etiology         string
 	TreatmentPlan    string
+	SOAPContent      string
 	FabricTxID       string
 	BlockHeight      uint64
 	IPFSCID          string
@@ -318,6 +319,9 @@ func GenerateAttestationPDF(data AttestationData) ([]byte, error) {
 		drawLongText("病因分析与诱因", data.Etiology)
 	}
 	drawLongText("处置与治疗方案", data.TreatmentPlan)
+	if strings.TrimSpace(data.SOAPContent) != "" {
+		drawLongText("规范临床 SOAP 病历全文", strings.TrimSpace(data.SOAPContent))
+	}
 	curY -= 4
 	drawHLine(curY)
 

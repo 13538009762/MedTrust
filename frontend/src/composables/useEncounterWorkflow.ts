@@ -28,6 +28,8 @@ export interface EncounterWorkflowCallbacks {
   setView: (view: 'LIST' | 'CREATE' | 'FINAL' | 'DETAIL') => void
   /** 提交成功后刷新列表 */
   refreshRecords: () => void
+  /** 终诊提交成功后回调，便于宿主视图关闭对应子标签与清理快照 */
+  onFinalSubmitted?: (recordId: number) => void
 }
 
 export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
@@ -158,7 +160,7 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
   const initForm = ref<EncounterInitForm>({
     patient_id: undefined,
     encounter_type: 'OUTPATIENT',
-    department_name: '心血管内科',
+    department_name: '心内科',
     onset_time: '',
     duration: '持续 2 天',
     chief_complaint: '',
@@ -190,6 +192,16 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
     soap_content: ''
   })
 
+  interface FinalFormDraft {
+    diagnosis: string
+    etiology: string
+    treatment_plan: string
+    soap_content: string
+    soapManuallyEdited: boolean
+    lastGeneratedFinalSoap: string
+  }
+
+  const finalFormDrafts = new Map<number, FinalFormDraft>()
   const finalForm = ref<DiagnosisFormState>({
     diagnosis: '',
     etiology: '',
@@ -198,8 +210,80 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
   })
   const activeRecordForFinal = ref<MedicalRecordRow | null>(null)
   const soapManuallyEdited = ref(false)
+  const finalSoapManuallyEdited = ref(false)
   let lastGeneratedDirectSoap = ''
   let lastGeneratedFinalSoap = ''
+  let isRestoringFinalDraft = false
+
+  function saveActiveFinalDraft() {
+    const curId = activeRecordForFinal.value?.id
+    if (!curId) return
+    finalFormDrafts.set(curId, {
+      diagnosis: finalForm.value.diagnosis,
+      etiology: finalForm.value.etiology,
+      treatment_plan: finalForm.value.treatment_plan,
+      soap_content: finalForm.value.soap_content,
+      soapManuallyEdited: finalSoapManuallyEdited.value,
+      lastGeneratedFinalSoap,
+    })
+  }
+
+  function restoreOrInitFinalDraft(rec: MedicalRecordRow) {
+    const existing = finalFormDrafts.get(rec.id)
+    if (existing) {
+      isRestoringFinalDraft = true
+      try {
+        lastGeneratedFinalSoap = existing.lastGeneratedFinalSoap
+        finalForm.value = {
+          diagnosis: existing.diagnosis,
+          etiology: existing.etiology,
+          treatment_plan: existing.treatment_plan,
+          soap_content: existing.soap_content,
+        }
+        finalSoapManuallyEdited.value = existing.soapManuallyEdited
+      } finally {
+        isRestoringFinalDraft = false
+      }
+      return
+    }
+    isRestoringFinalDraft = true
+    try {
+      lastGeneratedFinalSoap = ''
+      finalSoapManuallyEdited.value = false
+      finalForm.value = {
+        diagnosis: rec.diagnosis || rec.initial_diagnosis || '',
+        etiology: rec.etiology || '',
+        treatment_plan: rec.treatment_plan || '',
+        soap_content: ''
+      }
+    } finally {
+      isRestoringFinalDraft = false
+    }
+    generateSOAPRecord()
+    saveActiveFinalDraft()
+  }
+
+  function switchFinalRecord(row: MedicalRecordRow) {
+    if (activeRecordForFinal.value && activeRecordForFinal.value.id !== row.id) {
+      saveActiveFinalDraft()
+    }
+    activeRecordForFinal.value = row
+    restoreOrInitFinalDraft(row)
+  }
+
+  function clearFinalDraft(recordId?: number) {
+    if (recordId !== undefined) {
+      finalFormDrafts.delete(recordId)
+      if (activeRecordForFinal.value?.id === recordId) {
+        activeRecordForFinal.value = null
+        finalForm.value = { diagnosis: '', etiology: '', treatment_plan: '', soap_content: '' }
+        lastGeneratedFinalSoap = ''
+        finalSoapManuallyEdited.value = false
+      }
+      return
+    }
+    finalFormDrafts.clear()
+  }
 
   watch(
     () => directForm.value.soap_content,
@@ -216,10 +300,11 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
   watch(
     () => finalForm.value.soap_content,
     (val) => {
+      if (isRestoringFinalDraft) return
       if (val && val !== lastGeneratedFinalSoap) {
-        soapManuallyEdited.value = true
+        finalSoapManuallyEdited.value = true
       } else if (!val) {
-        soapManuallyEdited.value = false
+        finalSoapManuallyEdited.value = false
       }
     },
     { flush: 'sync' }
@@ -340,11 +425,24 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
     return parts.join('; ')
   }
 
+  function buildVitalSignsString(): string {
+    const parts: string[] = []
+    const t = String(vitals.value.temperature ?? '').trim()
+    const bp = String(vitals.value.blood_pressure ?? '').trim()
+    const hr = String(vitals.value.heart_rate ?? '').trim()
+    const spo2 = String(vitals.value.spo2 ?? '').trim()
+    if (t) parts.push(`T: ${t}℃`)
+    if (bp) parts.push(`BP: ${bp} mmHg`)
+    if (hr) parts.push(`HR: ${hr} bpm`)
+    if (spo2) parts.push(`SpO2: ${spo2}%`)
+    return parts.join(', ')
+  }
+
   function generateDirectSOAP() {
     const pName = selectedPatientInfo.value?.real_name || '就诊患者'
     const timeStr = initForm.value.onset_time || new Date().toLocaleString()
     const docName = auth.user?.real_name || '经治医师'
-    const vitalStr = `T: ${vitals.value.temperature}℃, BP: ${vitals.value.blood_pressure} mmHg, HR: ${vitals.value.heart_rate} bpm, SpO2: ${vitals.value.spo2}%`
+    const vitalStr = buildVitalSignsString() || '未录入'
 
     const soapText = `【MedTrust 医疗可信共享·国家卫健委规范临床 SOAP 病历】
 --------------------------------------------------------------------------------
@@ -410,7 +508,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
 存证机构：${rec.hospital_name || auth.user?.hospital_name || '本医疗中心'} | 加密协议：AES-256-GCM | 存证底层：Hyperledger Fabric`
 
     lastGeneratedFinalSoap = soapText
-    soapManuallyEdited.value = false
+    finalSoapManuallyEdited.value = false
     finalForm.value.soap_content = soapText
   }
 
@@ -447,7 +545,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
 
   function startNewBlankEncounter() {
     encounterMode.value = 'DIRECT'
-    const defaultDept = auth.user?.department_name || '心血管内科'
+    const defaultDept = auth.user?.department_name || '心内科'
     const isEmergency = defaultDept.includes('急诊')
     // 必须先选择就诊人，初始不预选张三或任何患者！
     initForm.value = {
@@ -517,7 +615,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
     if (submitting.value) return
     submitting.value = true
     try {
-      const vitalStr = `T: ${vitals.value.temperature}℃, BP: ${vitals.value.blood_pressure} mmHg, HR: ${vitals.value.heart_rate} bpm, SpO2: ${vitals.value.spo2}%`
+      const vitalStr = buildVitalSignsString()
       const isDirectManuallyEdited =
         soapManuallyEdited.value &&
         Boolean(directForm.value.soap_content.trim()) &&
@@ -585,7 +683,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
     if (submitting.value) return
     submitting.value = true
     try {
-      const vitalStr = `T: ${vitals.value.temperature}℃, BP: ${vitals.value.blood_pressure} mmHg, HR: ${vitals.value.heart_rate} bpm, SpO2: ${vitals.value.spo2}%`
+      const vitalStr = buildVitalSignsString()
       const payload = {
         patient_id: initForm.value.patient_id,
         encounter_type: initForm.value.encounter_type,
@@ -640,6 +738,9 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
 
   // ── 最终确诊阶段 ──
   async function openFinalDialog(row: MedicalRecordRow) {
+    if (activeRecordForFinal.value && activeRecordForFinal.value.id !== row.id) {
+      saveActiveFinalDraft()
+    }
     const seq = ++finalRiskSeq
     const clonedRow: MedicalRecordRow = { ...row }
     activeRecordForFinal.value = clonedRow
@@ -654,39 +755,34 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
       } catch {}
     }
     if (seq !== finalRiskSeq) return
-    lastGeneratedFinalSoap = ''
-    soapManuallyEdited.value = false
-    finalForm.value = {
-      diagnosis: clonedRow.diagnosis || clonedRow.initial_diagnosis || '',
-      etiology: clonedRow.etiology || '',
-      treatment_plan: clonedRow.treatment_plan || '',
-      soap_content: ''
-    }
-    generateSOAPRecord()
+    restoreOrInitFinalDraft(clonedRow)
     callbacks.setView('FINAL')
   }
 
   async function submitFinalEncounter() {
     if (submittingFinal.value || !activeRecordForFinal.value) return
+    const submittedRecordId = activeRecordForFinal.value.id
     submittingFinal.value = true
     try {
       const isFinalManuallyEdited =
-        soapManuallyEdited.value &&
+        finalSoapManuallyEdited.value &&
         Boolean(finalForm.value.soap_content.trim()) &&
         finalForm.value.soap_content !== lastGeneratedFinalSoap
       if (!isFinalManuallyEdited || !finalForm.value.soap_content.trim()) {
         generateSOAPRecord()
       }
       const p = {
-        record_id: activeRecordForFinal.value.id,
+        record_id: submittedRecordId,
         diagnosis: finalForm.value.diagnosis,
         etiology: finalForm.value.etiology,
         treatment_plan: finalForm.value.treatment_plan,
         soap_content: finalForm.value.soap_content
       }
-      const res: any = await completeEncounterFinalApi(activeRecordForFinal.value.id, p)
+      const res: any = await completeEncounterFinalApi(submittedRecordId, p)
       if (res.code === 200) {
         ElMessage.success('最终确诊已签署下达，全量临床 SOAP 病历已成功完成 Hyperledger Fabric 区块链存证！')
+        clearFinalDraft(submittedRecordId)
+        callbacks.onFinalSubmitted?.(submittedRecordId)
         callbacks.setView('LIST')
         callbacks.refreshRecords()
       } else {
@@ -724,6 +820,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
     finalForm,
     activeRecordForFinal,
     soapManuallyEdited,
+    finalSoapManuallyEdited,
     // 患者选择
     fetchPatients,
     onPatientSelect,
@@ -741,6 +838,8 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
     submitDirectEncounter,
     submitInitialEncounter,
     openFinalDialog,
+    switchFinalRecord,
+    clearFinalDraft,
     submitFinalEncounter,
   }
 }

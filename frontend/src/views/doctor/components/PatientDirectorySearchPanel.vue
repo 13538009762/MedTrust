@@ -69,7 +69,7 @@
           class="cross-search-input"
           clearable
           @keyup.enter="emitSearch"
-          @clear="emitSearch"
+          @clear="emitClear"
         >
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
@@ -101,6 +101,7 @@ const emit = defineEmits<{
   (e: 'update:selectedDataType', val: string): void
   (e: 'update:searchKeyword', val: string): void
   (e: 'search'): void
+  (e: 'clear'): void
 }>()
 
 const hospitalModel = computed({
@@ -122,6 +123,10 @@ function emitScope(val: QueryScope | string | number | undefined) {
 
 function emitSearch() {
   emit('search')
+}
+
+function emitClear() {
+  emit('clear')
 }
 </script>
 

@@ -5,6 +5,7 @@ import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { listRecordsApi, getRecordDetailApi, getPatientInfectionRisksApi } from '@/api'
+import { useAuthStore } from '@/stores/auth'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
 import type { MedicalRecordRow } from '@/types/clinical'
 
@@ -15,10 +16,12 @@ export interface UseDoctorRecordListOptions {
 
 export function useDoctorRecordList() {
   const router = useRouter()
+  const auth = useAuthStore()
 
   // ── 列表与检索状态 ──
   const loading = ref(false)
   const records = ref<MedicalRecordRow[]>([])
+  const hasMorePages = ref(false)
   const activeStatusFilter = ref('ALL')
   const searchKeyword = ref('')
 
@@ -88,32 +91,51 @@ export function useDoctorRecordList() {
     return st
   }
 
-  // ── 数据获取 ──
+  // ── 数据获取（DOC-13：显式按本院 hospital_id 过滤并分页拉全，避免外院病历挤掉本院接诊列表） ──
   async function fetchRecords() {
     loading.value = true
+    hasMorePages.value = false
     try {
-      const res = await listRecordsApi()
-      if (res.code === 200) {
-        const allRecords = (res.data ?? []) as MedicalRecordRow[]
-        const authorizedList = allRecords.filter((r) => {
-          if (r.has_access === false) return false
-          if (r.access_type === 'UNAUTHORIZED') return false
-          if (typeof r.diagnosis === 'string' && r.diagnosis.includes('未授权掩码')) return false
-          return true
-        })
-        records.value = authorizedList.map((r) => {
-          if (!r.patient_name || r.patient_name === '患者' || r.patient_name.startsWith('患者#')) {
-            r.patient_name = formatPatientName(r)
-          }
-          if (!r.doctor_name) {
-            r.doctor_name = '经治医师'
-          }
-          if (r.status === '已接诊' || (!r.need_exam && r.diagnosis)) {
-            r.status = 'COMPLETED'
-          }
-          return r
-        })
+      const PAGE_SIZE = 100
+      const MAX_PAGES = 10
+      const hospitalId = auth.user?.hospital_id
+      const allRecords: MedicalRecordRow[] = []
+
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const params: Record<string, unknown> = { page, page_size: PAGE_SIZE }
+        if (hospitalId && hospitalId > 0) {
+          params.hospital_id = hospitalId
+        }
+        const res = await listRecordsApi(params)
+        if (res.code !== 200) break
+        const batch = (res.data ?? []) as MedicalRecordRow[]
+        allRecords.push(...batch)
+        if (batch.length < PAGE_SIZE) {
+          break
+        }
+        if (page === MAX_PAGES) {
+          hasMorePages.value = true
+        }
       }
+
+      const authorizedList = allRecords.filter((r) => {
+        if (r.has_access === false) return false
+        if (r.access_type === 'UNAUTHORIZED') return false
+        if (typeof r.diagnosis === 'string' && r.diagnosis.includes('未授权掩码')) return false
+        return true
+      })
+      records.value = authorizedList.map((r) => {
+        if (!r.patient_name || r.patient_name === '患者' || r.patient_name.startsWith('患者#')) {
+          r.patient_name = formatPatientName(r)
+        }
+        if (!r.doctor_name) {
+          r.doctor_name = '经治医师'
+        }
+        if (r.status === '已接诊' || r.status === '已归档存证') {
+          r.status = 'COMPLETED'
+        }
+        return r
+      })
     } catch (err: unknown) {
       if (!isErrorToastShown(err)) {
         const e = err as { message?: string }
@@ -133,7 +155,6 @@ export function useDoctorRecordList() {
       ElMessage.warning('请先在左侧选择就诊患者')
       return
     }
-    const idCard = selectedPatientInfo.value.id_card || selectedPatientInfo.value.real_name
     saveEncounterDraft()
     ElMessage.info({
       message: `已暂存患者【${selectedPatientInfo.value.real_name}】初诊录入内容，调阅病历后点击左上角即可返回继续编辑`,
@@ -142,9 +163,8 @@ export function useDoctorRecordList() {
     router.push({
       path: '/doctor/cross-query',
       query: {
-        id_card: idCard,
+        patient_id: selectedPatientInfo.value.id ? String(selectedPatientInfo.value.id) : undefined,
         patient_name: selectedPatientInfo.value.real_name,
-        patient_id: selectedPatientInfo.value.id,
         scope: 'all',
         from: 'encounter_create'
       }
@@ -172,7 +192,7 @@ export function useDoctorRecordList() {
         if (!cloned.doctor_name) {
           cloned.doctor_name = '李建国医生'
         }
-        if (cloned.status === '已接诊' || cloned.status === '已归档存证' || cloned.diagnosis) {
+        if (cloned.status === '已接诊' || cloned.status === '已归档存证') {
           cloned.status = 'COMPLETED'
         }
         detailRecord.value = cloned
@@ -205,6 +225,7 @@ export function useDoctorRecordList() {
     // 列表状态
     loading,
     records,
+    hasMorePages,
     activeStatusFilter,
     searchKeyword,
     waitingExamCount,

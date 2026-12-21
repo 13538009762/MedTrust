@@ -101,7 +101,7 @@ func respondKeyUnlockError(c *gin.Context, err error) {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: err.Error()})
 	case errors.Is(err, service.ErrKeyVerifyFailed):
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: err.Error()})
-	case errors.Is(err, service.ErrKeyUnlockDaysExceeded), errors.Is(err, service.ErrAuthDaysExceeded):
+	case errors.Is(err, service.ErrMedicalKeyNotSet), errors.Is(err, service.ErrKeyUnlockDaysExceeded), errors.Is(err, service.ErrAuthDaysExceeded):
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 	case errors.Is(err, service.ErrKeyUnlockLimit):
 		c.JSON(http.StatusTooManyRequests, model.Response{Code: 429, Message: err.Error()})

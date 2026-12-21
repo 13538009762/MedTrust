@@ -2,7 +2,7 @@
  * 用户与鉴权领域模型定义
  */
 
-export type UserRole = 'doctor' | 'patient' | 'admin' | 'supervisor'
+export type UserRole = 'doctor' | 'technician' | 'patient' | 'admin' | 'supervisor'
 export type UserStatus = 'NORMAL' | 'RESTRICTED' | 'DISABLED'
 
 export interface User {
@@ -12,6 +12,7 @@ export interface User {
   real_name: string
   role: UserRole
   hospital_id: number
+  hospital_no?: string
   department_id: number
   title?: string
   phone?: string
@@ -19,8 +20,10 @@ export interface User {
   medical_key?: string
   medical_key_hash?: string
   must_change_pwd?: boolean
+  locked_until?: string | null
   status: UserStatus
   hospital_name?: string
+  hospital_status?: number
   department_name?: string
   has_medical_key?: boolean
   avatar?: string
@@ -75,6 +78,15 @@ export interface CreateUserReq {
 
 export interface UpdateUserStatusReq {
   status: UserStatus
+}
+
+export interface UpdateUserReq {
+  real_name?: string
+  hospital_id?: number
+  department_id?: number
+  title?: string
+  phone?: string
+  id_card?: string
 }
 
 export interface ResetPasswordReq {

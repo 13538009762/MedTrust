@@ -494,21 +494,48 @@ func (s *ConsistencyService) ReconcileRecord(recordID uint64) (*model.MedicalRec
 	return &rec, nil
 }
 
-func recoverMedicalRecordTxMeta(recordNo string) (string, uint64) {
+func businessTypesForRecovery(businessType string) []string {
+	switch businessType {
+	case "REVOKE_AUTH", "AUTH_REVOKE":
+		return []string{"REVOKE_AUTH", "AUTH_REVOKE"}
+	case "AUTHORIZATION", "AUTHORIZATION_KEY", "AUTH_RECORD":
+		return []string{"AUTHORIZATION", "AUTHORIZATION_KEY", "AUTH_RECORD"}
+	case "EMERGENCY_AUDIT", "EMERGENCY_STATUS":
+		return []string{"EMERGENCY_AUDIT", "EMERGENCY_STATUS"}
+	case "EMERGENCY_ACCESS", "EMERGENCY", "EMERGENCY_RECORD":
+		return []string{"EMERGENCY_ACCESS", "EMERGENCY", "EMERGENCY_RECORD"}
+	case "AUDIT", "AUDIT_LOG", "AUDIT_RECORD":
+		return []string{"AUDIT", "AUDIT_LOG", "AUDIT_RECORD"}
+	default:
+		return []string{"MEDICAL_RECORD", "MEDICAL_ASSET"}
+	}
+}
+
+func recoverEntityTxMeta(businessType, businessID string) (string, uint64) {
 	if repository.DB != nil {
 		var btx model.BlockchainTransaction
-		if err := repository.DB.Where("business_id = ? AND tx_id <> ''", recordNo).Order("id desc").First(&btx).Error; err == nil && btx.TxID != "" {
+		types := businessTypesForRecovery(businessType)
+		if err := repository.DB.Where("business_type IN ? AND business_id = ? AND tx_id <> ''", types, businessID).
+			Order("id desc").First(&btx).Error; err == nil && btx.TxID != "" && !strings.HasPrefix(btx.TxID, "LOG-") {
 			return btx.TxID, btx.BlockNo
 		}
 	}
-	if blockchain.DefaultService != nil {
-		if hist, err := blockchain.DefaultService.GetHistory(recordNo); err == nil {
+	if (businessType == "MEDICAL_RECORD" || businessType == "MEDICAL_ASSET") && blockchain.DefaultService != nil {
+		if hist, err := blockchain.DefaultService.GetHistory(businessID); err == nil {
 			for i := len(hist) - 1; i >= 0; i-- {
-				if hist[i].TxID != "" {
+				if hist[i].TxID != "" && !strings.HasPrefix(hist[i].TxID, "LOG-") {
 					return hist[i].TxID, hist[i].BlockHeight
 				}
 			}
 		}
+	}
+	return "", 0
+}
+
+func recoverMedicalRecordTxMeta(recordNo string) (string, uint64) {
+	txID, blockNo := recoverEntityTxMeta("MEDICAL_RECORD", recordNo)
+	if txID != "" {
+		return txID, blockNo
 	}
 	return "RECONCILED_ON_CHAIN", 0
 }

@@ -285,4 +285,75 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
     expect(wf.hasSavedDraft.value).toBe(false)
     expect(wf.checkAndRestoreDraft(true)).toBe(false)
   })
+
+  it('DOC-07: isolates finalForm drafts across multiple patients and clears draft & notifies close on submit', async () => {
+    completeEncounterFinalApiMock.mockResolvedValue({ code: 200, data: {} })
+    const onFinalSubmitted = vi.fn()
+    const wf = useEncounterWorkflow({
+      setView: vi.fn(),
+      refreshRecords: vi.fn(),
+      onFinalSubmitted,
+    })
+
+    const recA: any = {
+      id: 201,
+      record_no: 'REC-201',
+      patient_id: 11,
+      patient_name: '患者甲',
+      department_name: '心内科',
+      encounter_type: 'OUTPATIENT',
+      initial_diagnosis: '甲初诊',
+      infection_alert: { has_risk: false },
+    }
+    const recB: any = {
+      id: 202,
+      record_no: 'REC-202',
+      patient_id: 12,
+      patient_name: '患者乙',
+      department_name: '呼吸科',
+      encounter_type: 'OUTPATIENT',
+      initial_diagnosis: '乙初诊',
+      infection_alert: { has_risk: false },
+    }
+
+    // 1. Open Patient A final dialog and edit diagnosis & custom SOAP
+    await wf.openFinalDialog(recA)
+    wf.finalForm.value.diagnosis = '患者甲最终诊断'
+    wf.finalForm.value.treatment_plan = '患者甲处方方案'
+    wf.finalForm.value.soap_content = '患者甲手动自定义SOAP'
+
+    // 2. Open Patient B final dialog and edit differently
+    await wf.openFinalDialog(recB)
+    expect(wf.finalForm.value.diagnosis).toBe('乙初诊')
+    wf.finalForm.value.diagnosis = '患者乙最终诊断'
+    wf.finalForm.value.treatment_plan = '患者乙处方方案'
+
+    // 3. Switch back to Patient A tab -> must restore Patient A's exact draft and manual SOAP
+    wf.switchFinalRecord(recA)
+    expect(wf.activeRecordForFinal.value?.id).toBe(201)
+    expect(wf.finalForm.value.diagnosis).toBe('患者甲最终诊断')
+    expect(wf.finalForm.value.treatment_plan).toBe('患者甲处方方案')
+    expect(wf.finalForm.value.soap_content).toBe('患者甲手动自定义SOAP')
+
+    // 4. Switch back to Patient B -> must restore Patient B's draft without cross-contamination
+    wf.switchFinalRecord(recB)
+    expect(wf.activeRecordForFinal.value?.id).toBe(202)
+    expect(wf.finalForm.value.diagnosis).toBe('患者乙最终诊断')
+    expect(wf.finalForm.value.treatment_plan).toBe('患者乙处方方案')
+
+    // 5. Submit Patient A -> preserves Patient A manual SOAP, invokes onFinalSubmitted(201), and clears active final state
+    wf.switchFinalRecord(recA)
+    await wf.submitFinalEncounter()
+    expect(completeEncounterFinalApiMock).toHaveBeenCalledWith(
+      201,
+      expect.objectContaining({
+        record_id: 201,
+        diagnosis: '患者甲最终诊断',
+        soap_content: '患者甲手动自定义SOAP',
+      })
+    )
+    expect(onFinalSubmitted).toHaveBeenCalledWith(201)
+    expect(wf.activeRecordForFinal.value).toBeNull()
+    expect(wf.finalForm.value.diagnosis).toBe('')
+  })
 })

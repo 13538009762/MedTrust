@@ -64,7 +64,7 @@
         class="medtrust-menu"
       >
         <!-- 医生 / 医技菜单 -->
-        <template v-if="auth.user?.role === 'doctor'">
+        <template v-if="auth.user?.role === 'doctor' || auth.user?.role === 'technician'">
           <template v-if="isLabTechnician">
             <div class="menu-category" v-if="!isCollapse">医技检查工作台</div>
             <el-menu-item index="/doctor/lab-center">
@@ -128,6 +128,10 @@
           <el-menu-item index="/patient/emergency">
             <el-icon><Bell /></el-icon>
             <span>紧急访问知情面板</span>
+          </el-menu-item>
+          <el-menu-item index="/patient/audits">
+            <el-icon><Monitor /></el-icon>
+            <span>访问审计轨迹</span>
           </el-menu-item>
         </template>
 
@@ -467,6 +471,14 @@
             <span class="status-mini-dot" :class="auth.user?.status === 'RESTRICTED' ? 'dot-red-mini' : 'dot-gray-mini'"></span>
             {{ auth.user?.status === 'RESTRICTED' ? '监管受限' : '已停用' }}
           </el-tag>
+          <el-tag
+            v-if="auth.user?.hospital_status === 0"
+            type="danger"
+            effect="dark"
+            class="header-user-status-tag"
+          >
+            机构已停用
+          </el-tag>
 
           <!-- 用户身份下拉胶囊（整合个人档案、机构科室、角色徽章与安全退出） -->
           <el-dropdown trigger="click" placement="bottom-end" @command="handleUserMenuCommand">
@@ -514,6 +526,14 @@
 
       <el-main ref="mainScrollRef" class="medtrust-main">
         <div class="medtrust-main-inner">
+          <el-alert
+            v-if="auth.user?.hospital_status === 0"
+            type="error"
+            show-icon
+            :closable="false"
+            style="margin-bottom: 14px;"
+            :title="`您所属医疗机构（${auth.user?.hospital_name || '当前机构'}）已被管理员停用，当前仅可查看个人档案，临床接诊、检查回传与病历调阅已暂停`"
+          />
           <router-view v-slot="{ Component }">
             <component :is="Component" :key="routeViewKey" />
           </router-view>
@@ -521,7 +541,7 @@
       </el-main>
 
       <!-- 全局受控 AI 助手悬浮窗 -->
-      <AiAssistantDialog />
+      <AiAssistantDialog v-if="auth.user?.role !== 'technician' && !auth.user?.must_change_pwd" />
     </el-container>
   </el-container>
 </template>
@@ -534,12 +554,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
 import { useWorkspaceTabsStore, type ClinicalSubTab } from '../stores/workspaceTabs'
 import AiAssistantDialog from '../components/AiAssistantDialog.vue'
-import { getBlockchainStatusApi, listPendingAccessRequestsApi, listNotificationsApi } from '../api'
+import { getBlockchainStatusApi, getMeApi, listPendingAccessRequestsApi, listNotificationsApi } from '../api'
 import { useSSE, type SSENotifyEvent } from '../composables/useSSE'
 import type { BlockchainStatus, NotificationItem } from '../types'
 
 interface HeaderNotificationItem {
   uid: string
+  bizKey: string
   type: string
   title: string
   message: string
@@ -636,9 +657,55 @@ function handleBasePageTabClick() {
 const headerNotifications = ref<HeaderNotificationItem[]>([])
 
 const unreadNotificationCount = computed(() => {
-  const unreadInList = headerNotifications.value.filter(n => !n.read).length
-  return Math.max(unreadInList, pendingCount.value)
+  return headerNotifications.value.filter(n => !n.read).length
 })
+
+function readStorageKey(): string {
+  return `medtrust_read_notifications_${auth.user?.id ?? 'anon'}`
+}
+
+function loadReadNotificationKeys(): Set<string> {
+  try {
+    const raw = localStorage.getItem(readStorageKey())
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((k): k is string => typeof k === 'string'))
+  } catch {
+    return new Set()
+  }
+}
+
+function saveReadNotificationKeys(keys: Set<string>) {
+  try {
+    const trimmed = Array.from(keys).slice(-200)
+    localStorage.setItem(readStorageKey(), JSON.stringify(trimmed))
+  } catch {
+    // 忽略隐私模式或配额异常
+  }
+}
+
+function normalizeNotifyType(type: string): string {
+  return type === 'break_glass_alert' ? 'break_glass' : type
+}
+
+function deriveBizKey(type: string, id?: number | string, payload?: any, explicitKey?: string): string {
+  if (explicitKey) return explicitKey
+  const norm = normalizeNotifyType(type)
+  if (norm === 'break_glass' && payload?.event_no) {
+    return `break_glass:${payload.event_no}`
+  }
+  if (norm === 'exam_order_pending' && payload?.order_no) {
+    return `exam_order:${payload.order_no}`
+  }
+  if (norm === 'emergency_reopened' && payload?.event_no) {
+    return `emergency_event:${payload.event_no}`
+  }
+  if (id !== undefined && id !== null && id !== '') {
+    return `${norm}:${id}`
+  }
+  return `${norm}:sse:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+}
 
 function formatShortTime(raw?: string): string {
   if (!raw) {
@@ -653,16 +720,22 @@ function formatShortTime(raw?: string): string {
 }
 
 function targetPathForNotifyType(type: string): string | undefined {
-  switch (type) {
+  switch (normalizeNotifyType(type)) {
     case 'access_request':
+    case 'key_unlock':
+    case 'key_unlock_alert':
       return '/patient/auth'
     case 'break_glass':
-    case 'break_glass_alert':
       return '/patient/emergency'
+    case 'emergency_audit_pending':
+    case 'emergency_reopened':
+      return '/supervisor/emergency'
     case 'request_approved':
       return '/doctor/query/authorized'
     case 'request_rejected':
       return '/doctor/query/pending'
+    case 'exam_order_pending':
+      return '/doctor/lab'
     default:
       return undefined
   }
@@ -672,41 +745,71 @@ async function fetchHeaderNotifications() {
   try {
     const res = await listNotificationsApi()
     const items = Array.isArray(res?.data) ? (res.data as NotificationItem[]) : []
-    const apiMapped: HeaderNotificationItem[] = items.map(item => ({
-      uid: `api_${item.type}_${item.id}`,
-      type: item.type,
-      title: item.title || '系统通知',
-      message: item.message || '',
-      timeText: formatShortTime(item.created_at),
-      read: false,
-      targetPath: targetPathForNotifyType(item.type),
-    }))
-    // 合并并保留实时 SSE 推送的未读消息
-    const sseOnly = headerNotifications.value.filter(n => n.uid.startsWith('sse_'))
-    headerNotifications.value = [...sseOnly, ...apiMapped].slice(0, 20)
+    const readKeys = loadReadNotificationKeys()
+    const apiMapped: HeaderNotificationItem[] = items.map(item => {
+      const normType = normalizeNotifyType(item.type)
+      const bizKey = deriveBizKey(normType, item.id, item.payload, item.biz_key)
+      return {
+        uid: `api_${bizKey}`,
+        bizKey,
+        type: normType,
+        title: item.title || '系统通知',
+        message: item.message || '',
+        timeText: formatShortTime(item.created_at),
+        read: readKeys.has(bizKey),
+        targetPath: targetPathForNotifyType(normType),
+      }
+    })
+    const apiKeys = new Set(apiMapped.map(n => n.bizKey))
+    // 合并并保留未出现在 API 结果中的实时 SSE 推送通知，按 bizKey 去重
+    const sseOnly = headerNotifications.value.filter(
+      n => n.uid.startsWith('sse_') && !apiKeys.has(n.bizKey)
+    )
+    const seen = new Set<string>()
+    const merged: HeaderNotificationItem[] = []
+    for (const item of [...sseOnly, ...apiMapped]) {
+      if (seen.has(item.bizKey)) continue
+      seen.add(item.bizKey)
+      merged.push(item)
+    }
+    headerNotifications.value = merged.slice(0, 20)
   } catch {
     // 静默兜底，不干扰主工作台
   }
 }
 
 function appendSSENotification(event: SSENotifyEvent) {
+  const normType = normalizeNotifyType(event.type)
+  const payloadId = event.payload?.id ?? event.payload?.request_id ?? event.payload?.record_id
+  const bizKey = deriveBizKey(normType, payloadId, event.payload)
+  const readKeys = loadReadNotificationKeys()
   const entry: HeaderNotificationItem = {
-    uid: `sse_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    type: event.type,
+    uid: `sse_${bizKey}`,
+    bizKey,
+    type: normType,
     title: event.title || '系统实时通知',
     message: event.message || '',
     timeText: formatShortTime(),
-    read: false,
-    targetPath: targetPathForNotifyType(event.type),
+    read: readKeys.has(bizKey),
+    targetPath: targetPathForNotifyType(normType),
   }
-  headerNotifications.value = [entry, ...headerNotifications.value].slice(0, 20)
+  const rest = headerNotifications.value.filter(n => n.bizKey !== bizKey)
+  headerNotifications.value = [entry, ...rest].slice(0, 20)
 }
 
 function markAllNotificationsRead() {
+  const readKeys = loadReadNotificationKeys()
+  for (const item of headerNotifications.value) {
+    readKeys.add(item.bizKey)
+  }
+  saveReadNotificationKeys(readKeys)
   headerNotifications.value = headerNotifications.value.map(item => ({ ...item, read: true }))
 }
 
 function handleNotificationClick(item: HeaderNotificationItem) {
+  const readKeys = loadReadNotificationKeys()
+  readKeys.add(item.bizKey)
+  saveReadNotificationKeys(readKeys)
   item.read = true
   if (item.targetPath && route.path !== item.targetPath) {
     router.push(item.targetPath)
@@ -776,7 +879,7 @@ const systemStatusLabel = computed(() => {
 })
 
 const isLabTechnician = computed(() => {
-  return auth.user?.role === 'doctor' && Boolean(auth.user?.username?.startsWith('tech_'))
+  return auth.user?.role === 'technician'
 })
 
 const routeMetaMap = computed<Record<string, { section: string; title: string }>>(() => ({
@@ -796,6 +899,7 @@ const routeMetaMap = computed<Record<string, { section: string; title: string }>
   '/patient/records': { section: '患者健康中心', title: '我的电子健康档案' },
   '/patient/auth': { section: '患者健康中心', title: '授权策略管理' },
   '/patient/emergency': { section: '患者健康中心', title: '紧急访问知情面板' },
+  '/patient/audits': { section: '患者健康中心', title: '访问审计轨迹' },
   '/supervisor/overview': { section: '医疗监管审计中心', title: '全网存证监控大屏' },
   '/supervisor/emergency': { section: '医疗监管审计中心', title: '紧急访问事件审核台' },
   '/supervisor/audits': { section: '医疗监管审计中心', title: '可信审计日志溯源' },
@@ -839,8 +943,11 @@ const routeViewKey = computed(() =>
 
 function getRoleHomePath(): string {
   const role = auth.user?.role
+  if (role === 'technician') {
+    return '/doctor/lab-center'
+  }
   if (role === 'doctor') {
-    return isLabTechnician.value ? '/doctor/lab-center' : '/doctor/records'
+    return '/doctor/records'
   }
   if (role === 'patient') return '/patient/records'
   if (role === 'supervisor') return '/supervisor/overview'
@@ -911,21 +1018,21 @@ function scheduleRouteChunksPrefetch() {
   const role = auth.user?.role
   if (!role) return
   const prefetch = () => {
+    if (role === 'technician') {
+      void import('../views/doctor/LabCenterView.vue')
+        .then(() => import('../views/PersonalView.vue'))
+        .catch(() => {})
+      return
+    }
     if (role === 'doctor') {
-      if (isLabTechnician.value) {
-        void import('../views/doctor/LabCenterView.vue')
-          .then(() => import('../views/PersonalView.vue'))
-          .catch(() => {})
-      } else {
-        // 优先预加载跨院病历查询单页，避免并发抢占 HTTP 连接池拖慢首次点击
-        void import('../views/doctor/CrossQueryView.vue')
-          .then(() => Promise.allSettled([
-            import('../views/doctor/PatientEmergencySearchView.vue'),
-            import('../views/doctor/LabCenterView.vue'),
-            import('../views/PersonalView.vue'),
-          ]))
-          .catch(() => {})
-      }
+      // 优先预加载跨院病历查询单页，避免并发抢占 HTTP 连接池拖慢首次点击
+      void import('../views/doctor/CrossQueryView.vue')
+        .then(() => Promise.allSettled([
+          import('../views/doctor/PatientEmergencySearchView.vue'),
+          import('../views/doctor/LabCenterView.vue'),
+          import('../views/PersonalView.vue'),
+        ]))
+        .catch(() => {})
       return
     }
     void import('../views/PersonalView.vue').catch(() => {})
@@ -961,27 +1068,54 @@ function cancelRouteChunksPrefetch() {
   }
 }
 
+async function refreshCurrentUserProfile() {
+  if (!auth.token) return
+  try {
+    const res = await getMeApi({ silent: true })
+    if (res?.code === 200 && res.data) {
+      auth.setUser(res.data)
+    }
+  } catch {
+    // 401 与 403 ACCOUNT_DISABLED 由 client.ts 全局处理，此处静默吸收瞬时异常
+  }
+}
+
+function handleNotificationsSync() {
+  void checkPendingConsent()
+  void fetchHeaderNotifications()
+}
+
 onMounted(() => {
   handleWindowResize()
   window.addEventListener('resize', handleWindowResize)
-  checkPendingConsent()
-  fetchChainStatus()
-  fetchHeaderNotifications()
+  window.addEventListener('medtrust:notifications-sync', handleNotificationsSync)
   scheduleRouteChunksPrefetch()
 
   clockTimer = setInterval(() => {
     nowTick.value = new Date()
   }, 30_000)
 
-  const token = auth.token
-  if (token) {
-    connectSSE(token)
+  if (auth.token) {
+    void refreshCurrentUserProfile()
+  }
+
+  if (!auth.user?.must_change_pwd) {
+    checkPendingConsent()
+    fetchChainStatus()
+    fetchHeaderNotifications()
+    const token = auth.token
+    if (token) {
+      connectSSE(token)
+    }
   }
 
   removeSSEListener = addSSEListener((event) => {
     appendSSENotification(event)
     if (event.type === 'access_request' && auth.user?.role === 'patient') {
       checkPendingConsent()
+    }
+    if (event.type === 'user_status_changed') {
+      void refreshCurrentUserProfile()
     }
   })
 })
@@ -993,6 +1127,7 @@ onUnmounted(() => {
   }
   cancelRouteChunksPrefetch()
   window.removeEventListener('resize', handleWindowResize)
+  window.removeEventListener('medtrust:notifications-sync', handleNotificationsSync)
   if (removeSSEListener) {
     removeSSEListener()
     removeSSEListener = null
@@ -1006,6 +1141,9 @@ watch(() => route.path, (nextPath, prevPath) => {
   const scrollEl = mainScrollRef.value?.$el
   if (scrollEl && scrollEl.scrollTop !== 0) {
     scrollEl.scrollTop = 0
+  }
+  if (auth.user?.must_change_pwd) {
+    return
   }
   // 跨院病历查询 4 个目录子项间原地切换，无需重复轮询链状态与顶部通知，避免与病历列表接口争抢连接
   const isInPlaceCrossQuerySwitch =
@@ -1026,8 +1164,18 @@ watch(() => route.path, (nextPath, prevPath) => {
   }
 })
 
+watch(() => auth.user?.must_change_pwd, (mustChange, prevMustChange) => {
+  if (prevMustChange && !mustChange && auth.token) {
+    checkPendingConsent()
+    fetchChainStatus()
+    fetchHeaderNotifications()
+    connectSSE(auth.token)
+  }
+})
+
 function getRoleTagType(role?: string) {
   if (role === 'doctor') return 'primary'
+  if (role === 'technician') return 'info'
   if (role === 'patient') return 'success'
   if (role === 'supervisor') return 'warning'
   if (role === 'admin') return 'danger'
@@ -1036,6 +1184,7 @@ function getRoleTagType(role?: string) {
 
 function getRoleName(role?: string) {
   if (role === 'doctor') return '执业医生'
+  if (role === 'technician') return '医技中心'
   if (role === 'patient') return '患者中心'
   if (role === 'supervisor') return '监管审计'
   if (role === 'admin') return '系统管理'
@@ -1045,9 +1194,12 @@ function getRoleName(role?: string) {
 const userAffiliationDisplay = computed(() => {
   const u = auth.user
   if (!u) return ''
-  if (u.role === 'doctor') {
+  if (u.role === 'doctor' || u.role === 'technician') {
     const hosp = u.hospital_name || (u.hospital_id === 1 ? '第一人民医院' : (u.hospital_id === 2 ? '省立中心医院' : (u.hospital_id === 3 ? '协和医学中心' : '医疗机构')))
-    const dept = u.department_name || (u.department_id === 1 || u.department_id === 3 ? '心血管内科' : (u.department_id === 2 || u.department_id === 4 ? '急诊科' : '临床科室'))
+    const fallbackDept = u.role === 'technician'
+      ? '检验/影像中心'
+      : (u.department_id === 1 || u.department_id === 3 ? '心血管内科' : (u.department_id === 2 || u.department_id === 4 ? '急诊科' : '临床科室'))
+    const dept = u.department_name || fallbackDept
     return `${hosp} · ${dept}`
   }
   if (u.role === 'patient') {

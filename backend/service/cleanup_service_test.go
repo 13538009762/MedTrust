@@ -253,3 +253,54 @@ func TestCleanOrphanedIPFSFilesWithGrace_InvokesIPFSServiceDeleteUnpin(t *testin
 		t.Fatalf("expected CleanOrphanedIPFSFilesWithGrace to invoke ipfsService.Delete (Kubo /api/v0/pin/rm) for %s, calls=%d arg=%v", orphanCID, unpinCalled.Load(), lastArg.Load())
 	}
 }
+
+func TestExpireElapsedAuthorizations_MarksExpired(t *testing.T) {
+	_, _ = config.LoadConfig("../config/config.yaml")
+	if _, err := repository.InitDB(); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	ts := time.Now().UnixNano()
+	now := time.Now()
+	expiredAuth := model.Authorization{
+		AuthNo:         fmt.Sprintf("AUTH_EXP_%d", ts),
+		PatientID:      4,
+		AuthTargetType: "DOCTOR",
+		AuthTargetID:   2,
+		ScopeType:      "ALL",
+		StartTime:      now.Add(-48 * time.Hour),
+		EndTime:        now.Add(-1 * time.Hour),
+		Status:         "ACTIVE",
+		CreatedAt:      now.Add(-48 * time.Hour),
+	}
+	activeAuth := model.Authorization{
+		AuthNo:         fmt.Sprintf("AUTH_ACT_%d", ts),
+		PatientID:      4,
+		AuthTargetType: "DOCTOR",
+		AuthTargetID:   2,
+		ScopeType:      "ALL",
+		StartTime:      now.Add(-1 * time.Hour),
+		EndTime:        now.Add(24 * time.Hour),
+		Status:         "ACTIVE",
+		CreatedAt:      now.Add(-1 * time.Hour),
+	}
+	repository.DB.Create(&expiredAuth)
+	repository.DB.Create(&activeAuth)
+	defer repository.DB.Where("auth_no IN ?", []string{expiredAuth.AuthNo, activeAuth.AuthNo}).Delete(&model.Authorization{})
+
+	rows, err := repository.DefaultAuthPolicyRepository.ExpireElapsedAuthorizations(now)
+	if err != nil {
+		t.Fatalf("ExpireElapsedAuthorizations failed: %v", err)
+	}
+	if rows == 0 {
+		t.Fatalf("expected at least 1 expired authorization transitioned to EXPIRED")
+	}
+	var refreshedExp, refreshedAct model.Authorization
+	repository.DB.First(&refreshedExp, expiredAuth.ID)
+	repository.DB.First(&refreshedAct, activeAuth.ID)
+	if refreshedExp.Status != "EXPIRED" {
+		t.Fatalf("expected expired auth status=EXPIRED, got %s", refreshedExp.Status)
+	}
+	if refreshedAct.Status != "ACTIVE" {
+		t.Fatalf("expected active auth status=ACTIVE, got %s", refreshedAct.Status)
+	}
+}

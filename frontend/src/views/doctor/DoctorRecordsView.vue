@@ -74,6 +74,10 @@
         @apply-prescription-preset="applyFinalPreset"
         @generate-soap-record="generateSOAPRecord()"
         @submit-final="submitFinalEncounter()"
+        @view-image="imageModalImageClick"
+        @download-image="downloadImageFile"
+        @view-file="openAttachmentFile"
+        @download-file="downloadAttachmentFile"
       />
     </div>
 
@@ -120,8 +124,10 @@
         :format-patient-name="formatPatientName" :mask-i-d-card="maskID"
         :format-hosp-name="formatHospName" :format-record-status="formatRecordStatus"
         @view-image="imageModalImageClick"
+        @view-file="openAttachmentFile"
         @view-pdf="handlePdfPreview($event)"
         @download-image="downloadImageFile"
+        @download-file="downloadAttachmentFile"
         @download-record="downloadRecordFile"
         @copy-text="(t: string, l: string) => copyToClipboard(t, l)"
         @back="currentView = 'LIST'"
@@ -162,6 +168,7 @@
       :current-symptoms="initForm.chief_complaint" :present-illness="initForm.present_illness"
       :vital-signs="formatVitalSignsText()" :department-name="initForm.department_name"
       @adopt-soap="handleAdoptSOAPFromAI"
+      @adopt-treatment="handleAdoptTreatmentFromAI"
     />
   </div>
 </template>
@@ -220,6 +227,11 @@ const {
 const wf = useEncounterWorkflow({
   setView: (view) => { currentView.value = view },
   refreshRecords: fetchRecords,
+  onFinalSubmitted: (recordId) => {
+    const tabId = `dr_final_${recordId}`
+    openedFinalSnapshots.delete(tabId)
+    workspaceTabs.closeSubTab(tabId)
+  },
 })
 const {
   draftPatientName, hasSavedDraft, updateDraftState, saveEncounterDraft, checkAndRestoreDraft,
@@ -229,7 +241,7 @@ const {
   fetchPatients, onPatientSelect, pickQuickPatient, changeSelectedPatient,
   quickFillVitals, formatVitalSignsText, generateDirectSOAP, generateSOAPRecord,
   openInitialDialog, handleCancelEncounter,
-  submitDirectEncounter, submitInitialEncounter, openFinalDialog, submitFinalEncounter,
+  submitDirectEncounter, submitInitialEncounter, openFinalDialog, switchFinalRecord, clearFinalDraft, submitFinalEncounter,
 } = wf
 // pickQuickPatient handled via @on-pick-quick-patient event from EncounterCreateDialog
 
@@ -238,7 +250,7 @@ const fileActions = useDoctorRecordActions(detailRecord)
 const {
   pdfPreviewVisible, previewingRecord,
   imageModalVisible, imageModalUrl, imageModalTitle,
-  openImageModal, downloadImageFile, copyToClipboard, openPdfPreview: _openPdfPreview,
+  openImageModal, downloadImageFile, openAttachmentFile, downloadAttachmentFile, copyToClipboard, openPdfPreview: _openPdfPreview,
   promptTamperedRecordWarning,
   integrityDialogVisible, verifyingIntegrity, integrityResult, triggerVerifyRecordIntegrity,
   downloadRecordFile,
@@ -279,6 +291,25 @@ function handleAdoptSOAPFromAI(soap: { subjective?: string; s?: string; objectiv
   ElMessage.success('已采纳跨院 SOAP 摘要结构化信息回填至接诊记录')
 }
 
+function handleAdoptTreatmentFromAI(plan: unknown) {
+  const text = typeof plan === 'string'
+    ? plan.trim()
+    : (plan && typeof plan === 'object'
+        ? String((plan as Record<string, unknown>).plan || (plan as Record<string, unknown>).treatment_plan || (plan as Record<string, unknown>).summary || JSON.stringify(plan)).trim()
+        : '')
+  if (!text) return
+  if (encounterMode.value === 'DIRECT') {
+    const cur = directForm.value.treatment_plan?.trim() || ''
+    directForm.value.treatment_plan = cur && !cur.includes(text) ? `${cur}\n${text}` : (cur || text)
+    generateDirectSOAP()
+  } else {
+    const cur = initForm.value.present_illness?.trim() || ''
+    const snippet = `【既往处置参考】${text}`
+    initForm.value.present_illness = cur && !cur.includes(text) ? `${cur}\n${snippet}` : (cur || snippet)
+  }
+  ElMessage.success('已将既往处置方案线索引用至接诊草稿')
+}
+
 // ── 传染性预警引用 ──
 const createInfectionAlertRef = ref<{ openGuideModal?: () => void } | null>(null)
 function openCreateInfectionGuide() {
@@ -304,7 +335,6 @@ function goToCrossQueryForPatient() {
     ElMessage.warning('请先在左侧选择就诊患者')
     return
   }
-  const idCard = selectedPatientInfo.value.id_card || selectedPatientInfo.value.real_name
   saveEncounterDraft()
   ElMessage.info({
     message: `已暂存患者【${selectedPatientInfo.value.real_name}】初诊录入内容，调阅病历后点击左上角即可返回继续编辑`,
@@ -313,9 +343,8 @@ function goToCrossQueryForPatient() {
   router.push({
     path: '/doctor/cross-query',
     query: {
-      id_card: idCard,
+      patient_id: String(selectedPatientInfo.value.id),
       patient_name: selectedPatientInfo.value.real_name,
-      patient_id: selectedPatientInfo.value.id,
       scope: 'all',
       from: 'encounter_create'
     }
@@ -383,11 +412,12 @@ watch(
         tooltip: `下达最终确诊 · ${pName} (${finalRec.record_no})`,
         onActivate: () => {
           const snap = openedFinalSnapshots.get(tabId)
-          if (snap) activeRecordForFinal.value = snap
+          if (snap) switchFinalRecord(snap)
           currentView.value = 'FINAL'
         },
         onClose: () => {
           openedFinalSnapshots.delete(tabId)
+          clearFinalDraft(finalRec.id)
         },
       })
       return
@@ -464,6 +494,7 @@ onUnmounted(() => {
   workspaceTabs.clearRouteSubTabs(DOCTOR_RECORDS_ROUTE_KEY)
   openedDetailSnapshots.clear()
   openedFinalSnapshots.clear()
+  clearFinalDraft()
 })
 </script>
 

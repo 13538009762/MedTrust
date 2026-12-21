@@ -22,9 +22,10 @@ var DefaultAccessRequestService = &AccessRequestService{}
 
 // AccessRequestInput 常规访问申请入参
 type AccessRequestInput struct {
-	PatientID uint64
-	RecordID  uint64
-	Purpose   string
+	PatientID    uint64
+	RecordID     uint64
+	Purpose      string
+	PrecheckOnly bool
 }
 
 // SubmitAccessRequest 医生发起常规访问申请：风控评估 + 申请单落库 + 审计
@@ -53,33 +54,45 @@ func (s *AccessRequestService) SubmitAccessRequest(ctx context.Context, doctorID
 		return decision, nil
 	}
 
-	accessRec := model.AccessRequest{
-		// 与既有单号格式保持一致：REQ{yyyyMMdd}{rand}
-		RequestNo:        fmt.Sprintf("REQ%s%s", time.Now().Format("20060102"), randomHex3()),
-		DoctorID:         doctorID,
-		PatientID:        input.PatientID,
-		RecordID:         input.RecordID,
-		SourceHospitalID: doctor.HospitalID,
-		TargetHospitalID: record.HospitalID,
-		Purpose:          input.Purpose,
-		RiskScore:        decision.RiskEvaluation.TotalScore,
-		RiskLevel:        decision.RiskEvaluation.Level,
-		Decision:         decision.Decision,
-		Status:           "PENDING",
-		ScopeType:        "SINGLE",
-		Days:             7,
-		ExpireAt:         time.Now().AddDate(0, 0, 7),
-		CreatedAt:        time.Now(),
-	}
-	if err := repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec); err != nil {
-		return nil, fmt.Errorf("创建调阅申请失败: %w", err)
+	// DOC-10: 仅预检 (precheck_only=true) 或已经直接放行 (decision.Allowed=true) 时，绝不落库幽灵 PENDING 申请单
+	if input.PrecheckOnly || decision.Allowed {
+		result := "INTERCEPTED"
+		opType := "ACCESS_PRECHECK"
+		if decision.Allowed {
+			result = "SUCCESS"
+			opType = "ACCESS"
+		}
+		DefaultAuditService.Log(doctorID, opType, "RECORD", record.RecordNo, doctor.HospitalID, result, decision.RiskEvaluation.Level, clientIPFromContext(ctx))
+		return decision, nil
 	}
 
-	result := "INTERCEPTED"
-	if decision.Allowed {
-		result = "SUCCESS"
+	// 显式落库前先按同维度活跃 PENDING 申请幂等去重
+	now := time.Now()
+	if existing, existErr := repository.DefaultAuthPolicyRepository.FindActivePendingRequest(doctorID, input.PatientID, input.RecordID, "SINGLE", now); existErr != nil || existing == nil {
+		accessRec := model.AccessRequest{
+			// 与既有单号格式保持一致：REQ{yyyyMMdd}{rand}
+			RequestNo:        fmt.Sprintf("REQ%s%s", now.Format("20060102"), randomHex3()),
+			DoctorID:         doctorID,
+			PatientID:        input.PatientID,
+			RecordID:         input.RecordID,
+			SourceHospitalID: doctor.HospitalID,
+			TargetHospitalID: record.HospitalID,
+			Purpose:          input.Purpose,
+			RiskScore:        decision.RiskEvaluation.TotalScore,
+			RiskLevel:        decision.RiskEvaluation.Level,
+			Decision:         decision.Decision,
+			Status:           "PENDING",
+			ScopeType:        "SINGLE",
+			Days:             7,
+			ExpireAt:         now.AddDate(0, 0, 7),
+			CreatedAt:        now,
+		}
+		if err := repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec); err != nil {
+			return nil, fmt.Errorf("创建调阅申请失败: %w", err)
+		}
 	}
-	DefaultAuditService.Log(doctorID, "ACCESS", "RECORD", record.RecordNo, doctor.HospitalID, result, decision.RiskEvaluation.Level, clientIPFromContext(ctx))
+
+	DefaultAuditService.Log(doctorID, "ACCESS", "RECORD", record.RecordNo, doctor.HospitalID, "INTERCEPTED", decision.RiskEvaluation.Level, clientIPFromContext(ctx))
 	return decision, nil
 }
 
@@ -151,6 +164,13 @@ func (s *AccessRequestService) ApplyConsent(ctx context.Context, doctorID uint64
 	}
 	input.Days = days
 
+	now := time.Now()
+	// DOC-10: 存在同维度未过期活跃 PENDING 申请时幂等复用，避免重复建单与刷屏推送 SSE
+	if existing, existErr := repository.DefaultAuthPolicyRepository.FindActivePendingRequest(doctorID, targetPatientID, input.RecordID, input.ScopeType, now); existErr == nil && existing != nil && existing.ID > 0 {
+		existing.Deduplicated = true
+		return existing, nil
+	}
+
 	isCross := targetHospitalID == 0 || doctor.HospitalID != targetHospitalID
 	riskScore, riskLevel, riskDetail := evaluateConsentRequestRisk(doctorID, targetPatientID, isCross)
 
@@ -170,8 +190,8 @@ func (s *AccessRequestService) ApplyConsent(ctx context.Context, doctorID uint64
 		Status:           "PENDING",
 		ScopeType:        input.ScopeType,
 		Days:             input.Days,
-		ExpireAt:         time.Now().AddDate(0, 0, input.Days),
-		CreatedAt:        time.Now(),
+		ExpireAt:         now.AddDate(0, 0, input.Days),
+		CreatedAt:        now,
 	}
 	if err := repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec); err != nil {
 		return nil, fmt.Errorf("创建知情同意申请失败: %w", err)
@@ -240,11 +260,17 @@ func (s *AccessRequestService) BatchApplyConsent(ctx context.Context, doctorID u
 	}
 
 	var createdRequests []model.AccessRequest
+	newlyCreatedCount := 0
 	now := time.Now()
 	expireAt := now.AddDate(0, 0, input.Days)
 	highestRiskLevel := "LOW"
 
 	for _, rec := range records {
+		if existing, existErr := repository.DefaultAuthPolicyRepository.FindActivePendingRequest(doctorID, input.PatientID, rec.ID, "SINGLE", now); existErr == nil && existing != nil && existing.ID > 0 {
+			existing.Deduplicated = true
+			createdRequests = append(createdRequests, *existing)
+			continue
+		}
 		isCross := doctor.HospitalID != rec.HospitalID
 		riskScore, riskLevel, riskDetail := evaluateConsentRequestRisk(doctorID, input.PatientID, isCross)
 		if riskLevel == "HIGH" || (riskLevel == "MEDIUM" && highestRiskLevel == "LOW") {
@@ -271,20 +297,21 @@ func (s *AccessRequestService) BatchApplyConsent(ctx context.Context, doctorID u
 		if err := repository.DefaultAuthPolicyRepository.CreateAccessRequest(&accessRec); err != nil {
 			return nil, fmt.Errorf("创建批量知情同意申请失败: %w", err)
 		}
+		newlyCreatedCount++
 		createdRequests = append(createdRequests, accessRec)
 	}
 
-	DefaultAuditService.Log(doctorID, "BATCH_CONSENT_APPLY", "REQUEST_BATCH", fmt.Sprintf("PATIENT_%d", input.PatientID), doctor.HospitalID, "PENDING", highestRiskLevel, clientIPFromContext(ctx))
+	if newlyCreatedCount > 0 {
+		DefaultAuditService.Log(doctorID, "BATCH_CONSENT_APPLY", "REQUEST_BATCH", fmt.Sprintf("PATIENT_%d", input.PatientID), doctor.HospitalID, "PENDING", highestRiskLevel, clientIPFromContext(ctx))
 
-	if len(createdRequests) > 0 {
 		docName := doctorDisplayName(doctor)
 		hospName := hospitalDisplayName(doctor.HospitalID)
 		sse.Default.Publish(input.PatientID, sse.NotifyEvent{
 			Type:    "access_request",
 			Title:   "收到批量病历调阅申请",
-			Message: fmt.Sprintf("%s（%s）向您批量申请调阅 %d 份就诊档案，请及时处理", docName, hospName, len(createdRequests)),
+			Message: fmt.Sprintf("%s（%s）向您批量申请调阅 %d 份就诊档案，请及时处理", docName, hospName, newlyCreatedCount),
 			Payload: map[string]interface{}{
-				"count":       len(createdRequests),
+				"count":       newlyCreatedCount,
 				"doctor_name": docName,
 				"hospital":    hospName,
 			},
@@ -427,6 +454,7 @@ func (s *AccessRequestService) ApproveRequest(ctx context.Context, patientID uin
 		"scope":       scopeType,
 		"record_id":   req.RecordID,
 		"status":      "ACTIVE",
+		"expire_time": auth.EndTime.Format(time.RFC3339),
 		"timestamp":   now.Format(time.RFC3339),
 	})
 	if cErr != nil {

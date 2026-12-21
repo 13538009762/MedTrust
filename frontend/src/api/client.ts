@@ -17,6 +17,8 @@ const api = axios.create({
 
 let isHandling401 = false
 let reset401Timer: ReturnType<typeof setTimeout> | null = null
+let isHandlingDisabled = false
+let resetDisabledTimer: ReturnType<typeof setTimeout> | null = null
 
 const PUBLIC_AUTH_PATHS = ['/auth/login', '/auth/register', '/auth/captcha']
 
@@ -129,6 +131,49 @@ api.interceptors.response.use(
         }
         return Promise.reject(data)
       } else if (error.response.status === 403) {
+        const isAccountDisabled =
+          data?.data?.reason === 'ACCOUNT_DISABLED' ||
+          (typeof data?.message === 'string' && data.message.includes('停用封禁'))
+        if (isAccountDisabled) {
+          const rawAuthHeader =
+            error?.config?.headers?.Authorization ??
+            error?.config?.headers?.authorization ??
+            error?.response?.config?.headers?.Authorization ??
+            error?.response?.config?.headers?.authorization
+          const sentToken =
+            typeof rawAuthHeader === 'string' && rawAuthHeader.startsWith('Bearer ')
+              ? rawAuthHeader.slice(7).trim()
+              : ''
+          const currentToken = sessionStorage.getItem('medtrust_token') || ''
+          if (sentToken && currentToken && sentToken !== currentToken) {
+            return Promise.reject(data)
+          }
+          try {
+            useAuthStore().clearAuth()
+          } catch {
+            sessionStorage.removeItem('medtrust_token')
+            sessionStorage.removeItem('medtrust_user')
+          }
+          if (!isHandlingDisabled) {
+            isHandlingDisabled = true
+            if (router.currentRoute.value.name !== 'login') {
+              router.replace('/login')
+            }
+            if (resetDisabledTimer) clearTimeout(resetDisabledTimer)
+            resetDisabledTimer = setTimeout(() => {
+              isHandlingDisabled = false
+              resetDisabledTimer = null
+            }, 1500)
+          }
+          if (!isSilent) {
+            ElMessage.error({
+              message: data?.message || '您的账号已被停用封禁，请重新联系管理员',
+              grouping: true,
+            })
+            return Promise.reject(markToastShown(data))
+          }
+          return Promise.reject(data)
+        }
         // 403 留给业务层做定制引导或权限提示
         return Promise.reject(data)
       } else {

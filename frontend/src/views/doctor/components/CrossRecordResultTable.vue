@@ -258,7 +258,7 @@
         <template #default="{ row }">
           <el-tag v-if="row.data_type === 'IMAGE'" size="small" type="warning" effect="light" disable-transitions>影像切片</el-tag>
           <el-tag v-else-if="row.data_type === 'REPORT'" size="small" type="success" effect="light" disable-transitions>检验单</el-tag>
-          <el-tag v-else-if="row.need_exam || row.exam_items" size="small" type="primary" effect="light" disable-transitions>含检查</el-tag>
+          <el-tag v-else-if="row.need_exam || (row.has_access && Boolean(row.exam_items?.trim() || row.exam_result?.trim()))" size="small" type="primary" effect="light" disable-transitions>含检查</el-tag>
           <el-tag v-else size="small" type="info" effect="light" disable-transitions>门诊病历</el-tag>
         </template>
       </el-table-column>
@@ -273,10 +273,10 @@
       </el-table-column>
       <el-table-column v-if="isColumnVisible('diagnosis')" label="检查项目与临床诊断" min-width="240">
         <template #default="{ row }">
-          <div v-if="row.exam_items" class="text-xs text-indigo-700 font-bold mb-1">
+          <div v-if="row.has_access && row.exam_items && !row.exam_items.includes('未取得患者授权')" class="text-xs text-indigo-700 font-bold mb-1">
             检查: <span v-html="highlightText(row.exam_items, searchKeyword)"></span>
           </div>
-          <div v-if="row.has_access || row.doctor_id === userId || row.hospital_id === userHospitalId" class="table-diag-box">
+          <div v-if="row.has_access" class="table-diag-box">
             <div v-if="getParsedExam(row).summaryTags.length" class="table-tags-row mb-1">
               <el-tag
                 v-for="t in getParsedExam(row).summaryTags.slice(0, 2)"
@@ -310,23 +310,23 @@
 
       <el-table-column v-if="isColumnVisible('auth_status')" label="调阅授权状态" width="145" align="center">
         <template #default="{ row }">
-          <el-tag v-if="row.doctor_id === userId" type="success" effect="plain" size="small" disable-transitions>
+          <el-tag v-if="!row.has_access" type="info" effect="plain" size="small" disable-transitions>
+            待安全网关核准
+          </el-tag>
+          <el-tag v-else-if="row.access_type === 'OWNER' || row.doctor_id === userId" type="success" effect="plain" size="small" disable-transitions>
             本人责任病历
           </el-tag>
-          <el-tag v-else-if="row.hospital_id === userHospitalId" type="primary" effect="plain" size="small" disable-transitions>
+          <el-tag v-else-if="row.access_type === 'BREAK_GLASS'" type="danger" effect="dark" size="small" disable-transitions>
+            24h破窗放行中
+          </el-tag>
+          <el-tag v-else-if="row.access_type === 'HOSPITAL' || row.hospital_id === userHospitalId" type="primary" effect="plain" size="small" disable-transitions>
             本院同僚放行
           </el-tag>
           <el-tag v-else-if="row.access_type === 'ALL_DOCTORS'" type="success" effect="light" size="small" disable-transitions>
             全网公开 (全体可见)
           </el-tag>
-          <el-tag v-else-if="row.access_type === 'BREAK_GLASS'" type="danger" effect="dark" size="small" disable-transitions>
-            24h破窗放行中
-          </el-tag>
-          <el-tag v-else-if="row.has_access" type="success" effect="light" size="small" disable-transitions>
+          <el-tag v-else type="success" effect="light" size="small" disable-transitions>
             患者跨院已授权
-          </el-tag>
-          <el-tag v-else type="info" effect="plain" size="small" disable-transitions>
-            待安全网关核准
           </el-tag>
         </template>
       </el-table-column>
@@ -338,47 +338,7 @@
       </el-table-column>
       <el-table-column v-if="isColumnVisible('action')" label="调阅操作" width="270" :fixed="isWideScreen ? 'right' : false">
         <template #default="{ row }">
-          <el-button
-            v-if="row.doctor_id === userId"
-            type="success"
-            size="small"
-            @click="$emit('access', row)"
-          >
-            直接查看 (免申请)
-          </el-button>
-          <el-button
-            v-else-if="row.hospital_id === userHospitalId"
-            type="primary"
-            size="small"
-            @click="$emit('access', row)"
-          >
-            院内调阅 (直接放行)
-          </el-button>
-          <el-button
-            v-else-if="row.access_type === 'ALL_DOCTORS'"
-            type="success"
-            size="small"
-            @click="$emit('access', row)"
-          >
-            直接查看 (全体可见)
-          </el-button>
-          <el-button
-            v-else-if="row.access_type === 'BREAK_GLASS'"
-            type="danger"
-            size="small"
-            @click="$emit('access', row)"
-          >
-            直接查看 (破窗放行)
-          </el-button>
-          <el-button
-            v-else-if="row.has_access"
-            type="success"
-            size="small"
-            @click="$emit('access', row)"
-          >
-            直接查看 (已获授权)
-          </el-button>
-          <div v-else class="action-btn-group" style="display: flex; gap: 6px; white-space: nowrap;">
+          <div v-if="!row.has_access" class="action-btn-group" style="display: flex; gap: 6px; white-space: nowrap;">
             <el-button
               type="warning"
               size="small"
@@ -396,6 +356,46 @@
               紧急访问 (破窗)
             </el-button>
           </div>
+          <el-button
+            v-else-if="row.access_type === 'OWNER' || row.doctor_id === userId"
+            type="success"
+            size="small"
+            @click="$emit('access', row)"
+          >
+            直接查看 (免申请)
+          </el-button>
+          <el-button
+            v-else-if="row.access_type === 'BREAK_GLASS'"
+            type="danger"
+            size="small"
+            @click="$emit('access', row)"
+          >
+            直接查看 (破窗放行)
+          </el-button>
+          <el-button
+            v-else-if="row.access_type === 'HOSPITAL' || row.hospital_id === userHospitalId"
+            type="primary"
+            size="small"
+            @click="$emit('access', row)"
+          >
+            院内调阅 (直接放行)
+          </el-button>
+          <el-button
+            v-else-if="row.access_type === 'ALL_DOCTORS'"
+            type="success"
+            size="small"
+            @click="$emit('access', row)"
+          >
+            直接查看 (全体可见)
+          </el-button>
+          <el-button
+            v-else
+            type="success"
+            size="small"
+            @click="$emit('access', row)"
+          >
+            直接查看 (已获授权)
+          </el-button>
         </template>
       </el-table-column>
       </el-table>

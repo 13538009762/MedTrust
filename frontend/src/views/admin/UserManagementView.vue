@@ -9,7 +9,7 @@
       >
         <div class="stat-icon"><el-icon><User /></el-icon></div>
         <div class="stat-info">
-          <div class="stat-value">{{ users.length }}</div>
+          <div class="stat-value">{{ totalAllCount }}</div>
           <div class="stat-label">全部注册用户</div>
         </div>
       </div>
@@ -71,8 +71,9 @@
       <!-- 角色分类标签页与搜索工具条 -->
       <div class="toolbar-wrapper">
         <el-radio-group v-model="activeRoleTab" size="default" class="role-tabs-group">
-          <el-radio-button value="ALL">全部人员 ({{ users.length }})</el-radio-button>
+          <el-radio-button value="ALL">全部人员 ({{ totalAllCount }})</el-radio-button>
           <el-radio-button value="doctor">医生群体 ({{ doctorCount }})</el-radio-button>
+          <el-radio-button value="technician">医技中心 ({{ technicianCount }})</el-radio-button>
           <el-radio-button value="patient">就诊患者 ({{ patientCount }})</el-radio-button>
           <el-radio-button value="supervisor">监管审计员 ({{ supervisorCount }})</el-radio-button>
           <el-radio-button value="admin">系统管理员 ({{ adminCount }})</el-radio-button>
@@ -97,7 +98,7 @@
       </div>
 
       <!-- 用户主表格 -->
-      <el-table :data="filteredUsers" v-loading="loading" stripe style="width: 100%" class="user-table">
+      <el-table :data="users" v-loading="loading" stripe style="width: 100%" class="user-table">
         <el-table-column prop="user_no" label="业务编号/卡号" width="150">
           <template #default="{ row }">
             <span class="mono font-semibold">{{ row.user_no }}</span>
@@ -140,10 +141,10 @@
 
         <el-table-column label="机构 / 科室 / 职权定位" min-width="220">
           <template #default="{ row }">
-            <div v-if="row.role === 'doctor'">
+            <div v-if="row.role === 'doctor' || row.role === 'technician'">
               <span class="text-sm font-medium text-slate-800">{{ row.hospital_name || formatHospName(row.hospital_id) }}</span>
               <div class="text-xs text-blue-600 mt-0.5">
-                {{ row.department_name || '临床科室' }} · {{ row.title || '主治医师' }}
+                {{ row.department_name || (row.role === 'technician' ? '医技科室' : '临床科室') }} · {{ row.title || (row.role === 'technician' ? '检验/影像技师' : '主治医师') }}
               </div>
             </div>
             <div v-else-if="row.role === 'patient'">
@@ -160,15 +161,18 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="status" label="账号状态" width="125" align="center">
+        <el-table-column prop="status" label="账号状态" width="140" align="center">
           <template #default="{ row }">
-            <el-tag v-if="row.status === 'NORMAL'" type="success" size="small">正常 (NORMAL)</el-tag>
-            <el-tag v-else-if="row.status === 'RESTRICTED'" type="warning" size="small">已限制 (RESTRICTED)</el-tag>
-            <el-tag v-else type="danger" size="small">已禁用 (DISABLED)</el-tag>
+            <div style="display: flex; flex-direction: column; align-items: center; gap: 4px;">
+              <el-tag v-if="row.status === 'NORMAL'" type="success" size="small">正常 (NORMAL)</el-tag>
+              <el-tag v-else-if="row.status === 'RESTRICTED'" type="warning" size="small">已限制 (RESTRICTED)</el-tag>
+              <el-tag v-else type="danger" size="small">已禁用 (DISABLED)</el-tag>
+              <el-tag v-if="isUserLocked(row)" type="danger" effect="plain" size="small">登录锁定中</el-tag>
+            </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="管理与处置操作" width="260" fixed="right">
+        <el-table-column label="管理与处置操作" width="320" fixed="right">
           <template #default="{ row }">
             <!-- 1. 临床医生 (doctor): 资质档案 | 限制跨院/恢复正常 | 停用账号 -->
             <template v-if="row.role === 'doctor'">
@@ -273,9 +277,50 @@
                 {{ row.status === 'DISABLED' ? '启用账号' : '停用账号' }}
               </el-button>
             </template>
+
+            <el-button
+              size="small"
+              type="primary"
+              link
+              @click="openEditDialog(row)"
+            >
+              编辑资料
+            </el-button>
+            <el-button
+              v-if="isUserLocked(row)"
+              size="small"
+              type="success"
+              link
+              @click="handleUnlockUser(row)"
+            >
+              解除锁定
+            </el-button>
+            <el-button
+              size="small"
+              type="warning"
+              link
+              :disabled="row.id === auth.user?.id"
+              :title="row.id === auth.user?.id ? '禁止重置当前登录自身密码，请前往个人中心修改' : '重置密码并生成一次性随机临时密码'"
+              @click="handleResetPassword(row)"
+            >
+              重置密码
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
+
+      <div class="mt-4 flex justify-end">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          background
+          @current-change="loadUsers"
+          @size-change="handlePageSizeChange"
+        />
+      </div>
     </el-card>
 
     <!-- 用户详细电子档案抽屉 (查看平台用户完整档案信息，不只是医生) -->
@@ -305,6 +350,15 @@
                 class="ml-1"
               >
                 {{ selectedUser.status }}
+              </el-tag>
+              <el-tag
+                v-if="isUserLocked(selectedUser)"
+                type="danger"
+                effect="dark"
+                size="small"
+                class="ml-1"
+              >
+                登录锁定中
               </el-tag>
             </div>
             <div class="hero-user-no text-xs text-gray-500 mt-1">
@@ -341,8 +395,8 @@
           </div>
         </div>
 
-        <!-- 针对医生角色的专属执业档案 -->
-        <div v-if="selectedUser.role === 'doctor'">
+        <!-- 针对医生与医技角色的专属执业档案 -->
+        <div v-if="selectedUser.role === 'doctor' || selectedUser.role === 'technician'">
           <el-divider content-position="left">医疗机构执业与职称凭证</el-divider>
           <div class="detail-info-grid">
             <div class="grid-item">
@@ -351,21 +405,27 @@
             </div>
             <div class="grid-item">
               <span class="lbl">执业科室：</span>
-              <span class="val">{{ selectedUser.department_name || '临床科室' }}</span>
+              <span class="val">{{ selectedUser.department_name || (selectedUser.role === 'technician' ? '医技科室' : '临床科室') }}</span>
             </div>
             <div class="grid-item">
-              <span class="lbl">临床职称：</span>
-              <span class="val">{{ selectedUser.title || '主治医师' }}</span>
+              <span class="lbl">岗位职称：</span>
+              <span class="val">{{ selectedUser.title || (selectedUser.role === 'technician' ? '检验/影像技师' : '主治医师') }}</span>
             </div>
             <div class="grid-item">
               <span class="lbl">机构代码：</span>
-              <span class="val mono">HOSP_00{{ selectedUser.hospital_id }}</span>
+              <span class="val mono">{{ formatHospCode(selectedUser) }}</span>
             </div>
             <div class="grid-item full">
-              <span class="lbl">临床安全资质：</span>
-              <el-tag type="primary" size="small" effect="plain" class="mr-1">具本院接诊处方权</el-tag>
-              <el-tag type="warning" size="small" effect="plain" class="mr-1">支持跨机构知情申请</el-tag>
-              <el-tag type="danger" size="small" effect="plain">支持急诊破窗调阅</el-tag>
+              <span class="lbl">{{ selectedUser.role === 'technician' ? '医技岗位职责：' : '临床安全资质：' }}</span>
+              <template v-if="selectedUser.role === 'technician'">
+                <el-tag type="info" size="small" effect="plain" class="mr-1">本院检查单接单与报告回传</el-tag>
+                <el-tag type="warning" size="small" effect="plain">严禁跨院病历调阅与诊断操作</el-tag>
+              </template>
+              <template v-else>
+                <el-tag type="primary" size="small" effect="plain" class="mr-1">具本院接诊处方权</el-tag>
+                <el-tag type="warning" size="small" effect="plain" class="mr-1">支持跨机构知情申请</el-tag>
+                <el-tag type="danger" size="small" effect="plain">支持急诊破窗调阅</el-tag>
+              </template>
             </div>
           </div>
         </div>
@@ -384,7 +444,12 @@
             </div>
             <div class="grid-item full">
               <span class="lbl">病历调阅专属密钥：</span>
-              <el-tag size="small" type="success" effect="plain">已启用单向加密保护（仅患者本人可见与重置）</el-tag>
+              <el-tag v-if="selectedUser.has_medical_key" size="small" type="success" effect="plain">
+                已启用单向加密保护（仅患者本人可见与重置）
+              </el-tag>
+              <el-tag v-else size="small" type="warning" effect="plain">
+                尚未设置专属调阅密钥
+              </el-tag>
             </div>
             <div class="grid-item full">
               <span class="lbl">跨院数据主权：</span>
@@ -427,6 +492,21 @@
         <!-- 底部快捷处置操作按钮 -->
         <div class="drawer-actions mt-4">
           <el-button
+            type="primary"
+            plain
+            @click="openEditDialog(selectedUser)"
+          >
+            编辑资料
+          </el-button>
+          <el-button
+            v-if="isUserLocked(selectedUser)"
+            type="success"
+            plain
+            @click="handleUnlockUser(selectedUser)"
+          >
+            解除登录锁定
+          </el-button>
+          <el-button
             v-if="selectedUser.status !== 'NORMAL'"
             type="success"
             @click="changeStatus(selectedUser.id, 'NORMAL')"
@@ -447,6 +527,14 @@
             @click="changeStatus(selectedUser.id, 'DISABLED')"
           >
             停用此账号 (DISABLED)
+          </el-button>
+          <el-button
+            type="warning"
+            plain
+            :disabled="selectedUser.id === auth.user?.id"
+            @click="handleResetPassword(selectedUser)"
+          >
+            重置登录密码
           </el-button>
         </div>
       </div>
@@ -471,8 +559,9 @@
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="开设角色类型" required>
-              <el-select v-model="form.role" style="width: 100%;">
+              <el-select v-model="form.role" style="width: 100%;" @change="onCreateRoleChange">
                 <el-option label="执业医生 (doctor)" value="doctor" />
+                <el-option label="医技人员 (technician)" value="technician" />
                 <el-option label="就诊患者 (patient)" value="patient" />
                 <el-option label="监管审计员 (supervisor)" value="supervisor" />
                 <el-option label="系统管理员 (admin)" value="admin" />
@@ -494,7 +583,7 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="初始密码">
-              <el-input v-model="form.password" placeholder="留空使用系统预设，或填≥8位含字母数字密码" show-password />
+              <el-input v-model="form.password" placeholder="留空将自动生成10位随机临时密码，或填≥8位含字母数字密码" show-password />
             </el-form-item>
           </el-col>
         </el-row>
@@ -512,8 +601,8 @@
           </el-col>
         </el-row>
 
-        <!-- 医生专属表单项（动态读取真实医院与科室字典） -->
-        <template v-if="form.role === 'doctor'">
+        <!-- 医生/医技专属表单项（动态读取真实医院与科室字典） -->
+        <template v-if="form.role === 'doctor' || form.role === 'technician'">
           <el-row :gutter="12">
             <el-col :span="12">
               <el-form-item label="执业机构" required>
@@ -521,15 +610,22 @@
                   <el-option
                     v-for="h in hospitalsList"
                     :key="h.id"
-                    :label="h.name"
+                    :label="h.status === 0 ? `${h.name}（已停用）` : h.name"
                     :value="h.id"
+                    :disabled="h.status === 0"
                   />
                 </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="执业科室">
-                <el-select v-model="form.department_id" style="width: 100%;" filterable clearable placeholder="请选择科室">
+              <el-form-item label="执业科室" :required="form.role === 'technician'">
+                <el-select
+                  v-model="form.department_id"
+                  style="width: 100%;"
+                  filterable
+                  clearable
+                  :placeholder="filteredCreateDepartments.length === 0 ? '该医院尚未配置科室' : '请选择科室'"
+                >
                   <el-option
                     v-for="d in filteredCreateDepartments"
                     :key="d.id"
@@ -558,16 +654,92 @@
         <el-button type="primary" :loading="creatingUser" @click="submitAddUser">确认录入开设账号</el-button>
       </template>
     </el-dialog>
+
+    <!-- 编辑用户资料对话框 (ADM-03) -->
+    <el-dialog
+      v-model="editDialogVisible"
+      :title="`编辑用户资料（@${editForm.username} · ${formatRoleLabel(editForm.role)}）`"
+      width="600px"
+      :lock-scroll="false"
+    >
+      <el-form :model="editForm" label-width="105px">
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="真实姓名" required>
+              <el-input v-model="editForm.real_name" placeholder="请输入真实姓名" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="联系电话">
+              <el-input v-model="editForm.phone" placeholder="11位手机号" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="居民身份证">
+          <el-input v-model="editForm.id_card" placeholder="18位身份证号" />
+        </el-form-item>
+        <template v-if="editForm.role === 'doctor' || editForm.role === 'technician'">
+          <el-row :gutter="12">
+            <el-col :span="12">
+              <el-form-item label="执业机构" required>
+                <el-select v-model="editForm.hospital_id" style="width: 100%;" filterable @change="onEditHospitalChange">
+                  <el-option
+                    v-for="h in hospitalsList"
+                    :key="h.id"
+                    :label="h.status === 0 ? `${h.name}（已停用）` : h.name"
+                    :value="h.id"
+                    :disabled="h.status === 0"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="执业科室" :required="editForm.role === 'technician'">
+                <el-select
+                  v-model="editForm.department_id"
+                  style="width: 100%;"
+                  filterable
+                  clearable
+                  :placeholder="filteredEditDepartments.length === 0 ? '该医院尚未配置科室' : '请选择科室'"
+                >
+                  <el-option
+                    v-for="d in filteredEditDepartments"
+                    :key="d.id"
+                    :label="d.name"
+                    :value="d.id"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-form-item label="临床/医技职称">
+            <el-select v-model="editForm.title" style="width: 100%;" allow-create filterable clearable>
+              <el-option label="主任医师" value="主任医师" />
+              <el-option label="副主任医师" value="副主任医师" />
+              <el-option label="主治医师" value="主治医师" />
+              <el-option label="主管检验技师" value="主管检验技师" />
+              <el-option label="副主任放射技师" value="副主任放射技师" />
+              <el-option label="住院医师" value="住院医师" />
+            </el-select>
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="editDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="updatingUser" @click="submitEditUser">保存修改</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, h } from 'vue'
 import { Plus, User, Search, Refresh, View, FirstAidKit, UserFilled, Management } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { listUsersApi, updateUserStatusApi, createUserApi, listHospitalsApi, listDepartmentsApi } from '../../api'
+import { ElMessage, ElMessageBox, ElButton } from 'element-plus'
+import { listUsersApi, updateUserStatusApi, createUserApi, updateUserApi, unlockUserApi, resetUserPasswordApi, listHospitalsApi, listDepartmentsApi } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { validatePasswordStrength, isErrorToastShown, extractApiErrorMessage } from '@/utils/passwordPolicy'
+import { copyTextToClipboard } from '@/utils/hashFormatters'
 
 const auth = useAuthStore()
 const users = ref<any[]>([])
@@ -575,61 +747,95 @@ const hospitalsList = ref<any[]>([])
 const departmentsList = ref<any[]>([])
 const loading = ref(false)
 const creatingUser = ref(false)
+const updatingUser = ref(false)
 const dialogVisible = ref(false)
+const editDialogVisible = ref(false)
 const drawerVisible = ref(false)
 const selectedUser = ref<any>(null)
 
 const activeRoleTab = ref('ALL')
 const searchKeyword = ref('')
 const statusFilter = ref('')
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
+const roleCounts = ref<Record<string, number>>({})
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
 const form = ref({
   username: '',
   password: '',
   real_name: '',
   role: 'doctor',
-  hospital_id: 1,
-  department_id: 2,
+  hospital_id: 1 as number | undefined,
+  department_id: 2 as number | undefined,
   title: '主治医师',
   phone: '',
   id_card: '',
 })
 
-const doctorCount = computed(() => users.value.filter(u => u.role === 'doctor').length)
-const patientCount = computed(() => users.value.filter(u => u.role === 'patient').length)
-const supervisorCount = computed(() => users.value.filter(u => u.role === 'supervisor').length)
-const adminCount = computed(() => users.value.filter(u => u.role === 'admin').length)
-
-const filteredUsers = computed(() => {
-  let list = users.value
-  if (activeRoleTab.value !== 'ALL') {
-    list = list.filter(u => u.role === activeRoleTab.value)
-  }
-  if (statusFilter.value) {
-    list = list.filter(u => u.status === statusFilter.value)
-  }
-  if (searchKeyword.value.trim()) {
-    const kw = searchKeyword.value.trim().toLowerCase()
-    list = list.filter(u =>
-      (u.username && u.username.toLowerCase().includes(kw)) ||
-      (u.real_name && u.real_name.toLowerCase().includes(kw)) ||
-      (u.phone && u.phone.includes(kw)) ||
-      (u.id_card && u.id_card.includes(kw)) ||
-      (u.user_no && u.user_no.toLowerCase().includes(kw))
-    )
-  }
-  return list
+const editForm = ref({
+  id: 0,
+  username: '',
+  role: 'doctor',
+  real_name: '',
+  hospital_id: 0 as number | undefined,
+  department_id: 0 as number | undefined,
+  title: '',
+  phone: '',
+  id_card: '',
 })
+
+const totalAllCount = computed(() => {
+  if (typeof roleCounts.value.total === 'number') return roleCounts.value.total
+  return total.value || users.value.length
+})
+const doctorCount = computed(() => roleCounts.value.doctor ?? users.value.filter(u => u.role === 'doctor').length)
+const technicianCount = computed(() => roleCounts.value.technician ?? users.value.filter(u => u.role === 'technician').length)
+const patientCount = computed(() => roleCounts.value.patient ?? users.value.filter(u => u.role === 'patient').length)
+const supervisorCount = computed(() => roleCounts.value.supervisor ?? users.value.filter(u => u.role === 'supervisor').length)
+const adminCount = computed(() => roleCounts.value.admin ?? users.value.filter(u => u.role === 'admin').length)
 
 const filteredCreateDepartments = computed(() => {
-  if (!form.value.hospital_id) return departmentsList.value
-  const matched = departmentsList.value.filter(d => d.hospital_id === form.value.hospital_id)
-  return matched.length > 0 ? matched : departmentsList.value
+  if (!form.value.hospital_id) return []
+  return departmentsList.value.filter(d => d.hospital_id === form.value.hospital_id)
 })
+
+const filteredEditDepartments = computed(() => {
+  if (!editForm.value.hospital_id) return []
+  return departmentsList.value.filter(d => d.hospital_id === editForm.value.hospital_id)
+})
+
+function isUserLocked(u: any): boolean {
+  if (!u?.locked_until) return false
+  const ts = new Date(u.locked_until).getTime()
+  return Number.isFinite(ts) && ts > Date.now()
+}
+
+function onCreateRoleChange(role: string) {
+  if (role === 'doctor' || role === 'technician') {
+    const enabledHosp = hospitalsList.value.find(h => h.status !== 0)
+    form.value.hospital_id = enabledHosp?.id ?? undefined
+    const matchedDepts = form.value.hospital_id
+      ? departmentsList.value.filter(d => d.hospital_id === form.value.hospital_id)
+      : []
+    form.value.department_id = matchedDepts[0]?.id ?? undefined
+    form.value.title = role === 'technician' ? '主管检验技师' : '主治医师'
+  } else {
+    form.value.hospital_id = 0
+    form.value.department_id = 0
+    form.value.title = ''
+  }
+}
 
 function onCreateHospitalChange() {
   const firstDept = filteredCreateDepartments.value[0]
   form.value.department_id = firstDept ? firstDept.id : undefined
+}
+
+function onEditHospitalChange() {
+  const firstDept = filteredEditDepartments.value[0]
+  editForm.value.department_id = firstDept ? firstDept.id : undefined
 }
 
 function maskPhone(phone?: string) {
@@ -665,12 +871,58 @@ onMounted(() => {
   loadDictData()
 })
 
+onUnmounted(() => {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+  }
+})
+
+watch([activeRoleTab, statusFilter], () => {
+  page.value = 1
+  loadUsers()
+})
+
+watch(searchKeyword, () => {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer)
+  }
+  searchDebounceTimer = setTimeout(() => {
+    page.value = 1
+    loadUsers()
+  }, 300)
+})
+
+function handlePageSizeChange() {
+  page.value = 1
+  loadUsers()
+}
+
 async function loadUsers() {
   loading.value = true
   try {
-    const res: any = await listUsersApi()
+    const params = {
+      page: page.value,
+      page_size: pageSize.value,
+      role: activeRoleTab.value !== 'ALL' ? activeRoleTab.value : undefined,
+      status: statusFilter.value || undefined,
+      keyword: searchKeyword.value.trim() || undefined,
+    }
+    const res: any = await listUsersApi(params)
     if (res.code === 200) {
-      users.value = res.data || []
+      if (Array.isArray(res.data)) {
+        users.value = res.data
+        total.value = res.data.length
+      } else if (res.data && Array.isArray(res.data.list)) {
+        users.value = res.data.list
+        total.value = Number(res.data.total ?? res.data.list.length)
+        if (res.data.role_counts && typeof res.data.role_counts === 'object') {
+          roleCounts.value = res.data.role_counts
+        }
+      } else {
+        users.value = []
+        total.value = 0
+      }
     }
   } catch (err: unknown) {
     if (!isErrorToastShown(err)) {
@@ -679,6 +931,13 @@ async function loadUsers() {
   } finally {
     loading.value = false
   }
+}
+
+function formatHospCode(user: any): string {
+  if (user?.hospital_no) return user.hospital_no
+  const matched = hospitalsList.value.find(h => h.id === user?.hospital_id)
+  if (matched?.hospital_no) return matched.hospital_no
+  return user?.hospital_id ? `ID-${user.hospital_id}` : '-'
 }
 
 function formatHospName(hId?: number) {
@@ -693,6 +952,7 @@ function formatHospName(hId?: number) {
 
 function formatRoleLabel(role: string) {
   if (role === 'doctor') return '临床医生'
+  if (role === 'technician') return '医技人员'
   if (role === 'patient') return '就诊患者'
   if (role === 'supervisor') return '监管审计员'
   if (role === 'admin') return '系统管理员'
@@ -701,6 +961,7 @@ function formatRoleLabel(role: string) {
 
 function getRoleTag(role: string) {
   if (role === 'doctor') return 'primary'
+  if (role === 'technician') return 'info'
   if (role === 'patient') return 'success'
   if (role === 'supervisor') return 'warning'
   return 'danger'
@@ -717,24 +978,111 @@ function openUserDrawer(row: any) {
 }
 
 function openCreateDialog() {
-  const defaultHospId = hospitalsList.value[0]?.id ?? 1
-  const defaultDept = departmentsList.value.find(d => d.hospital_id === defaultHospId) || departmentsList.value[0]
+  const initRole = activeRoleTab.value !== 'ALL' ? activeRoleTab.value : 'doctor'
+  const isClinical = initRole === 'doctor' || initRole === 'technician'
+  const defaultHosp = isClinical ? hospitalsList.value.find(h => h.status !== 0) : undefined
+  const defaultHospId = defaultHosp?.id ?? (isClinical ? undefined : 0)
+  const defaultDept = isClinical && defaultHospId
+    ? departmentsList.value.find(d => d.hospital_id === defaultHospId)
+    : undefined
   form.value = {
     username: '',
     password: '',
     real_name: '',
-    role: activeRoleTab.value !== 'ALL' ? activeRoleTab.value : 'doctor',
+    role: initRole,
     hospital_id: defaultHospId,
-    department_id: defaultDept?.id ?? 2,
-    title: '主治医师',
+    department_id: isClinical ? defaultDept?.id : 0,
+    title: initRole === 'doctor' ? '主治医师' : initRole === 'technician' ? '主管检验技师' : '',
     phone: '',
     id_card: '',
   }
   dialogVisible.value = true
 }
 
+function openEditDialog(user: any) {
+  if (!user || !user.id) return
+  const isClinical = user.role === 'doctor' || user.role === 'technician'
+  editForm.value = {
+    id: user.id,
+    username: user.username || '',
+    role: user.role || 'doctor',
+    real_name: user.real_name || '',
+    hospital_id: isClinical ? (user.hospital_id || undefined) : 0,
+    department_id: isClinical ? (user.department_id || undefined) : 0,
+    title: isClinical ? (user.title || '') : '',
+    phone: user.phone || '',
+    id_card: user.id_card || '',
+  }
+  editDialogVisible.value = true
+}
+
+async function submitEditUser() {
+  if (!editForm.value.real_name.trim()) {
+    ElMessage.warning('真实姓名不能为空')
+    return
+  }
+  const isClinical = editForm.value.role === 'doctor' || editForm.value.role === 'technician'
+  if (isClinical && !editForm.value.hospital_id) {
+    ElMessage.warning('临床医生与医技人员必须绑定所属医疗机构')
+    return
+  }
+  if (editForm.value.role === 'technician' && !editForm.value.department_id) {
+    ElMessage.warning('医技人员账号必须绑定所属检验/影像科室')
+    return
+  }
+  updatingUser.value = true
+  try {
+    const payload = {
+      real_name: editForm.value.real_name.trim(),
+      phone: editForm.value.phone.trim(),
+      id_card: editForm.value.id_card.trim(),
+      hospital_id: isClinical ? (editForm.value.hospital_id || 0) : 0,
+      department_id: isClinical ? (editForm.value.department_id || 0) : 0,
+      title: isClinical ? editForm.value.title.trim() : '',
+    }
+    const res = await updateUserApi(editForm.value.id, payload)
+    if (res.code === 200) {
+      ElMessage.success('用户资料更新成功')
+      editDialogVisible.value = false
+      if (selectedUser.value && selectedUser.value.id === editForm.value.id && res.data) {
+        selectedUser.value = res.data
+      }
+      loadUsers()
+    } else {
+      ElMessage.error(res?.message || '更新用户资料失败')
+    }
+  } catch (err: unknown) {
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(extractApiErrorMessage(err, '更新用户资料失败'))
+    }
+  } finally {
+    updatingUser.value = false
+  }
+}
+
+async function handleUnlockUser(user: any) {
+  if (!user || !user.id) return
+  try {
+    const res = await unlockUserApi(user.id)
+    if (res.code === 200) {
+      ElMessage.success(res.message || `已解除用户 ${user.username} 的登录锁定`)
+      if (selectedUser.value && selectedUser.value.id === user.id) {
+        selectedUser.value.locked_until = null
+      }
+      loadUsers()
+    } else {
+      ElMessage.error(res?.message || '解除锁定失败')
+    }
+  } catch (err: unknown) {
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(extractApiErrorMessage(err, '解除锁定失败'))
+    }
+  }
+}
+
 function getDialogRoleText(role: string) {
   if (role === 'doctor') return '执业医生建档'
+  if (role === 'technician') return '医技人员建档'
   if (role === 'patient') return '患者实名建档'
   if (role === 'supervisor') return '监管审计员授权'
   return '系统管理员'
@@ -742,6 +1090,7 @@ function getDialogRoleText(role: string) {
 
 function getDialogAlertTitle(role: string) {
   if (role === 'doctor') return '医生执业账号专设机制'
+  if (role === 'technician') return '医技检验/影像账号职责隔离机制'
   if (role === 'patient') return '就诊患者实名开卡机制'
   if (role === 'supervisor') return '监管合规委派机制'
   return '系统运维管理账号'
@@ -750,6 +1099,9 @@ function getDialogAlertTitle(role: string) {
 function getDialogAlertDesc(role: string) {
   if (role === 'doctor') {
     return '根据卫健可信医疗数据规范，临床医生账号涉及处方权与跨机构急救病历解密，必须由管理员核验执业医师资格证后在此录入开设。'
+  }
+  if (role === 'technician') {
+    return '医技人员账号必须绑定所属医院及检验/影像科室，仅开放本院检查申请单接单与报告回传权限，系统严格隔离临床诊疗、跨院调阅与 AI 问诊功能。'
   }
   if (role === 'patient') {
     return '就诊患者账号基于真实居民身份证建档，关联统一电子健康卡与全网病历档案，支持个人自主知情同意与授权控制。'
@@ -798,9 +1150,128 @@ async function changeStatus(id: number, status: string) {
   }
 }
 
+async function showTempPasswordModal(
+  username: string,
+  tempPassword: string,
+  notice?: string,
+  title = '一次性临时密码已生成'
+) {
+  const copyCredential = async () => {
+    const ok = await copyTextToClipboard(tempPassword)
+    if (ok) {
+      ElMessage.success(`已复制用户 ${username} 的临时密码到剪贴板`)
+    } else {
+      ElMessage.warning('当前浏览器暂不支持自动复制，请手动选中临时密码复制')
+    }
+  }
+
+  await ElMessageBox.alert(
+    h('div', { style: 'line-height: 1.7;' }, [
+      h(
+        'p',
+        { style: 'margin: 0 0 10px; color: #b45309; font-weight: 600;' },
+        notice || '⚠️ 安全提示：该临时密码仅展示这一次，关闭弹窗后无法再次查看，请立即复制交付用户。'
+      ),
+      h(
+        'div',
+        {
+          style:
+            'background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;',
+        },
+        [
+          h('div', [
+            h('span', { style: 'color: #64748b;' }, '登录账号：'),
+            h('strong', { style: 'font-family: monospace; color: #0f172a;' }, username),
+          ]),
+          h('div', { style: 'display: flex; align-items: center; justify-content: space-between; gap: 10px;' }, [
+            h('div', [
+              h('span', { style: 'color: #64748b;' }, '临时密码：'),
+              h(
+                'code',
+                {
+                  style:
+                    'font-size: 16px; font-weight: 700; letter-spacing: 1px; color: #0369a1; background: #e0f2fe; padding: 2px 8px; border-radius: 4px; user-select: all;',
+                },
+                tempPassword
+              ),
+            ]),
+            h(
+              ElButton,
+              { type: 'primary', size: 'small', onClick: copyCredential },
+              () => '一键复制密码'
+            ),
+          ]),
+        ]
+      ),
+      h(
+        'p',
+        { style: 'margin: 10px 0 0; font-size: 12px; color: #64748b;' },
+        '安全策略提醒：仅展示这一次，请立即复制交付用户；用户使用临时密码登录后系统将引导其尽快修改密码。'
+      ),
+    ]),
+    title,
+    {
+      confirmButtonText: '我已妥善记录并关闭',
+      type: 'warning',
+      closeOnClickModal: false,
+      closeOnPressEscape: false,
+      showClose: false,
+    }
+  )
+}
+
+async function handleResetPassword(user: any) {
+  if (!user || !user.id) return
+  if (user.id === auth.user?.id) {
+    ElMessage.warning('禁止通过重置接口重置当前登录自身密码，请前往个人中心修改')
+    return
+  }
+  const userLabel = `${user.real_name || user.username}（@${user.username}）`
+  try {
+    await ElMessageBox.confirm(
+      `确认重置用户 ${userLabel} 的登录密码吗？重置后系统将生成 10 位高强度随机临时密码，同时立即吊销该用户所有旧会话并清除密码错误锁定。`,
+      '重置用户密码确认',
+      {
+        confirmButtonText: '确认重置',
+        cancelButtonText: '取消',
+        type: 'warning',
+      }
+    )
+  } catch {
+    return
+  }
+
+  try {
+    const res = await resetUserPasswordApi(user.id)
+    if (res.code === 200) {
+      const tempPwd = res.data?.temp_password
+      if (tempPwd) {
+        await showTempPasswordModal(
+          res.data?.username || user.username,
+          tempPwd,
+          res.data?.notice,
+          '登录密码重置成功（一次性临时密码）'
+        )
+      } else {
+        ElMessage.success(res.message || '用户密码已成功重置')
+      }
+    } else {
+      ElMessage.error(res?.message || '重置密码失败')
+    }
+  } catch (err: unknown) {
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(extractApiErrorMessage(err, '重置密码失败'))
+    }
+  }
+}
+
 async function submitAddUser() {
   if (!form.value.username || !form.value.real_name || !form.value.id_card || !form.value.phone) {
     ElMessage.warning('请填写完整的用户名、姓名、身份证号与联系电话')
+    return
+  }
+  if (form.value.role === 'technician' && (!form.value.hospital_id || !form.value.department_id)) {
+    ElMessage.warning('医技人员账号必须绑定所属医疗机构与检验/影像科室')
     return
   }
   if (form.value.password && form.value.password.trim()) {
@@ -812,11 +1283,35 @@ async function submitAddUser() {
   }
   creatingUser.value = true
   try {
-    const res: any = await createUserApi(form.value)
+    const isClinical = form.value.role === 'doctor' || form.value.role === 'technician'
+    const payload = {
+      username: form.value.username.trim(),
+      password: form.value.password,
+      real_name: form.value.real_name.trim(),
+      role: form.value.role,
+      phone: form.value.phone.trim(),
+      id_card: form.value.id_card.trim(),
+      hospital_id: isClinical ? (form.value.hospital_id || 0) : 0,
+      department_id: isClinical ? (form.value.department_id || 0) : 0,
+      title: isClinical ? form.value.title : '',
+    }
+    const res = await createUserApi(payload)
     if (res.code === 200) {
-      ElMessage.success(form.value.password?.trim() ? '用户账号创建成功！' : '用户账号创建成功，已启用系统默认初始密码')
+      const createdUsername = res.data?.user?.username || form.value.username
+      const tempPwd = res.data?.temp_password
+      const notice = res.data?.notice
       dialogVisible.value = false
       loadUsers()
+      if (tempPwd) {
+        await showTempPasswordModal(
+          createdUsername,
+          tempPwd,
+          notice,
+          '用户账号创建成功（一次性临时密码）'
+        )
+      } else {
+        ElMessage.success('用户账号创建成功！')
+      }
     } else {
       ElMessage.error(res?.message || '创建失败')
     }

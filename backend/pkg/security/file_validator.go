@@ -233,8 +233,8 @@ func ValidateImageFile(fileName string, data []byte) error {
 	return nil
 }
 
-// MaxAvatarDataURILength 限制头像 Data URI 字符串最大长度（约 2MB），防数据库膨胀与 DoS
-const MaxAvatarDataURILength = 2 * 1024 * 1024
+// MaxAvatarDataURILength 限制头像 Data URI 字符串最大长度（允许完整 1.5MB 二进制 Base64 + Data URI 前缀），防数据库膨胀与 DoS
+const MaxAvatarDataURILength = 2*1024*1024 + 64
 
 // ValidateAvatarDataURI 校验自定义头像 Data URI 长度、头部白名单与解码后的 Magic Bytes（防 SVG XSS / javascript: URI）
 func ValidateAvatarDataURI(avatar string) error {

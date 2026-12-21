@@ -6,13 +6,13 @@ export interface Authorization {
   id: number
   auth_no: string
   patient_id: number
-  auth_target_type: 'ALL_DOCTORS' | 'HOSPITAL' | 'DOCTOR'
+  auth_target_type: 'ALL_DOCTORS' | 'HOSPITAL' | 'DOCTOR' | 'PRIVATE'
   auth_target_id: number
   scope_type: 'ALL' | 'SINGLE'
   record_id: number
   start_time: string
   end_time: string
-  status: 'ACTIVE' | 'REVOKING' | 'REVOKE_PENDING' | 'REVOKED' | 'REVOKE_FAILED' | 'NEEDS_RECONCILIATION'
+  status: 'ACTIVE' | 'REVOKING' | 'REVOKE_PENDING' | 'REVOKED' | 'REVOKE_FAILED' | 'NEEDS_RECONCILIATION' | 'EXPIRED'
   fabric_tx_id?: string
   revoke_tx_id?: string
   revoke_error?: string
@@ -20,6 +20,7 @@ export interface Authorization {
   target_name?: string
   created_at?: string
   updated_at?: string
+  deduplicated?: boolean
 }
 
 export interface AccessRequest {
@@ -38,6 +39,7 @@ export interface AccessRequest {
   record_no?: string
   created_at?: string
   updated_at?: string
+  deduplicated?: boolean
 }
 
 export interface SetRecordAccessPolicyReq {
@@ -50,6 +52,7 @@ export interface SetAllAccessPolicyReq {
   policy_type: 'ALL_DOCTORS' | 'HOSPITAL' | 'DOCTOR' | 'PRIVATE' | string
   auth_target_id?: number
   days?: number
+  unlock_private_records?: boolean
 }
 
 export interface CreateAccessRequestReq {
@@ -59,6 +62,7 @@ export interface CreateAccessRequestReq {
   scope_type?: 'ALL' | 'SINGLE'
   purpose?: string
   days?: number
+  precheck_only?: boolean
 }
 
 export interface BatchAccessRequestReq {

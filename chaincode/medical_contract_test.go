@@ -505,3 +505,64 @@ func TestChaincode_Batch4Hardening_FailClosedAuditorOwnershipTxTimeAndIndexedPag
 		t.Fatalf("expected strict AUDIT_ prefix upper bound 'AUDIT`', got %q", hospACtx.stub.lastRangeEndKey)
 	}
 }
+
+func TestChaincode_SUP02_ClosedApprovedReopensOnPatientObjection_ViolationImmutable(t *testing.T) {
+	contract := new(MedicalContract)
+	hospCtx := newTestCtx("HospitalAMSP", "x509::CN=doc_h1")
+	supCtx := &fakeTxContext{
+		stub: hospCtx.stub,
+		id:   &fakeClientIdentity{mspID: "Org1MSP", id: "x509::CN=supervisor", attrs: map[string]string{"role": "supervisor"}},
+	}
+
+	// 1. Create emergency event & close as CLOSED_APPROVED
+	if err := contract.CreateEmergencyRecord(hospCtx, `{"event_no":"EA-SUP02-1","doctor_id":"2","patient_id":"4","record_id":"1"}`); err != nil {
+		t.Fatalf("CreateEmergencyRecord failed: %v", err)
+	}
+	if err := contract.UpdateEmergencyStatus(supCtx, "EA-SUP02-1", "CLOSED_APPROVED", "312", "提前合规结案", "NORMAL", ""); err != nil {
+		t.Fatalf("close APPROVED failed: %v", err)
+	}
+
+	// 2. Normal supervisor override / invalid reopen on CLOSED_APPROVED must be rejected
+	if err := contract.UpdateEmergencyStatus(supCtx, "EA-SUP02-1", "CLOSED_VIOLATION", "312", "direct flip", "RESTRICTED", ""); err == nil {
+		t.Fatalf("expected CLOSED_APPROVED -> CLOSED_VIOLATION directly to fail")
+	}
+	if err := contract.UpdateEmergencyStatus(supCtx, "EA-SUP02-1", "UNDER_INVESTIGATION", "312", "missing prefix", "NONE", ""); err == nil {
+		t.Fatalf("expected reopen without [PATIENT_OBJECTED_REOPEN] prefix to fail")
+	}
+	if err := contract.UpdateEmergencyStatus(supCtx, "EA-SUP02-1", "UNDER_INVESTIGATION", "312", "[PATIENT_OBJECTED_REOPEN] bad punish", "RESTRICTED", ""); err == nil {
+		t.Fatalf("expected reopen with punishment=RESTRICTED to fail")
+	}
+
+	// 3. Valid patient-objection reopen succeeds
+	if err := contract.UpdateEmergencyStatus(supCtx, "EA-SUP02-1", "UNDER_INVESTIGATION", "PATIENT_REOPEN_SYSTEM", "[PATIENT_OBJECTED_REOPEN] 本人当时未就诊", "NONE", ""); err != nil {
+		t.Fatalf("expected valid CLOSED_APPROVED -> UNDER_INVESTIGATION reopen to succeed: %v", err)
+	}
+	var reopened EmergencyAccessRecord
+	_ = json.Unmarshal(hospCtx.stub.state["EMERGENCY_EA-SUP02-1"], &reopened)
+	if reopened.Status != "UNDER_INVESTIGATION" {
+		t.Fatalf("expected status=UNDER_INVESTIGATION, got %s", reopened.Status)
+	}
+
+	// 4. Subsequent CLOSED_VIOLATION is strictly immutable even with reopen prefix
+	if err := contract.UpdateEmergencyStatus(supCtx, "EA-SUP02-1", "CLOSED_VIOLATION", "312", "核实违规", "RESTRICTED", ""); err != nil {
+		t.Fatalf("close VIOLATION failed: %v", err)
+	}
+	if err := contract.UpdateEmergencyStatus(supCtx, "EA-SUP02-1", "UNDER_INVESTIGATION", "PATIENT_REOPEN_SYSTEM", "[PATIENT_OBJECTED_REOPEN] late objection", "NONE", ""); err == nil {
+		t.Fatalf("expected CLOSED_VIOLATION to remain strictly immutable")
+	}
+
+	// 5. SUP-03: AuditRecord supports optional Reason while staying compatible with legacy records without reason
+	if err := contract.CreateAuditRecord(hospCtx, `{"log_id":"LOG-SUP03-WITH","user_id":"312","op_type":"UNRESTRICT_DOCTOR","target_id":"2","risk_level":"LOW","reason":"完成整改考核合格"}`); err != nil {
+		t.Fatalf("CreateAuditRecord with reason failed: %v", err)
+	}
+	if err := contract.CreateAuditRecord(hospCtx, `{"log_id":"LOG-SUP03-LEGACY","user_id":"312","op_type":"ACCESS","target_id":"1","risk_level":"LOW"}`); err != nil {
+		t.Fatalf("CreateAuditRecord legacy without reason failed: %v", err)
+	}
+	var withReason AuditRecord
+	if err := json.Unmarshal(hospCtx.stub.state["AUDIT_LOG-SUP03-WITH"], &withReason); err != nil {
+		t.Fatalf("unmarshal audit with reason failed: %v", err)
+	}
+	if withReason.Reason != "完成整改考核合格" {
+		t.Fatalf("expected reason preserved on chain, got %q", withReason.Reason)
+	}
+}

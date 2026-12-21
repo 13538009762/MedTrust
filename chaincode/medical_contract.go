@@ -207,6 +207,7 @@ type AuditRecord struct {
 	HospitalID string `json:"hospital_id"`
 	Result     string `json:"result"`
 	RiskLevel  string `json:"risk_level"`
+	Reason     string `json:"reason,omitempty" metadata:",optional"`
 	Timestamp  string `json:"timestamp"`
 
 	// WP-11: 链码侧调用者证书身份强绑定
@@ -458,8 +459,17 @@ func (c *MedicalContract) UpdateEmergencyStatus(ctx contractapi.TransactionConte
 	if err := json.Unmarshal(recordBytes, &record); err != nil {
 		return fmt.Errorf("反序列化紧急事件单 %s 失败: %v", eventNo, err)
 	}
-	if record.Status == "CLOSED_APPROVED" || record.Status == "CLOSED_VIOLATION" {
-		return fmt.Errorf("紧急事件单 %s 已处于终态 %s，禁止重复审核或篡改裁决结果", eventNo, record.Status)
+	if record.Status == "CLOSED_VIOLATION" {
+		return fmt.Errorf("紧急事件单 %s 已处于终态 CLOSED_VIOLATION，禁止重复审核或篡改裁决结果", eventNo)
+	}
+	if record.Status == "CLOSED_APPROVED" {
+		trimmedPunish := strings.TrimSpace(punishment)
+		isPatientReopen := status == "UNDER_INVESTIGATION" &&
+			(trimmedPunish == "" || trimmedPunish == "NONE") &&
+			strings.HasPrefix(comment, "[PATIENT_OBJECTED_REOPEN]")
+		if !isPatientReopen {
+			return fmt.Errorf("紧急事件单 %s 已处于终态 %s，仅允许患者异议触发重开为 UNDER_INVESTIGATION", eventNo, record.Status)
+		}
 	}
 
 	record.Status = status

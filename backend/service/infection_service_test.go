@@ -205,3 +205,53 @@ func TestInfectionRiskEngine_DD03_PendingExamItemsNotScanned_AndDeidentifiedGuid
 		t.Fatalf("【DD-03 泄露】DEIDENTIFIED 模式下不得暴露具体病原体或病名: %+v", deidAlert)
 	}
 }
+
+// TestInfectionScan_FamilyHistoryDoesNotSwallowNextFieldPositive 验证 DOC-09：
+// 当 PresentIllness 包含"家族史无特殊"时，后续 ExamResult 字段中的阳性传染病结果 (HBsAg(+) / HIV抗体阳性)
+// 绝不可因跨字段共享 inFamilyHistory 状态而被吞噬漏报。
+func TestInfectionScan_FamilyHistoryDoesNotSwallowNextFieldPositive(t *testing.T) {
+	if _, err := config.LoadConfig("../config/config.yaml"); err != nil {
+		t.Fatalf("Failed to load config: %v", err)
+	}
+	if _, err := repository.InitDB(); err != nil {
+		t.Fatalf("Failed to init DB: %v", err)
+	}
+
+	ts := time.Now().UnixNano()
+	pat := model.User{
+		UserNo:   fmt.Sprintf("PAT_DOC09_%d", ts),
+		Username: fmt.Sprintf("pat_doc09_%d", ts),
+		RealName: "家族史边界测试患者",
+		Role:     "patient",
+		Status:   "NORMAL",
+	}
+	if err := repository.DB.Create(&pat).Error; err != nil {
+		t.Fatalf("create test patient failed: %v", err)
+	}
+	rec := model.MedicalRecord{
+		RecordNo:       fmt.Sprintf("REC_DOC09_%d", ts),
+		PatientID:      pat.ID,
+		DoctorID:       1,
+		HospitalID:     1,
+		ChiefComplaint: "乏力伴低热1周",
+		PresentIllness: "患者近1周感乏力、食欲减退，家族史无特殊",
+		ExamResult:     "HBsAg(+)，HIV抗体阳性",
+		Status:         "COMPLETED",
+		CreatedAt:      time.Now(),
+	}
+	if err := repository.DB.Create(&rec).Error; err != nil {
+		t.Fatalf("create test record failed: %v", err)
+	}
+	t.Cleanup(func() {
+		repository.DB.Unscoped().Delete(&rec)
+		repository.DB.Unscoped().Delete(&pat)
+	})
+
+	alert, err := service.GetInfectionService().AnalyzeRecordRisks(rec.ID)
+	if err != nil {
+		t.Fatalf("AnalyzeRecordRisks failed: %v", err)
+	}
+	if !alert.HasRisk || len(alert.Diseases) < 2 {
+		t.Fatalf("DOC-09 跨字段漏报：PresentIllness 含家族史时吞掉了 ExamResult 中的 HBsAg(+)/HIV抗体阳性: %+v", alert)
+	}
+}

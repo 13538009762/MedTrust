@@ -47,7 +47,10 @@ export function useCrossAIDiagnostic(
     crossTargetPatient.value = {
       id: pid,
       real_name: pname || '就诊患者',
-      user_no: (route.query.id_card as string) || matchedRec?.patient_id_card || '',
+      user_no:
+        (route.query.user_no as string) ||
+        (matchedRec as (MedicalRecordRow & { patient_user_no?: string }) | undefined)?.patient_user_no ||
+        (pid ? `PAT-${pid}` : ''),
       gender: (route.query.gender as string) || matchedRec?.patient_gender || undefined,
       age: Number(route.query.age) || matchedRec?.patient_age || undefined,
     }

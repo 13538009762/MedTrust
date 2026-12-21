@@ -285,7 +285,7 @@ func TestMockLedgerService_JSONLPersistenceAndCap(t *testing.T) {
 	if val, ok := reloaded.QueryAsset("REC_JSONL_02"); !ok || val["clinical_hash"] != "hash-jsonl-02" {
 		t.Fatalf("expected REC_JSONL_02 restored from jsonl, got ok=%v val=%v", ok, val)
 	}
-	if totalTx, curH := reloaded.GetStats(); curH != 151 || totalTx != 2+24 {
+	if totalTx, curH := reloaded.GetStats(); curH != 151 || totalTx != 2 {
 		t.Fatalf("unexpected stats after reload: totalTx=%d curH=%d", totalTx, curH)
 	}
 

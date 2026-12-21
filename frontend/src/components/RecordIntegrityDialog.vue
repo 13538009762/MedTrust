@@ -10,15 +10,24 @@
   >
     <div v-loading="loading" class="integrity-body">
       <div v-if="result" class="integrity-content">
-        <!-- 核心核验结论徽章 -->
-        <div class="result-banner" :class="result.verified ? 'is-verified' : 'is-tampered'">
+        <!-- 核心核验结论徽章 (三态：VERIFIED / TAMPERED / 待同步或降级) -->
+        <div
+          class="result-banner"
+          :class="result.verified ? 'is-verified' : (result.is_tampered ? 'is-tampered' : 'is-pending')"
+        >
           <el-icon :size="36" class="mr-3">
             <CircleCheckFilled v-if="result.verified" />
             <WarningFilled v-else />
           </el-icon>
           <div>
             <div class="banner-title">
-              {{ result.verified ? 'VERIFIED: 数据真实完整 · 链上链下哈希完全一致' : 'TAMPERED: 检测到数据已被篡改！' }}
+              {{
+                result.verified
+                  ? 'VERIFIED: 数据真实完整 · 链上链下哈希完全一致'
+                  : result.is_tampered
+                    ? 'TAMPERED: 检测到数据已被篡改！'
+                    : 'UNVERIFIED: 暂未完成链上验真（待上链同步或节点暂不可用）'
+              }}
             </div>
             <div class="banner-sub">
               就诊编号：<span class="mono bold">{{ result.record_no }}</span> | 经治背书：Hyperledger Fabric 2.5
@@ -68,12 +77,13 @@
     <template #footer>
       <el-button @click="$emit('update:modelValue', false)">关闭报告</el-button>
       <el-button
-        :type="result?.verified === false ? 'danger' : 'success'"
+        :type="result?.is_tampered ? 'danger' : 'success'"
         :icon="Download"
-        :disabled="loading || !result"
+        :disabled="loading || !result || Boolean(result?.is_tampered)"
+        :title="result?.is_tampered ? '安全策略已拦截：已被篡改病历禁止导出官方存证 PDF' : '下载存证归档 PDF'"
         @click="handleDownloadClick"
       >
-        {{ result?.verified === false ? '下载异常存证取证 PDF' : '下载存证归档 PDF' }}
+        {{ result?.is_tampered ? '已篡改病历禁止导出 PDF' : '下载存证归档 PDF' }}
       </el-button>
     </template>
   </el-dialog>
@@ -97,14 +107,14 @@ const emit = defineEmits<{
 }>()
 
 async function handleDownloadClick() {
-  if (!props.result) return
+  if (!props.result || props.result.is_tampered) return
   if (props.result.verified === false) {
     try {
       await ElMessageBox.confirm(
-        '该病历的区块链完整性核验未通过（疑似已被篡改），下载文件仅供监管取证使用，严禁作为临床诊疗依据。是否继续下载？',
-        '篡改病历下载警示',
+        '该病历暂未完成链上最终验真，下载文件仅供参考。是否继续下载？',
+        '未验真病历下载提示',
         {
-          confirmButtonText: '仅用于取证，继续下载',
+          confirmButtonText: '继续下载',
           cancelButtonText: '取消',
           type: 'warning',
         }
@@ -137,6 +147,11 @@ async function handleDownloadClick() {
   background: #fef2f2;
   border: 1px solid #ef4444;
   color: #991b1b;
+}
+.result-banner.is-pending {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
 }
 .banner-title {
   font-size: 15px;

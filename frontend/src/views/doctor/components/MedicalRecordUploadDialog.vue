@@ -55,8 +55,8 @@
               <el-button type="success" size="small" plain :icon="Download" class="fib-btn" @click="$emit('download-image', file)">下载原图</el-button>
             </template>
             <template v-else>
-              <el-button type="primary" size="small" plain :icon="View" class="fib-btn" @click="$emit('view-pdf', record)">查阅红头 PDF</el-button>
-              <el-button type="success" size="small" plain :icon="Download" class="fib-btn" @click="$emit('download-record', record.id)">下载凭据</el-button>
+              <el-button type="primary" size="small" plain :icon="View" class="fib-btn" @click="$emit('view-file', file)">查阅附件原件</el-button>
+              <el-button type="success" size="small" plain :icon="Download" class="fib-btn" @click="$emit('download-file', file)">下载附件原件</el-button>
             </template>
           </div>
 
@@ -102,8 +102,10 @@ const props = defineProps<{
 
 defineEmits<{
   (e: 'view-image', file: MedicalFileItem): void
+  (e: 'view-file', file: MedicalFileItem): void
   (e: 'view-pdf', record: MedicalRecordRow | null): void
   (e: 'download-image', file: MedicalFileItem): void
+  (e: 'download-file', file: MedicalFileItem): void
   (e: 'download-record', recordId?: number): void
   (e: 'copy-text', text: string, label: string): void
 }>()

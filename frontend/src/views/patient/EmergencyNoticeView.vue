@@ -27,7 +27,12 @@
           :class="ev.patient_feedback === 'PENDING' ? 'pending-border' : ''"
         >
           <div class="event-header">
-            <span class="event-no">事件流水单号: <strong>{{ ev.event_no }}</strong></span>
+            <span class="event-no">
+              事件流水单号: <strong>{{ ev.event_no }}</strong>
+              <el-tag v-if="ev.batch_no" size="small" type="warning" effect="plain" class="ml-2">
+                批量通道 {{ ev.batch_no }} · 同批 {{ getBatchCount(ev.batch_no) }} 份
+              </el-tag>
+            </span>
             <el-tag
               :type="ev.patient_feedback === 'PENDING' ? 'warning' : (ev.patient_feedback === 'CONFIRMED' ? 'success' : 'danger')"
               :effect="ev.patient_feedback === 'OBJECTED' ? 'dark' : 'light'"
@@ -54,8 +59,20 @@
             <p v-if="ev.audit_status">
               <strong>监管合规裁决：</strong>
               <el-tag size="small" :type="ev.audit_status === 'CLOSED_APPROVED' ? 'success' : (ev.audit_status === 'CLOSED_VIOLATION' ? 'danger' : 'warning')">
-                {{ ev.audit_status === 'CLOSED_APPROVED' ? '合规正常结案' : (ev.audit_status === 'CLOSED_VIOLATION' ? '判定违规 (已惩戒医生)' : '调查核实中') }}
+                {{
+                  ev.audit_status === 'CLOSED_APPROVED'
+                    ? '合规正常结案'
+                    : ev.audit_status === 'CLOSED_VIOLATION'
+                      ? '判定违规 (已惩戒医生)'
+                      : ev.audit_status === 'UNDER_INVESTIGATION'
+                        ? '监管立案调查中'
+                        : '待监管核查'
+                }}
               </el-tag>
+            </p>
+            <p v-if="ev.audit_comment && String(ev.audit_comment).trim()">
+              <strong>监管核查意见：</strong>
+              <span>{{ ev.audit_comment }}</span>
             </p>
             <p><strong>上链存证 TxID：</strong><HashCapsule :value="ev.fabric_tx_id" :prefix-len="10" :suffix-len="8" label="上链存证 TxID" /></p>
             <p><strong>调阅时间：</strong><span class="mono">{{ formatEventTime(ev.created_at) }}</span></p>
@@ -84,6 +101,13 @@
     </el-card>
 
     <el-dialog v-model="dialogVisible" title="提出紧急调阅异议投诉" width="min(500px, 92vw)" :lock-scroll="false">
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        class="mb-3"
+        :title="targetBatchCount > 1 ? `整批异议提示：本次将同步对同批 ${targetBatchCount} 份破窗事件提出异议，并立即撤销关联 24h 随访授权` : '提交异议后，系统将立即撤销本次 24h 紧急随访授权；若工单已被先行合规结案，将自动重开交由监管复核'"
+      />
       <el-form label-width="80px">
         <el-form-item label="异议理由" required>
           <el-input v-model="comment" type="textarea" :rows="3" placeholder="请如实填写您的异议说明（例如：本人当时未在该院就诊、意识清醒未被告知等）..." />
@@ -112,6 +136,7 @@ const loadingEvents = ref(false)
 const loadError = ref('')
 const dialogVisible = ref(false)
 const targetEventNo = ref('')
+const targetBatchCount = ref(1)
 const comment = ref('')
 const submittingEventNo = ref('')
 const submittingObjection = ref(false)
@@ -177,6 +202,7 @@ async function handleFeedback(eventNo: string, feedback: string, cmt: string = '
     if (res.code === 200) {
       ElMessage.success('反馈已成功提交至监管后台')
       loadEvents()
+      window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
       return true
     } else {
       ElMessage.error(res?.message || '反馈提交失败')
@@ -192,8 +218,16 @@ async function handleFeedback(eventNo: string, feedback: string, cmt: string = '
   }
 }
 
+function getBatchCount(batchNo?: string): number {
+  if (!batchNo) return 1
+  return events.value.filter(item => item.batch_no === batchNo).length || 1
+}
+
 function openObjectionModal(ev: any) {
   targetEventNo.value = ev.event_no
+  targetBatchCount.value = ev.batch_no
+    ? events.value.filter(item => item.batch_no === ev.batch_no && (!item.patient_feedback || item.patient_feedback === 'PENDING')).length || 1
+    : 1
   comment.value = ''
   dialogVisible.value = true
 }

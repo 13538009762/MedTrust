@@ -216,14 +216,67 @@ func TestCharacterization_SupervisorAudit(t *testing.T) {
 }
 
 func TestCharacterization_AccessRequestLifecycle(t *testing.T) {
-	r, _, docLi, patZhang, _ := initCharEnv(t)
-	docToken := authHeader(t, docLi)
-	patToken := authHeader(t, patZhang)
+	r, _, _, _, _ := initCharEnv(t)
 
-	// 1. 医生发起常规访问申请 POST /access/requests
+	ts := time.Now().UnixNano()
+	reqDoc := model.User{
+		UserNo:     fmt.Sprintf("DOC_CHAR_REQ_%d", ts),
+		Username:   fmt.Sprintf("doc_char_req_%d", ts),
+		RealName:   "特征测试申请医生",
+		Role:       "doctor",
+		HospitalID: 1,
+		Status:     "NORMAL",
+	}
+	reqPat := model.User{
+		UserNo:   fmt.Sprintf("PAT_CHAR_REQ_%d", ts),
+		Username: fmt.Sprintf("pat_char_req_%d", ts),
+		RealName: "特征测试患者",
+		Role:     "patient",
+		Status:   "NORMAL",
+	}
+	extDoc := model.User{
+		UserNo:     fmt.Sprintf("DOC_CHAR_EXT_%d", ts),
+		Username:   fmt.Sprintf("doc_char_ext_%d", ts),
+		RealName:   "外院特征测试医生",
+		Role:       "doctor",
+		HospitalID: 2,
+		Status:     "NORMAL",
+	}
+	for _, u := range []*model.User{&reqDoc, &reqPat, &extDoc} {
+		if err := repository.DB.Create(u).Error; err != nil {
+			t.Fatalf("create user failed: %v", err)
+		}
+	}
+	docToken := authHeader(t, &reqDoc)
+	patToken := authHeader(t, &reqPat)
+
+	extRec := model.MedicalRecord{
+		RecordNo:       fmt.Sprintf("REC_CHAR_%d", ts),
+		PatientID:      reqPat.ID,
+		DoctorID:       extDoc.ID,
+		HospitalID:     2,
+		DepartmentName: "骨科",
+		DataType:       "EMR",
+		Diagnosis:      "特征测试跨院病历",
+		Status:         "COMPLETED",
+		CreatedAt:      time.Now(),
+	}
+	if err := repository.DB.Create(&extRec).Error; err != nil {
+		t.Fatalf("create extRec failed: %v", err)
+	}
+	t.Cleanup(func() {
+		repository.DB.Where("doctor_id = ? AND record_id = ?", reqDoc.ID, extRec.ID).Delete(&model.AccessRequest{})
+		repository.DB.Where("user_id IN ?", []uint64{reqDoc.ID, reqPat.ID}).Delete(&model.AuditLog{})
+		repository.DB.Unscoped().Delete(&extRec)
+		repository.DB.Unscoped().Delete(&extDoc)
+		repository.DB.Unscoped().Delete(&reqPat)
+		repository.DB.Unscoped().Delete(&reqDoc)
+	})
+
+	// 1. 医生发起跨院访问申请 POST /access/requests（未授权应拦截 403 并落库 PENDING）
 	reqBody, _ := json.Marshal(map[string]interface{}{
-		"patient_id": patZhang.ID,
-		"record_id":  1,
+		"patient_id": reqPat.ID,
+		"record_id":  extRec.ID,
 		"purpose":    "特征测试门诊调阅申请",
 	})
 	reqCreate := httptest.NewRequest(http.MethodPost, "/api/v1/access/requests", bytes.NewReader(reqBody))
@@ -231,17 +284,16 @@ func TestCharacterization_AccessRequestLifecycle(t *testing.T) {
 	reqCreate.Header.Set("Content-Type", "application/json")
 	wCreate := httptest.NewRecorder()
 	r.ServeHTTP(wCreate, reqCreate)
-	if wCreate.Code != http.StatusOK && !(wCreate.Code == http.StatusForbidden && strings.Contains(wCreate.Body.String(), "PENDING_CONFIRM")) {
-		t.Fatalf("POST /access/requests 期望 200 或 403(PENDING_CONFIRM)，实际: %d, body: %s", wCreate.Code, wCreate.Body.String())
+	if wCreate.Code != http.StatusOK && !(wCreate.Code == http.StatusForbidden && (strings.Contains(wCreate.Body.String(), "PENDING_CONFIRM") || strings.Contains(wCreate.Body.String(), "NEED_BREAK_GLASS"))) {
+		t.Fatalf("POST /access/requests 期望 200 或 403(PENDING_CONFIRM/NEED_BREAK_GLASS)，实际: %d, body: %s", wCreate.Code, wCreate.Body.String())
 	}
 
 	var latestReq model.AccessRequest
-	repository.DB.Where("doctor_id = ? AND patient_id = ?", docLi.ID, patZhang.ID).Order("id DESC").First(&latestReq)
+	repository.DB.Where("doctor_id = ? AND patient_id = ? AND record_id = ?", reqDoc.ID, reqPat.ID, extRec.ID).Order("id DESC").First(&latestReq)
 	reqID := latestReq.ID
 	if reqID == 0 {
 		t.Fatalf("未在数据库查到刚刚创建的访问申请")
 	}
-	defer repository.DB.Where("id = ?", reqID).Delete(&model.AccessRequest{})
 
 	// 2. 患者查询待审批申请 GET /access/requests/pending
 	reqPending := httptest.NewRequest(http.MethodGet, "/api/v1/access/requests/pending", nil)
@@ -259,7 +311,7 @@ func TestCharacterization_AccessRequestLifecycle(t *testing.T) {
 	wReject := httptest.NewRecorder()
 	r.ServeHTTP(wReject, reqReject)
 	if wReject.Code != http.StatusOK {
-		t.Fatalf("POST /access/requests/:id/reject 期望 200，实际: %d", wReject.Code)
+		t.Fatalf("POST /access/requests/:id/reject 期望 200，实际: %d, body: %s", wReject.Code, wReject.Body.String())
 	}
 
 	var checkReq model.AccessRequest

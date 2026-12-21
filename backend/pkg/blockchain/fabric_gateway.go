@@ -757,7 +757,7 @@ func (s *FabricGatewayService) CommitAsset(assetType, assetID string, payload ma
 		}
 		auditStatus := payloadStr(payload, "audit_status", "new_status", "status")
 		supervisorID := payloadStr(payload, "supervisor_id")
-		comment := payloadStr(payload, "comment")
+		comment := payloadStr(payload, "audit_comment", "comment")
 		punishment := payloadStr(payload, "punishment")
 		auditTime := payloadStr(payload, "timestamp")
 		if auditTime == "" {
@@ -780,6 +780,7 @@ func (s *FabricGatewayService) CommitAsset(assetType, assetID string, payload ma
 			"hospital_id": payloadStr(payload, "hospital_id"),
 			"result":      payloadStr(payload, "result"),
 			"risk_level":  payloadStr(payload, "risk_level"),
+			"reason":      payloadStr(payload, "reason"),
 			"timestamp":   nowStr,
 		}
 		jsonBytes, _ := json.Marshal(auditPayload)
@@ -920,8 +921,12 @@ func (s *FabricGatewayService) GetHistory(assetID string) ([]ChainRecord, error)
 		if l == nil {
 			continue
 		}
+		txID := l.AuditID
+		if strings.HasPrefix(txID, "LOG-") {
+			txID = ""
+		}
 		records = append(records, ChainRecord{
-			TxID:        l.AuditID,
+			TxID:        txID,
 			BlockHeight: blockCount,
 			Timestamp:   l.Timestamp,
 			AssetType:   "AUDIT",

@@ -126,6 +126,7 @@ func (ctrl *NotificationController) ConfirmAccessRequest(c *gin.Context) {
 		"scope":       req.ScopeType,
 		"record_id":   req.RecordID,
 		"status":      "ACTIVE",
+		"expire_time": endTime.Format(time.RFC3339),
 		"timestamp":   now.Format(time.RFC3339),
 	})
 
@@ -182,29 +183,111 @@ func (ctrl *NotificationController) ListNotifications(c *gin.Context) {
 	userID := c.GetUint64("user_id")
 	userRole := c.GetString("role")
 
-	var list []map[string]interface{}
+	list := make([]map[string]interface{}, 0)
 
-	if userRole == "patient" {
-		reqs, _ := repository.DefaultAuthPolicyRepository.FindPendingRequestsByPatient(userID, 10)
+	switch userRole {
+	case "patient":
+		reqs, _ := repository.DefaultAuthPolicyRepository.FindPendingRequestsByPatient(userID, 15)
 		for _, r := range reqs {
+			msg := fmt.Sprintf("医生发起了关于就诊记录 #%d 的跨院调阅申请，等待您的知情确认", r.RecordID)
+			if r.ScopeType == "ALL" || r.RecordID == 0 {
+				msg = "医生发起了您全部健康档案的跨院调阅申请，等待您的知情确认"
+			}
 			list = append(list, map[string]interface{}{
 				"id":         r.ID,
+				"biz_key":    fmt.Sprintf("access_request:%d", r.ID),
 				"type":       "access_request",
-				"title":      "待确认的紧急访问申请",
-				"message":    fmt.Sprintf("医生发起了关于就诊记录 #%d 的跨院调阅申请，等待您的确认", r.RecordID),
+				"title":      "跨院病历调阅申请待确认",
+				"message":    msg,
 				"created_at": r.CreatedAt,
 				"payload":    r,
 			})
 		}
 
-		emgs, _ := repository.DefaultEmergencyRepository.FindPendingFeedbackEventsByPatient(userID, 10)
+		emgs, _ := repository.DefaultEmergencyRepository.FindPendingFeedbackEventsByPatient(userID, 15)
 		for _, e := range emgs {
 			list = append(list, map[string]interface{}{
 				"id":         e.ID,
-				"type":       "break_glass_alert",
+				"biz_key":    fmt.Sprintf("break_glass:%s", e.EventNo),
+				"type":       "break_glass",
 				"title":      "紧急救治调阅事后知情通知",
 				"message":    fmt.Sprintf("您的就诊记录发生紧急破窗调阅（原因：%s），请核实并提供反馈", e.EmergencyReason),
 				"created_at": e.CreatedAt,
+				"payload":    e,
+			})
+		}
+
+	case "doctor":
+		since := time.Now().Add(-7 * 24 * time.Hour)
+		reqs, _ := repository.DefaultAuthPolicyRepository.ListRecentProcessedRequestsByDoctor(userID, since, 15)
+		for _, r := range reqs {
+			nType := "request_approved"
+			title := "跨院调阅申请已获患者同意"
+			msg := fmt.Sprintf("申请单 %s 已获患者核准，您现可调阅相关病历", r.RequestNo)
+			if r.Status == "REJECTED" {
+				nType = "request_rejected"
+				title = "跨院调阅申请已被患者驳回"
+				msg = fmt.Sprintf("申请单 %s 已被患者驳回，如属紧急救治请依法走应急流程", r.RequestNo)
+			}
+			list = append(list, map[string]interface{}{
+				"id":         r.ID,
+				"biz_key":    fmt.Sprintf("access_request_result:%s:%s", r.Status, r.RequestNo),
+				"type":       nType,
+				"title":      title,
+				"message":    msg,
+				"created_at": r.CreatedAt,
+				"payload":    r,
+			})
+		}
+
+	case "technician":
+		hospID := c.GetUint64("hospital_id")
+		if hospID == 0 {
+			if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil && u != nil {
+				hospID = u.HospitalID
+			}
+		}
+		if hospID > 0 {
+			orders, _ := repository.DefaultExamOrderRepository.ListExamOrdersByFilter("PENDING", hospID, 0)
+			if len(orders) > 15 {
+				orders = orders[:15]
+			}
+			for _, o := range orders {
+				list = append(list, map[string]interface{}{
+					"id":         o.ID,
+					"biz_key":    fmt.Sprintf("exam_order:%s", o.OrderNo),
+					"type":       "exam_order_pending",
+					"title":      "本院待接单医技检查申请",
+					"message":    fmt.Sprintf("检查申请单 %s（%s）等待接单执行", o.OrderNo, o.ExamItem),
+					"created_at": o.CreatedAt,
+					"payload": map[string]interface{}{
+						"id":        o.ID,
+						"order_no":  o.OrderNo,
+						"exam_item": o.ExamItem,
+						"status":    o.Status,
+					},
+				})
+			}
+		}
+
+	case "supervisor":
+		emgs, _ := repository.DefaultEmergencyRepository.ListPendingAuditEvents(20)
+		for _, e := range emgs {
+			nType := "emergency_audit_pending"
+			title := "紧急破窗事件待合规审核"
+			msg := fmt.Sprintf("事件单 %s（原因：%s）等待卫健监管审核裁决", e.EventNo, e.EmergencyReason)
+			if e.AuditStatus == "UNDER_INVESTIGATION" && e.PatientFeedback == "OBJECTED" {
+				nType = "emergency_reopened"
+				title = "患者异议破窗事件待复核"
+				msg = fmt.Sprintf("事件单 %s 收到患者异议，处于调查复核状态，请及时裁决", e.EventNo)
+			}
+			list = append(list, map[string]interface{}{
+				"id":         e.ID,
+				"biz_key":    fmt.Sprintf("emergency_event:%s", e.EventNo),
+				"type":       nType,
+				"title":      title,
+				"message":    msg,
+				"created_at": e.UpdatedAt,
 				"payload":    e,
 			})
 		}

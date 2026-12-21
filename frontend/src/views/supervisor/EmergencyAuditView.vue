@@ -71,12 +71,13 @@
               <el-button
                 type="primary"
                 size="small"
+                :disabled="row.audit_status === 'CLOSED_VIOLATION' || row.audit_status === 'CLOSED_APPROVED'"
                 @click="openAuditModal(row)"
               >
-                审查裁决
+                {{ row.audit_status === 'CLOSED_VIOLATION' || row.audit_status === 'CLOSED_APPROVED' ? '已结案' : '审查裁决' }}
               </el-button>
               <el-button
-                v-if="row.audit_status === 'CLOSED_VIOLATION'"
+                v-if="row.audit_status === 'CLOSED_VIOLATION' && isDoctorCurrentlyRestricted(row.doctor_id)"
                 type="warning"
                 size="small"
                 plain
@@ -130,6 +131,15 @@
           :closable="false"
           class="mt-2 mb-2"
         />
+        <el-alert
+          v-if="currentEvent.patient_feedback === 'PENDING' || !currentEvent.patient_feedback"
+          type="info"
+          title="患者尚未反馈，结案后若异议将自动重开"
+          description="您当前仍可先行合规结案；若患者后续提交异议申诉，系统将自动将工单重开为「待调查」状态并同步阻断 24h 破窗随访权限。"
+          show-icon
+          :closable="false"
+          class="mt-2 mb-2"
+        />
         <el-divider />
       </div>
 
@@ -173,10 +183,10 @@
           <el-select
             v-if="!selectedFromRow"
             v-model="liftForm.doctor_id"
-            :placeholder="restrictedDoctorList.length ? '请选择需要解除限制的受限医生' : '当前暂无受限或停用医生'"
+            :placeholder="restrictedDoctorList.length ? '请选择需要解除限制的受限医生' : '当前暂无受限医生（停用账号请由系统管理员在用户管理中解封）'"
             style="width: 100%;"
             filterable
-            no-data-text="当前暂无受限医生"
+            no-data-text="当前暂无受限医生（停用账号请由系统管理员在用户管理中解封）"
           >
             <el-option
               v-for="doc in restrictedDoctorList"
@@ -222,7 +232,7 @@ const statusFilter = ref<'ALL' | 'PENDING' | 'OBJECTED' | 'CLOSED'>('ALL')
 const loading = ref(false)
 
 const pendingAuditCount = computed(() =>
-  events.value.filter(e => !e.audit_status || e.audit_status === 'PENDING' || e.audit_status === 'UNDER_INVESTIGATION').length
+  events.value.filter(e => !e.audit_status || e.audit_status === 'PENDING_AUDIT' || e.audit_status === 'PENDING' || e.audit_status === 'UNDER_INVESTIGATION').length
 )
 const objectedCount = computed(() =>
   events.value.filter(e => e.patient_feedback === 'OBJECTED').length
@@ -232,7 +242,7 @@ const closedCount = computed(() =>
 )
 const filteredEvents = computed(() => {
   if (statusFilter.value === 'PENDING') {
-    return events.value.filter(e => !e.audit_status || e.audit_status === 'PENDING' || e.audit_status === 'UNDER_INVESTIGATION')
+    return events.value.filter(e => !e.audit_status || e.audit_status === 'PENDING_AUDIT' || e.audit_status === 'PENDING' || e.audit_status === 'UNDER_INVESTIGATION')
   }
   if (statusFilter.value === 'OBJECTED') {
     return events.value.filter(e => e.patient_feedback === 'OBJECTED')
@@ -254,6 +264,7 @@ const form = ref({
 
 onMounted(() => {
   loadEvents()
+  loadDoctorList()
 })
 
 async function loadEvents() {
@@ -379,8 +390,14 @@ function openLiftModal(row: any) {
   liftDialogVisible.value = true
 }
 
+function isDoctorCurrentlyRestricted(doctorId?: number): boolean {
+  if (!doctorId) return false
+  const found = doctorList.value.find(d => d.id === doctorId)
+  return found?.status === 'RESTRICTED'
+}
+
 const restrictedDoctorList = computed(() =>
-  doctorList.value.filter(d => d.status === 'RESTRICTED' || d.status === 'DISABLED')
+  doctorList.value.filter(d => d.status === 'RESTRICTED')
 )
 
 function formatDoctorStatus(st?: string): string {

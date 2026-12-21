@@ -67,6 +67,45 @@
               <div v-else class="text-xs text-gray-500 italic">
                 暂无开具的医技辅助检查项目，直接进行临床确诊。
               </div>
+
+              <!-- 医技回传影像与报告原件列表 -->
+              <div v-if="distinctFiles.length > 0" class="mt-3 pt-3 border-t border-slate-100">
+                <div class="text-xs font-semibold text-slate-600 mb-2 flex items-center justify-between">
+                  <span>医技回传检查附件 / 影像切片 ({{ distinctFiles.length }})</span>
+                  <el-tag size="small" type="info" effect="plain">IPFS 存证</el-tag>
+                </div>
+                <div class="flex flex-col gap-2">
+                  <div
+                    v-for="file in distinctFiles"
+                    :key="file.id"
+                    class="flex items-center justify-between gap-2 p-2 rounded-md border border-slate-200 bg-slate-50/70"
+                  >
+                    <div class="flex items-center gap-2 min-w-0">
+                      <el-icon v-if="isImageFileType(file.file_type)" color="#0284c7"><Picture /></el-icon>
+                      <el-icon v-else-if="file.file_type?.toLowerCase() === 'pdf'" color="#dc2626"><Document /></el-icon>
+                      <el-icon v-else color="#64748b"><Files /></el-icon>
+                      <div class="min-w-0">
+                        <div class="text-xs font-medium text-slate-800 truncate" :title="file.file_name || '医学检查附件'">
+                          {{ file.file_name || '医学检查附件' }}
+                        </div>
+                        <div class="text-[11px] text-slate-500">
+                          {{ (file.file_type || 'FILE').toUpperCase() }} · {{ formatFileSize(file.file_size) }}
+                        </div>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <template v-if="isImageFileType(file.file_type)">
+                        <el-button size="small" type="primary" plain :icon="View" @click="$emit('view-image', file)">阅片</el-button>
+                        <el-button size="small" type="success" plain :icon="Download" @click="$emit('download-image', file)">下载</el-button>
+                      </template>
+                      <template v-else>
+                        <el-button size="small" type="primary" plain :icon="View" @click="$emit('view-file', file)">查阅原件</el-button>
+                        <el-button size="small" type="success" plain :icon="Download" @click="$emit('download-file', file)">下载</el-button>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -183,11 +222,12 @@
 </template>
 
 <script setup lang="ts">
-import { ArrowLeft, OfficeBuilding, Document, CircleCheckFilled } from '@element-plus/icons-vue'
+import { computed } from 'vue'
+import { ArrowLeft, OfficeBuilding, Document, CircleCheckFilled, Picture, Files, View, Download } from '@element-plus/icons-vue'
 import TreatmentPlanEditor from '@/components/TreatmentPlanEditor.vue'
 import InfectionSafetyAlert from '@/components/InfectionSafetyAlert.vue'
-import { formatEncounterType } from '@/utils/recordFormatters'
-import type { MedicalRecordRow, PrescriptionPreset } from '@/types/clinical'
+import { formatEncounterType, formatFileSize } from '@/utils/recordFormatters'
+import type { MedicalRecordRow, MedicalFileItem, PrescriptionPreset } from '@/types/clinical'
 
 interface Props {
   record: MedicalRecordRow | null
@@ -196,14 +236,36 @@ interface Props {
   presets: PrescriptionPreset[]
 }
 
-defineProps<Props>()
+const props = defineProps<Props>()
 
 defineEmits<{
   back: []
   'apply-prescription-preset': [preset: PrescriptionPreset, target: 'FINAL']
   'generate-soap-record': []
   'submit-final': []
+  'view-image': [file: MedicalFileItem]
+  'download-image': [file: MedicalFileItem]
+  'view-file': [file: MedicalFileItem]
+  'download-file': [file: MedicalFileItem]
 }>()
+
+const distinctFiles = computed<MedicalFileItem[]>(() => {
+  const files = props.record?.files || []
+  if (!files.length) return []
+  const seen = new Set<string>()
+  return files.filter((f) => {
+    const key = f.ipfs_cid || String(f.id)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+})
+
+function isImageFileType(ft?: string): boolean {
+  if (!ft) return false
+  const lower = ft.toLowerCase()
+  return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(lower) || lower.includes('png') || lower.includes('jpg') || lower.includes('jpeg')
+}
 </script>
 
 <style scoped src="../DoctorRecordsView.css"></style>

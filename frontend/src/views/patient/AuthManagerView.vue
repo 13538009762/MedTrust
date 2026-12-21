@@ -25,10 +25,10 @@
       <div class="mkb-right">
         <div class="mkb-key-display">
           <span class="mkb-key-label">当前专属密钥：</span>
-          <code class="mkb-key-code">{{ auth.user?.has_medical_key ? '已开启加密保护（未保存明文）' : '••••••' }}</code>
+          <code class="mkb-key-code">{{ auth.user?.has_medical_key ? '已开启加密保护（未保存明文）' : '尚未设置（请点击右侧按钮设置 6 位专属密钥）' }}</code>
         </div>
         <el-button type="success" :icon="Key" size="default" @click="openMedicalKeyDialog">
-          修改我的专属密钥
+          {{ auth.user?.has_medical_key ? '修改我的专属密钥' : '设置我的专属密钥' }}
         </el-button>
       </div>
     </div>
@@ -223,6 +223,18 @@
               <div class="pi-info-row">
                 <span class="lbl">期望授权期：</span>
                 <el-tag size="small" type="info">{{ item.days || 7 }} 天</el-tag>
+                <span class="lbl ml-3">核准时长：</span>
+                <el-select
+                  v-model="approveDaysMap[item.id]"
+                  size="small"
+                  style="width: 108px"
+                  placeholder="选择天数"
+                >
+                  <el-option :value="3" label="3 天" />
+                  <el-option :value="7" label="7 天" />
+                  <el-option :value="14" label="14 天" />
+                  <el-option :value="30" label="30 天" />
+                </el-select>
               </div>
               <div class="purpose-box">
                 <span class="purpose-lbl">医生临床调阅目的说明：</span>
@@ -265,6 +277,28 @@
       <template #header>
         <div class="card-header-flex">
           <strong>我已生效与历史授权策略存证 (Fabric 联盟链分布式账本)</strong>
+          <div class="flex items-center gap-2">
+            <el-button
+              v-if="hasFailedRevokes"
+              size="small"
+              type="warning"
+              plain
+              :loading="retryingAllRevokes"
+              @click="handleRetryAllFailedRevokes"
+            >
+              一键重试失败撤销
+            </el-button>
+            <el-button
+              v-if="hasActiveRevokableAuths"
+              size="small"
+              type="danger"
+              plain
+              :loading="revokingAllAuths"
+              @click="handleRevokeAllAuths"
+            >
+              一键撤销全部授权
+            </el-button>
+          </div>
         </div>
       </template>
 
@@ -278,8 +312,14 @@
             <el-tag v-else-if="row.auth_target_type === 'DOCTOR'" size="small" type="primary">
               执业医生
             </el-tag>
-            <el-tag v-else size="small" type="warning">
+            <el-tag v-else-if="row.auth_target_type === 'HOSPITAL'" size="small" type="warning">
               医院机构
+            </el-tag>
+            <el-tag v-else-if="row.auth_target_type === 'PRIVATE'" size="small" type="info">
+              隐私锁定
+            </el-tag>
+            <el-tag v-else size="small" type="info">
+              {{ row.auth_target_type || '未知策略' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -303,10 +343,19 @@
             {{ row.end_time ? row.end_time.substring(0, 10) : '' }}
           </template>
         </el-table-column>
-        <el-table-column prop="status" label="状态" width="100">
+        <el-table-column prop="status" label="状态" width="130">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'ACTIVE' ? 'success' : (row.status === 'EXPIRED' ? 'info' : 'danger')">
-              {{ row.status === 'ACTIVE' ? '生效中' : (row.status === 'EXPIRED' ? '已过期' : '已撤销') }}
+            <el-tooltip
+              v-if="row.revoke_error && isRevokeAnomaly(row.status)"
+              :content="row.revoke_error"
+              placement="top"
+            >
+              <el-tag size="small" :type="authStatusTagType(row)">
+                {{ authStatusLabel(row) }}
+              </el-tag>
+            </el-tooltip>
+            <el-tag v-else size="small" :type="authStatusTagType(row)">
+              {{ authStatusLabel(row) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -315,10 +364,19 @@
             <HashCapsule :value="row.fabric_tx_id" :prefix-len="8" :suffix-len="6" label="Fabric TxID" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="120" fixed="right">
           <template #default="{ row }">
+            <el-button
+              v-if="isRevokeAnomaly(row.status)"
+              link
+              type="warning"
+              :loading="retryingRevokeId === row.id"
+              @click="handleRetryRevoke(row.id)"
+            >
+              重试撤销
+            </el-button>
             <el-popconfirm
-              v-if="row.status === 'ACTIVE'"
+              v-else-if="isAuthEffectivelyActive(row) && row.auth_target_type !== 'PRIVATE'"
               title="确定立即撤销此授权？撤销后该医生将无法继续调阅，撤销行为记录至区块链。"
               @confirm="revokeAuth(row.id)"
             >
@@ -326,7 +384,8 @@
                 <el-button link type="danger">撤销授权</el-button>
               </template>
             </el-popconfirm>
-            <span v-else class="text-muted">{{ row.status === 'EXPIRED' ? '已到期' : '已撤销' }}</span>
+            <span v-else-if="row.auth_target_type === 'PRIVATE'" class="text-muted">隐私锁受保护</span>
+            <span v-else class="text-muted">{{ isAuthExpired(row) ? '已到期' : '已撤销' }}</span>
           </template>
         </el-table-column>
       </el-table>
@@ -817,7 +876,7 @@
           <el-input 
             v-model="medicalKeyForm.new_key" 
             type="password" 
-            placeholder="请输入新的专属调阅密钥（≥4位）" 
+            placeholder="请输入新的专属调阅密钥（≥6位）" 
             show-password 
             :prefix-icon="Key"
           />
@@ -946,6 +1005,9 @@ import {
   listAuthorizationsApi,
   createAuthorizationApi,
   revokeAuthorizationApi,
+  revokeAllAuthorizationsApi,
+  retryRevokeApi,
+  retryAllFailedRevokesApi,
   listPendingAccessRequestsApi,
   approveAccessRequestApi,
   rejectAccessRequestApi,
@@ -1030,12 +1092,12 @@ function openMedicalKeyDialog() {
 }
 
 async function handleSaveMedicalKey() {
-  if (!medicalKeyForm.value.new_key) {
+  if (!medicalKeyForm.value.new_key.trim()) {
     ElMessage.warning('请输入新的专属调阅密钥')
     return
   }
-  if (medicalKeyForm.value.new_key.length < 4) {
-    ElMessage.warning('专属调阅密钥长度不能少于 4 位')
+  if (medicalKeyForm.value.new_key.trim().length < 6) {
+    ElMessage.warning('专属调阅密钥长度不能少于 6 位')
     return
   }
   if (medicalKeyForm.value.new_key !== medicalKeyForm.value.confirm_key) {
@@ -1216,14 +1278,18 @@ function openSelectedRecordDetail() {
 const { addEventListener: addSSEListener } = useSSE()
 let removeSSEListener: (() => void) | null = null
 
+const approveDaysMap = ref<Record<number, number>>({})
+
 onMounted(() => {
   loadAuths()
   loadPending()
 
-  // 监听实时 SSE 通知：收到医生新的申请时，无感自动刷新待审批卡片列表
+  // 监听实时 SSE 通知：收到医生新的申请或密钥解锁时，无感自动刷新列表
   removeSSEListener = addSSEListener((event) => {
     if (event.type === 'access_request') {
       loadPending()
+    } else if (event.type === 'key_unlock' || event.type === 'key_unlock_alert') {
+      loadAuths()
     }
   })
 })
@@ -1240,6 +1306,14 @@ async function loadPending() {
     const res: any = await listPendingAccessRequestsApi()
     if (res.code === 200) {
       pendingRequests.value = res.data || []
+      const nextDays: Record<number, number> = { ...approveDaysMap.value }
+      for (const item of pendingRequests.value) {
+        if (!nextDays[item.id]) {
+          const d = Number(item.days)
+          nextDays[item.id] = [3, 7, 14, 30].includes(d) ? d : (d > 0 ? Math.min(d, 30) : 7)
+        }
+      }
+      approveDaysMap.value = nextDays
       const currentIds = new Set(pendingRequests.value.map((i: any) => i.id))
       selectedRequestIds.value = selectedRequestIds.value.filter((id) => currentIds.has(id))
     }
@@ -1284,8 +1358,9 @@ async function approveConsent(item: any) {
   }
 
   processingId.value = id
+  const selectedDays = approveDaysMap.value[id] ?? (Number(item?.days) || 7)
   try {
-    const res: any = await approveAccessRequestApi(id)
+    const res: any = await approveAccessRequestApi(id, selectedDays)
     if (res.code === 200) {
       ElNotification({
         title: '授权核准成功',
@@ -1296,6 +1371,7 @@ async function approveConsent(item: any) {
       selectedRequestIds.value = selectedRequestIds.value.filter((i) => i !== id)
       loadPending()
       loadAuths()
+      window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     } else {
       ElMessage.error(res?.message || '授权审批失败，请稍后重试')
     }
@@ -1333,6 +1409,7 @@ async function rejectConsent(item: any) {
       ElMessage.info('已驳回该跨院调阅申请')
       selectedRequestIds.value = selectedRequestIds.value.filter((i) => i !== id)
       loadPending()
+      window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     } else {
       ElMessage.error(res?.message || '驳回操作失败，请稍后重试')
     }
@@ -1369,15 +1446,27 @@ async function handleBatchApproveSelected() {
   try {
     const res: any = await batchApproveAccessRequestsApi({ request_ids: selectedRequestIds.value })
     if (res.code === 200) {
-      ElNotification({
-        title: '批量授权核准成功',
-        message: `已成功核准 ${res.data?.success_count || count} 条调阅申请，授权已锚定至 Fabric 联盟链！`,
-        type: 'success',
-        duration: 6000,
-      })
+      const ok = res.data?.success_count ?? 0
+      const fail = res.data?.failed_count ?? 0
+      if (fail > 0) {
+        ElNotification({
+          title: ok > 0 ? '批量授权部分成功' : '批量授权全部失败',
+          message: `成功 ${ok} 条，失败 ${fail} 条${Array.isArray(res.data?.errors) && res.data.errors.length ? `：${res.data.errors[0]}` : ''}`,
+          type: ok > 0 ? 'warning' : 'error',
+          duration: 7000,
+        })
+      } else {
+        ElNotification({
+          title: '批量授权核准成功',
+          message: `已成功核准 ${ok} 条调阅申请，授权已锚定至 Fabric 联盟链！`,
+          type: 'success',
+          duration: 6000,
+        })
+      }
       selectedRequestIds.value = []
       await loadPending()
       await loadAuths()
+      window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     }
   } catch (err: any) {
     ElMessage.error(err?.message || err?.response?.data?.message || '批量授权处理失败')
@@ -1410,9 +1499,16 @@ async function handleBatchRejectSelected() {
   try {
     const res: any = await batchRejectAccessRequestsApi({ request_ids: selectedRequestIds.value })
     if (res.code === 200) {
-      ElMessage.info(`已成功批量驳回 ${res.data?.success_count || count} 条跨院调阅申请`)
+      const ok = res.data?.success_count ?? 0
+      const fail = res.data?.failed_count ?? 0
+      if (fail > 0) {
+        ElMessage.warning(`批量驳回部分完成：成功 ${ok} 条，失败 ${fail} 条`)
+      } else {
+        ElMessage.info(`已成功批量驳回 ${ok} 条跨院调阅申请`)
+      }
       selectedRequestIds.value = []
       await loadPending()
+      window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     }
   } catch (err: any) {
     ElMessage.error(err?.message || err?.response?.data?.message || '批量驳回失败')
@@ -1448,15 +1544,27 @@ async function handleOneClickApproveAll() {
   try {
     const res: any = await batchApproveAccessRequestsApi({ all: true })
     if (res.code === 200) {
-      ElNotification({
-        title: '批量授权成功',
-        message: `已全部核准 ${res.data?.success_count || count} 条调阅申请，全部授权凭据已锚定上链！`,
-        type: 'success',
-        duration: 6000,
-      })
+      const ok = res.data?.success_count ?? 0
+      const fail = res.data?.failed_count ?? 0
+      if (fail > 0) {
+        ElNotification({
+          title: ok > 0 ? '批量授权部分成功' : '批量授权全部失败',
+          message: `成功 ${ok} 条，失败 ${fail} 条${Array.isArray(res.data?.errors) && res.data.errors.length ? `：${res.data.errors[0]}` : ''}`,
+          type: ok > 0 ? 'warning' : 'error',
+          duration: 7000,
+        })
+      } else {
+        ElNotification({
+          title: '批量授权成功',
+          message: `已全部核准 ${ok} 条调阅申请，全部授权凭据已锚定上链！`,
+          type: 'success',
+          duration: 6000,
+        })
+      }
       selectedRequestIds.value = []
       await loadPending()
       await loadAuths()
+      window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     }
   } catch (err: any) {
     ElMessage.error(err?.message || err?.response?.data?.message || '批量核准失败')
@@ -1492,9 +1600,16 @@ async function handleOneClickRejectAll() {
   try {
     const res: any = await batchRejectAccessRequestsApi({ all: true })
     if (res.code === 200) {
-      ElMessage.info(`已全部驳回 ${res.data?.success_count || count} 条调阅申请`)
+      const ok = res.data?.success_count ?? 0
+      const fail = res.data?.failed_count ?? 0
+      if (fail > 0) {
+        ElMessage.warning(`全部驳回部分完成：成功 ${ok} 条，失败 ${fail} 条`)
+      } else {
+        ElMessage.info(`已全部驳回 ${ok} 条调阅申请`)
+      }
       selectedRequestIds.value = []
       await loadPending()
+      window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     }
   } catch (err: any) {
     ElMessage.error(err?.message || err?.response?.data?.message || '批量驳回失败')
@@ -1526,16 +1641,12 @@ async function submitCreate() {
 
   submitting.value = true
   try {
-    const now = new Date()
     const days = form.value.days || 30
-    const endTime = new Date(now.getTime() + days * 24 * 3600 * 1000)
-
     const payload: any = {
       auth_target_type: form.value.auth_target_type,
       auth_target_id: targetId,
       scope_type: form.value.scope_type,
-      start_time: now.toISOString(),
-      end_time: endTime.toISOString(),
+      days,
     }
     if (form.value.scope_type === 'SINGLE' && form.value.record_id) {
       payload.record_id = form.value.record_id
@@ -1571,6 +1682,122 @@ async function revokeAuth(id: number) {
     }
   } catch (err: any) {
     ElMessage.error(err?.message || '撤销失败')
+  }
+}
+
+const retryingRevokeId = ref<number | null>(null)
+const retryingAllRevokes = ref(false)
+const revokingAllAuths = ref(false)
+
+function isRevokeAnomaly(status?: string): boolean {
+  return status === 'REVOKE_PENDING' || status === 'REVOKE_FAILED' || status === 'NEEDS_RECONCILIATION'
+}
+
+function isAuthExpired(row: any): boolean {
+  if (row?.status === 'EXPIRED') return true
+  if (row?.status === 'ACTIVE' && row?.end_time) {
+    const t = new Date(row.end_time).getTime()
+    return Number.isFinite(t) && t <= Date.now()
+  }
+  return false
+}
+
+function isAuthEffectivelyActive(row: any): boolean {
+  return row?.status === 'ACTIVE' && !isAuthExpired(row)
+}
+
+function authStatusTagType(row: any): 'success' | 'info' | 'warning' | 'danger' {
+  if (row?.status === 'REVOKE_FAILED' || row?.status === 'NEEDS_RECONCILIATION') return 'danger'
+  if (row?.status === 'REVOKE_PENDING' || row?.status === 'REVOKING') return 'warning'
+  if (isAuthExpired(row)) return 'info'
+  if (row?.status === 'ACTIVE') return 'success'
+  return 'danger'
+}
+
+function authStatusLabel(row: any): string {
+  switch (row?.status) {
+    case 'REVOKE_PENDING':
+    case 'REVOKING':
+      return '撤销同步中'
+    case 'REVOKE_FAILED':
+      return '撤销失败'
+    case 'NEEDS_RECONCILIATION':
+      return '待人工对账'
+    case 'EXPIRED':
+      return '已过期'
+    case 'ACTIVE':
+      return isAuthExpired(row) ? '已过期' : '生效中'
+    default:
+      return '已撤销'
+  }
+}
+
+const hasFailedRevokes = computed(() => authorizations.value.some((a: any) => isRevokeAnomaly(a.status)))
+const hasActiveRevokableAuths = computed(() =>
+  authorizations.value.some((a: any) => isAuthEffectivelyActive(a) && a.auth_target_type !== 'PRIVATE')
+)
+
+async function handleRetryRevoke(id: number) {
+  retryingRevokeId.value = id
+  try {
+    const res: any = await retryRevokeApi(id)
+    if (res?.code === 200) {
+      ElMessage.success(res?.message || '已重新执行撤销并完成链上同步')
+      await loadAuths()
+    } else {
+      ElMessage.error(res?.message || '重试撤销失败')
+    }
+  } catch (err: any) {
+    ElMessage.error(err?.message || '重试撤销失败')
+  } finally {
+    retryingRevokeId.value = null
+  }
+}
+
+async function handleRetryAllFailedRevokes() {
+  retryingAllRevokes.value = true
+  try {
+    const res: any = await retryAllFailedRevokesApi()
+    if (res?.code === 200) {
+      ElMessage.success(res?.message || '已批量重试全部失败撤销任务')
+      await loadAuths()
+    } else {
+      ElMessage.error(res?.message || '批量重试撤销失败')
+    }
+  } catch (err: any) {
+    ElMessage.error(err?.message || '批量重试撤销失败')
+  } finally {
+    retryingAllRevokes.value = false
+  }
+}
+
+async function handleRevokeAllAuths() {
+  try {
+    await ElMessageBox.confirm(
+      '确定要一键撤销当前全部生效中的对外授权（不含单份 PRIVATE 隐私锁）吗？撤销记录将固化上链。',
+      '一键撤销全部授权确认',
+      {
+        confirmButtonText: '确认全部撤销',
+        cancelButtonText: '取消',
+        type: 'warning',
+      }
+    )
+  } catch {
+    return
+  }
+  revokingAllAuths.value = true
+  try {
+    const res: any = await revokeAllAuthorizationsApi()
+    if (res?.code === 200) {
+      ElMessage.success(res?.message || '已全部撤销生效中的对外授权')
+      await loadAuths()
+    } else {
+      ElMessage.error(res?.message || '一键撤销失败')
+    }
+  } catch (err: any) {
+    ElMessage.error(err?.message || '一键撤销失败')
+  } finally {
+    revokingAllAuths.value = false
   }
 }
 

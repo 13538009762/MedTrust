@@ -8,6 +8,7 @@ export interface PresetAvatar {
 
 export function getRoleTagType(role?: string): 'primary' | 'success' | 'warning' | 'danger' | 'info' {
   if (role === 'doctor') return 'primary'
+  if (role === 'technician') return 'info'
   if (role === 'patient') return 'success'
   if (role === 'supervisor') return 'warning'
   if (role === 'admin') return 'danger'
@@ -16,6 +17,7 @@ export function getRoleTagType(role?: string): 'primary' | 'success' | 'warning'
 
 export function getRoleName(role?: string): string {
   if (role === 'doctor') return '执业医生'
+  if (role === 'technician') return '医技人员'
   if (role === 'patient') return '居民患者'
   if (role === 'supervisor') return '卫健监管专员'
   if (role === 'admin') return '系统管理员'

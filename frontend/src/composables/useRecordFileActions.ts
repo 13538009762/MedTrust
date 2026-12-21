@@ -2,7 +2,7 @@
 import { ref, type Ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { downloadRecordApi, getPatientInfectionRisksApi } from '@/api'
-import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl, buildSecureFileUrl } from '@/utils/secureFileUrl'
+import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
 import type { MedicalRecordRow } from '@/types/clinical'
 
@@ -39,6 +39,32 @@ export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null
     try {
       const url = await buildMedicalFileDownloadUrl(fileId)
       downloadFileDirect(url, file?.file_name || imageModalTitle.value)
+    } catch (err: unknown) {
+      if (!isErrorToastShown(err)) {
+        const e = err as { message?: string }
+        ElMessage.error(e?.message || '下载医学附件失败，请稍后重试')
+      }
+    }
+  }
+
+  async function openAttachmentFile(file: { id: number; file_name?: string }) {
+    if (!file?.id) return
+    try {
+      const url = await buildMedicalFileViewUrl(file.id)
+      window.open(url, '_blank', 'noopener,noreferrer')
+    } catch (err: unknown) {
+      if (!isErrorToastShown(err)) {
+        const e = err as { message?: string }
+        ElMessage.error(e?.message || '预览医学附件失败，请稍后重试')
+      }
+    }
+  }
+
+  async function downloadAttachmentFile(file: { id: number; file_name?: string }) {
+    if (!file?.id) return
+    try {
+      const url = await buildMedicalFileDownloadUrl(file.id)
+      downloadFileDirect(url, file.file_name || 'medical_attachment')
     } catch (err: unknown) {
       if (!isErrorToastShown(err)) {
         const e = err as { message?: string }
@@ -94,12 +120,23 @@ export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null
         setTimeout(() => window.URL.revokeObjectURL(objectUrl), 60_000)
         ElMessage.success('已成功下载解密归档凭据！')
       })
-      .catch(async () => {
-        try {
-          window.open(await buildSecureFileUrl(`/medical-records/${recordId}/download`), '_blank')
-        } catch {
-          ElMessage.error('生成安全下载链接失败，请稍后重试')
+      .catch(async (err: unknown) => {
+        if (isErrorToastShown(err)) return
+        let msg = ''
+        const e = err as { message?: string; response?: { data?: unknown } }
+        const respData = e?.response?.data
+        if (respData instanceof Blob) {
+          try {
+            const text = await respData.text()
+            const parsed = JSON.parse(text) as { message?: string }
+            if (parsed?.message) msg = parsed.message
+          } catch {
+            // ignore non-JSON blob error body
+          }
+        } else if (respData && typeof respData === 'object' && 'message' in respData) {
+          msg = String((respData as { message?: unknown }).message || '')
         }
+        ElMessage.error(msg || e?.message || '下载解密归档凭据失败，请稍后重试')
       })
   }
 
@@ -138,6 +175,8 @@ export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null
     imageModalTitle,
     openImageModal,
     downloadImageFile,
+    openAttachmentFile,
+    downloadAttachmentFile,
     downloadFileDirect,
     openPdfPreview,
     downloadRecordFile,

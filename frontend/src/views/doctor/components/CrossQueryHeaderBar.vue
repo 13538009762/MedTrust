@@ -53,8 +53,13 @@
         <div class="alert-title-row" style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
           <span>
             <strong>已自动定位目标患者：</strong>
-            姓名：<strong style="color: #047857;">{{ patientName || '患者' }}</strong> |
-            身份证号：<code style="font-weight: bold; background: #ecfdf5; padding: 2px 6px; border-radius: 4px;">{{ idCard }}</code>。
+            姓名：<strong style="color: #047857;">{{ patientName || '患者' }}</strong>
+            <template v-if="idCard">
+              &nbsp;|&nbsp;身份证号：<code style="font-weight: bold; background: #ecfdf5; padding: 2px 6px; border-radius: 4px;">{{ idCard }}</code>
+            </template>
+            <template v-else-if="patientId">
+              &nbsp;|&nbsp;精准档案 ID：<code style="font-weight: bold; background: #ecfdf5; padding: 2px 6px; border-radius: 4px;">#{{ patientId }}</code>
+            </template>。
             系统已自动全网检索其所有就诊档案，请在下方列表核验并选择<strong>【申请调阅 (知情同意/破窗)】</strong>或直接查阅。
           </span>
           <div class="alert-btn-group" style="display: flex; gap: 8px; align-items: center; flex-shrink: 0; margin-left: 16px;">
@@ -65,6 +70,13 @@
               @click="$emit('open-cross-ai')"
             >
               跨院病历 SOAP 汇总与线索
+            </el-button>
+            <el-button
+              size="small"
+              plain
+              @click="$emit('clear-patient')"
+            >
+              清除目标患者
             </el-button>
           </div>
         </div>
@@ -118,6 +130,7 @@ defineProps<{
   hasEncounterDraft: boolean
   hasIdCardQuery: boolean
   patientName: string | undefined
+  patientId?: number | undefined
   idCard: string | undefined
 }>()
 
@@ -125,6 +138,7 @@ defineEmits<{
   (e: 'return-encounter'): void
   (e: 'back-records'): void
   (e: 'open-cross-ai'): void
+  (e: 'clear-patient'): void
   (e: 'refresh'): void
 }>()
 

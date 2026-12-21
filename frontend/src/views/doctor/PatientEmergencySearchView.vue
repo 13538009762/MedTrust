@@ -136,7 +136,8 @@
               <span class="info-item">
                 <el-icon><Lock /></el-icon>
                 <span>授权密钥状态：</span>
-                <el-tag size="small" type="success">已由患者预设生效 (支持现场核验)</el-tag>
+                <el-tag v-if="selectedPatient.has_medical_key" size="small" type="success">已由患者预设生效 (支持现场核验)</el-tag>
+                <el-tag v-else size="small" type="info">患者尚未设置现场调阅密钥</el-tag>
               </span>
             </div>
           </div>
@@ -158,39 +159,51 @@
             </div>
             <div class="bento-body">
               <div class="blood-type-display">
-                <span class="blood-big" :class="{ 'is-unrecorded': !selectedPatient.blood_type }">
-                  {{ selectedPatient.blood_type || '未登记 · 输血前须急查血型' }}
+                <span class="blood-big" :class="{ 'is-unrecorded': !bloodTypeState.recorded }" :style="!bloodTypeState.recorded ? { color: '#dc2626' } : undefined">
+                  {{ bloodTypeState.displayText }}
                 </span>
               </div>
-              <p class="bento-note">
-                {{ selectedPatient.blood_type ? '急救输血配型核心依据 · 链上历史验血存证' : '档案暂无血型记录，严禁推定血型，须立即交叉配血' }}
+              <p class="bento-note" :style="!bloodTypeState.recorded ? { color: '#b91c1c', fontWeight: 600 } : undefined">
+                {{ bloodTypeState.noteText }}
               </p>
             </div>
           </div>
 
-          <!-- 2. 致命药物过敏史 (高危预警) -->
-          <div class="bento-card allergy-card" :class="hasRealAllergy(selectedPatient) ? 'has-danger' : 'is-safe'">
+          <!-- 2. 致命药物过敏史 (三态预警：高危过敏 / 未登记须核实 / 明确否认过敏) -->
+          <div
+            class="bento-card allergy-card"
+            :class="allergyState === 'danger' ? 'has-danger' : (allergyState === 'unrecorded' ? 'is-caution' : 'is-safe')"
+          >
             <div class="bento-header">
-              <span class="bento-icon allergy" :class="hasRealAllergy(selectedPatient) ? 'danger' : 'safe'">
-                <el-icon><Warning v-if="hasRealAllergy(selectedPatient)" /><CircleCheckFilled v-else /></el-icon>
+              <span class="bento-icon allergy" :class="allergyState === 'danger' ? 'danger' : (allergyState === 'unrecorded' ? 'warning' : 'safe')">
+                <el-icon><Warning v-if="allergyState !== 'safe'" /><CircleCheckFilled v-else /></el-icon>
               </span>
               <span class="bento-title">用药禁忌与致命过敏史</span>
-              <span v-if="hasRealAllergy(selectedPatient)" class="danger-pill">严密防范</span>
-              <span v-else class="safe-pill">未见药物过敏</span>
+              <span v-if="allergyState === 'danger'" class="danger-pill">严密防范</span>
+              <span v-else-if="allergyState === 'unrecorded'" class="danger-pill" style="background: #fef3c7; color: #b45309; border: 1px solid #f59e0b;">未登记 · 须核实</span>
+              <span v-else class="safe-pill">已确认无过敏</span>
             </div>
             <div class="bento-body">
-              <div v-if="hasRealAllergy(selectedPatient)" class="allergy-content-box">
+              <div v-if="allergyState === 'danger'" class="allergy-content-box">
                 <div class="allergy-text font-bold">
                   <el-icon class="mr-1"><WarningFilled /></el-icon>{{ selectedPatient.allergies }}
                 </div>
                 <div class="allergy-rule">严禁下达含致敏成分抗生素或同类静脉针剂</div>
               </div>
+              <div v-else-if="allergyState === 'unrecorded'" class="allergy-safe-box" style="border-color: #fcd34d; background: #fffbeb;">
+                <div class="allergy-safe-title font-bold" style="color: #b45309;">
+                  <el-icon class="mr-1"><Warning /></el-icon>未登记过敏史 · 用药前须当面核实
+                </div>
+                <div class="allergy-safe-sub" style="color: #92400e;">
+                  档案尚未采集过敏史，绝不可等同于“无过敏” · 给药前须主动询问患者及家属并按规范皮试
+                </div>
+              </div>
               <div v-else class="allergy-safe-box">
                 <div class="allergy-safe-title font-bold">
-                  <el-icon class="mr-1"><CircleCheck /></el-icon>{{ selectedPatient.allergies || '暂未报告已知药物过敏 (阴性)' }}
+                  <el-icon class="mr-1"><CircleCheck /></el-icon>{{ selectedPatient.allergies }}
                 </div>
                 <div class="allergy-safe-sub text-muted">
-                  电子健康档案未见致敏记录 · 常规用药仍需询问过敏史及皮试观察
+                  档案已明确否认过敏史 · 常规用药仍需密切观察不良反应
                 </div>
               </div>
             </div>
@@ -204,11 +217,17 @@
             </div>
             <div class="bento-body">
               <div class="contact-person-name">
-                {{ selectedPatient.emergency_contact || '家属 (未登记)' }}
+                {{ normalizeClinicalValue(selectedPatient.emergency_contact) || '家属 (未登记)' }}
               </div>
               <div class="contact-phone-row">
-                <span class="contact-phone-num">{{ selectedPatient.emergency_phone || selectedPatient.phone }}</span>
-                <el-button size="small" type="primary" plain @click="copyText(selectedPatient.emergency_phone || selectedPatient.phone, '紧急电话')">
+                <span class="contact-phone-num">{{ normalizeClinicalValue(selectedPatient.emergency_phone) || selectedPatient.phone || '未登记' }}</span>
+                <el-button
+                  v-if="normalizeClinicalValue(selectedPatient.emergency_phone) || selectedPatient.phone"
+                  size="small"
+                  type="primary"
+                  plain
+                  @click="copyText(normalizeClinicalValue(selectedPatient.emergency_phone) || selectedPatient.phone, '紧急电话')"
+                >
                   复制直拨
                 </el-button>
               </div>
@@ -253,26 +272,51 @@
           </div>
 
           <!-- 6. 医护职业安全与高危传染病预警 -->
-          <div class="bento-card infection-card" :class="selectedPatient.infection_alert?.has_risk ? 'is-infectious' : ''">
+          <div
+            class="bento-card infection-card"
+            :class="{
+              'is-infectious': infectionViewModel.state === 'risk',
+              'is-caution': infectionViewModel.state === 'error',
+              'is-loading': infectionViewModel.state === 'loading',
+            }"
+          >
             <div class="bento-header">
               <span class="bento-icon infection"><el-icon><Aim /></el-icon></span>
               <span class="bento-title">医护防护与感染源预警</span>
-              <span v-if="selectedPatient.infection_alert?.has_risk" class="infect-danger-pill">
-                {{ formatProtectionLevel(selectedPatient.infection_alert) }}
+              <span v-if="infectionViewModel.state === 'risk'" class="infect-danger-pill">
+                {{ infectionViewModel.protectionLevelLabel }}
+              </span>
+              <span v-else-if="infectionViewModel.state === 'error'" class="infect-caution-pill">
+                {{ infectionViewModel.protectionLevelLabel }}
+              </span>
+              <span v-else-if="infectionViewModel.state === 'loading'" class="infect-loading-pill">
+                {{ infectionViewModel.protectionLevelLabel }}
               </span>
             </div>
             <div class="bento-body">
-              <div v-if="selectedPatient.infection_alert?.has_risk" class="infect-risk-box">
+              <div v-if="infectionViewModel.state === 'risk'" class="infect-risk-box">
                 <div class="infect-summary font-bold">
-                  <el-icon class="mr-1"><WarningFilled /></el-icon>{{ formatInfectionSummary(selectedPatient.infection_alert.summary) }}
+                  <el-icon class="mr-1"><WarningFilled /></el-icon>{{ infectionViewModel.summaryText }}
                 </div>
                 <div class="infect-guide">
-                  {{ selectedPatient.infection_alert.protection_guide || '防护提示：接触患者血液体液务必佩戴双层手套及护目屏' }}
+                  {{ infectionViewModel.guideText }}
+                </div>
+              </div>
+              <div v-else-if="infectionViewModel.state === 'loading'" class="infect-loading-box">
+                <el-icon><Clock /></el-icon>
+                <span>{{ infectionViewModel.summaryText }}</span>
+              </div>
+              <div v-else-if="infectionViewModel.state === 'error'" class="infect-caution-box">
+                <div class="infect-caution-title font-bold">
+                  <el-icon class="mr-1"><Warning /></el-icon>{{ infectionViewModel.summaryText }}
+                </div>
+                <div class="infect-caution-guide">
+                  {{ infectionViewModel.guideText }}
                 </div>
               </div>
               <div v-else class="infect-safe-box">
                 <el-icon color="#059669"><CircleCheckFilled /></el-icon>
-                <span>未发现高危传染源（常规一级防护即可）</span>
+                <span>{{ infectionViewModel.summaryText }}</span>
               </div>
             </div>
           </div>
@@ -492,7 +536,7 @@
               <template #default="{ row }">
                 <div class="hosp-dept-cell">
                   <div class="hosp-name font-bold">
-                    {{ getHospitalName(row.hospital_id) }}
+                    {{ row.hospital_name || getHospitalName(row.hospital_id) }}
                     <el-tag
                       v-if="row.hospital_id === auth.user?.hospital_id"
                       size="small"
@@ -504,7 +548,7 @@
                     </el-tag>
                   </div>
                   <div class="dept-name text-muted">
-                    科室：{{ getDepartmentName(row.department_id) }}
+                    科室：{{ row.department_name || getDepartmentName(row.department_id) }}
                     <span v-if="row.doctor_name" class="ml-1">· 接诊医生: {{ row.doctor_name }}</span>
                   </div>
                 </div>
@@ -893,7 +937,7 @@
               <el-radio-button label="COMA">深度昏迷 / 意识障碍</el-radio-button>
               <el-radio-button label="CRITICAL">多发严重创伤 / 创伤休克</el-radio-button>
               <el-radio-button label="RESCUE">突发急性心梗 / 心脏骤停抢救</el-radio-button>
-              <el-radio-button label="OTHER">急性中毒 / 呼吸衰竭抢救</el-radio-button>
+              <el-radio-button label="POISONING">急性中毒 / 呼吸衰竭抢救</el-radio-button>
             </el-radio-group>
           </el-form-item>
 
@@ -902,7 +946,7 @@
               v-model="emergencyForm.description"
               type="textarea"
               rows="3"
-              placeholder="请详细描述抢救现场指征（如：突发晕厥呼吸微弱、血压骤降需紧急核查既往心血管与用药过敏史）"
+              placeholder="请详细描述抢救现场指征（至少 15 字，如：突发晕厥呼吸微弱、血压骤降需紧急核查既往心血管与用药过敏史）"
             />
           </el-form-item>
 
@@ -920,7 +964,7 @@
           <el-button @click="emergencyDialogVisible = false">取消放弃</el-button>
           <el-button
             type="danger"
-            :disabled="!emergencyForm.doctorConfirmed || emergencyForm.description.trim().length < 10"
+            :disabled="!emergencyForm.doctorConfirmed || emergencyForm.description.trim().length < 15"
             :loading="submittingEmergency"
             @click="submitEmergencyAccess"
           >
@@ -938,7 +982,7 @@
       append-to-body
       :lock-scroll="false"
     >
-      <div v-if="activeRecord" class="record-detail-container">
+      <div v-if="activeRecord" v-loading="loadingDetail" class="record-detail-container">
         <el-alert
           v-if="activeRecord.is_tampered"
           title="高危警示：该份病历链上完整性核验失败，疑似已被非法篡改，禁止作为临床急救依据！"
@@ -971,10 +1015,10 @@
         <!-- 基础元数据 -->
         <el-descriptions :column="2" border label-width="104px" class="mb-4 mt-3">
           <el-descriptions-item label="就诊机构">
-            <strong>{{ getHospitalName(activeRecord.hospital_id) }}</strong>
+            <strong>{{ activeRecord.hospital_name || getHospitalName(activeRecord.hospital_id) }}</strong>
           </el-descriptions-item>
           <el-descriptions-item label="就诊科室">
-            {{ getDepartmentName(activeRecord.department_id) }}
+            {{ activeRecord.department_name || getDepartmentName(activeRecord.department_id) }}
           </el-descriptions-item>
           <el-descriptions-item label="接诊医师">
             {{ activeRecord.doctor_name || '执业医师' }}
@@ -1025,7 +1069,7 @@
             <div class="exam-status-row mb-2">
               <span class="label">检查项目：</span>
               <span class="font-bold">{{ activeRecord.exam_items }}</span>
-              <el-tag size="small" type="success" class="ml-2">{{ activeRecord.exam_status || '检查完成' }}</el-tag>
+              <el-tag size="small" type="success" class="ml-2">{{ activeRecordMeta.examStatusLabel }}</el-tag>
             </div>
             <div class="exam-result-box" v-if="activeRecord.exam_result">
               <pre class="raw-pre">{{ activeRecord.exam_result }}</pre>
@@ -1046,11 +1090,11 @@
             </div>
             <div class="cm-item">
               <span class="cm-label">账本区块高度 (Block Height):</span>
-              <code class="cm-code">{{ (activeRecord.block_height || activeRecord.fabric_block_height) ? `Block #${activeRecord.block_height || activeRecord.fabric_block_height}` : '待同步' }}</code>
+              <code class="cm-code">{{ activeRecordMeta.blockHeightText }}</code>
             </div>
             <div class="cm-item">
               <span class="cm-label">IPFS 密文 CID 存储哈希:</span>
-              <HashCapsule :value="activeRecord.ipfs_cid" :prefix-len="10" :suffix-len="8" label="IPFS CID" empty-text="—" />
+              <HashCapsule :value="activeRecordMeta.ipfsCid" :prefix-len="10" :suffix-len="8" label="IPFS CID" empty-text="—" />
             </div>
           </div>
         </div>
@@ -1065,6 +1109,8 @@
       :present-illness="''"
       :vital-signs="selectedPatient?.latest_vital_signs || ''"
       :department-name="'急诊与全景调阅中心'"
+      @adopt-soap="handleAdoptEmergencySOAP"
+      @adopt-treatment="handleAdoptEmergencyTreatment"
     />
   </div>
 </template>
@@ -1110,14 +1156,20 @@ import HashCapsule from '@/components/common/HashCapsule.vue'
 import PatientClinicalTimeline from '@/components/clinical/PatientClinicalTimeline.vue'
 import { unwrapTimelineRecordsResponse, type TimelineRecordApiResponse } from '@/composables/usePatientTimeline'
 import {
-  hasRealAllergy,
-  formatProtectionLevel,
-  formatInfectionSummary
+  normalizeClinicalValue,
+  resolveBloodTypeState,
+  resolveAllergyState,
+  resolveRecordDisplayMeta,
+  resolveEmergencyInfectionViewModel
 } from '@/utils/emergencyPatientUtils'
 import {
   getCaptchaApi,
   listPatientsApi,
   listRecordsApi,
+  getRecordDetailApi,
+  listHospitalsApi,
+  listDepartmentsApi,
+  getPatientInfectionRisksApi,
   applyConsentRequestApi,
   batchConsentRequestApi,
   unlockPatientKeyApi,
@@ -1141,6 +1193,16 @@ const matchedCandidates = ref<any[]>([])
 const selectedPatient = ref<any | null>(null)
 
 const emergencyVitalTags = computed(() => evaluateVitalSummaryTags(selectedPatient.value?.latest_vital_signs))
+const infectionAlertLoading = ref(false)
+const infectionAlertError = ref(false)
+let infectionReqSeq = 0
+const infectionViewModel = computed(() =>
+  resolveEmergencyInfectionViewModel(
+    selectedPatient.value?.infection_alert,
+    infectionAlertLoading.value,
+    infectionAlertError.value
+  )
+)
 
 function maskIdCard(id?: string) {
   if (!id || id.length < 8) return id || '未登记'
@@ -1253,7 +1315,7 @@ function resetEmergencyForm() {
   }
 }
 
-// 医院与科室字典缓存
+// 医院与科室字典缓存（启动时自动从后端系统字典表动态刷新，避免新增医院/科室错显）
 const hospitals = ref<Record<number, string>>({
   1: '第一人民医院 (医联体总院)',
   2: '省立中心医院 (第二人民医院)',
@@ -1268,6 +1330,35 @@ const departments = ref<Record<number, string>>({
   5: '呼吸与危重症医学科',
   6: '消化内科',
 })
+
+async function loadOrgDictionaries() {
+  try {
+    const [hospRes, deptRes] = await Promise.allSettled([
+      listHospitalsApi(),
+      listDepartmentsApi(),
+    ])
+    if (hospRes.status === 'fulfilled' && hospRes.value?.code === 200 && Array.isArray(hospRes.value.data)) {
+      const next: Record<number, string> = { ...hospitals.value }
+      for (const h of hospRes.value.data) {
+        if (h?.id && h?.name) next[h.id] = h.name
+      }
+      hospitals.value = next
+    }
+    if (deptRes.status === 'fulfilled' && deptRes.value?.code === 200 && Array.isArray(deptRes.value.data)) {
+      const next: Record<number, string> = { ...departments.value }
+      for (const d of deptRes.value.data) {
+        if (d?.id && d?.name) next[d.id] = d.name
+      }
+      departments.value = next
+    }
+  } catch {}
+}
+
+const bloodTypeState = computed(() => resolveBloodTypeState(selectedPatient.value?.blood_type))
+const allergyState = computed(() => resolveAllergyState(selectedPatient.value))
+const activeRecordMeta = computed(() => resolveRecordDisplayMeta(activeRecord.value))
+const loadingDetail = ref(false)
+let detailReqSeq = 0
 
 // 计算属性：已授权 / 未授权统计
 const authorizedCount = computed(() => {
@@ -1300,8 +1391,8 @@ const filteredPatientRecords = computed(() => {
       const q = recordSearchText.value.trim().toLowerCase()
       const no = (r.record_no || '').toLowerCase()
       const diag = (r.diagnosis || '').toLowerCase()
-      const hosp = (getHospitalName(r.hospital_id) || '').toLowerCase()
-      const dept = (getDepartmentName(r.department_id) || '').toLowerCase()
+      const hosp = (r.hospital_name || getHospitalName(r.hospital_id) || '').toLowerCase()
+      const dept = (r.department_name || getDepartmentName(r.department_id) || '').toLowerCase()
       const sym = (r.symptoms || '').toLowerCase()
       if (!no.includes(q) && !diag.includes(q) && !hosp.includes(q) && !dept.includes(q) && !sym.includes(q)) {
         return false
@@ -1420,10 +1511,43 @@ async function handleSearch() {
 
 // 选中目标患者
 async function selectPatient(patient: any) {
-  selectedPatient.value = patient
+  selectedPatient.value = { ...patient, infection_alert: null }
   recordCurrentPage.value = 1
   clearSelection()
-  await fetchPatientRecords(patient.id)
+  await Promise.all([
+    fetchPatientRecords(patient.id),
+    fetchPatientInfectionAlert(patient.id),
+  ])
+}
+
+// 实时拉取跨院传染病职业暴露预警（含序号防竞态覆盖，禁止快速切人串扰）
+async function fetchPatientInfectionAlert(patientId: number) {
+  const seq = ++infectionReqSeq
+  infectionAlertLoading.value = true
+  infectionAlertError.value = false
+  try {
+    const res = await getPatientInfectionRisksApi(patientId)
+    if (seq !== infectionReqSeq || isUnmounted || selectedPatient.value?.id !== patientId) {
+      return
+    }
+    const payload = res?.data ?? null
+    if (!payload || typeof payload.has_risk !== 'boolean') {
+      infectionAlertError.value = true
+      selectedPatient.value = { ...selectedPatient.value, infection_alert: null }
+      return
+    }
+    selectedPatient.value = { ...selectedPatient.value, infection_alert: payload }
+  } catch {
+    if (seq !== infectionReqSeq || isUnmounted || selectedPatient.value?.id !== patientId) {
+      return
+    }
+    infectionAlertError.value = true
+    selectedPatient.value = { ...selectedPatient.value, infection_alert: null }
+  } finally {
+    if (seq === infectionReqSeq && !isUnmounted) {
+      infectionAlertLoading.value = false
+    }
+  }
 }
 
 // 获取患者全量历史病历档案（分页循环拉取，彻底消除 page_size=15 静默截断问题；具备请求序号与 AbortController 防竞态覆盖）
@@ -1486,14 +1610,42 @@ async function fetchPatientRecords(patientId: number) {
 
 function refreshPatientRecords() {
   if (selectedPatient.value) {
-    fetchPatientRecords(selectedPatient.value.id)
+    void fetchPatientRecords(selectedPatient.value.id)
+    void fetchPatientInfectionAlert(selectedPatient.value.id)
   }
 }
 
-// 查看病历详情
-function viewRecordDetail(record: any) {
+// 查看病历详情：强制走 GET /api/v1/medical-records/:id 实时链上防篡改验真、补全 files 并触发 ACCESS_EVALUATE 审计
+async function viewRecordDetail(record: any) {
+  if (!record?.id) return
+  const seq = ++detailReqSeq
   activeRecord.value = record
   detailDrawerVisible.value = true
+  loadingDetail.value = true
+  try {
+    const res: any = await getRecordDetailApi(record.id)
+    if (seq !== detailReqSeq || isUnmounted) return
+    if (res?.code === 200 && res?.data) {
+      activeRecord.value = {
+        ...record,
+        ...res.data,
+        access_type: res.data.access_type || record.access_type,
+      }
+    } else {
+      detailDrawerVisible.value = false
+      ElMessage.error(res?.message || '获取实时核验病历详情失败')
+    }
+  } catch (err: any) {
+    if (seq !== detailReqSeq || isUnmounted) return
+    detailDrawerVisible.value = false
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || '病历详情权限核验失败，无法展示')
+    }
+  } finally {
+    if (seq === detailReqSeq && !isUnmounted) {
+      loadingDetail.value = false
+    }
+  }
 }
 
 // 单份申请
@@ -1617,11 +1769,69 @@ function openEmergencyBreakGlassDialog() {
   emergencyDialogVisible.value = true
 }
 
+function persistEmergencyAdoptedAiToDraft(patch: {
+  soap?: { subjective?: string; s?: string; objective?: string; o?: string; assessment?: string; a?: string; plan?: string; p?: string }
+  treatment?: string
+}) {
+  try {
+    const uid = auth.user?.id
+    const scopedKey = uid ? `medtrust_encounter_draft_${uid}` : 'medtrust_encounter_draft'
+    const raw = sessionStorage.getItem(scopedKey) || sessionStorage.getItem('medtrust_encounter_draft')
+    if (!raw || !selectedPatient.value?.id) return false
+    const draft = JSON.parse(raw) as Record<string, any>
+    if (!draft || draft.selectedPatientInfo?.id !== selectedPatient.value.id) return false
+    draft.initForm = draft.initForm || {}
+    draft.directForm = draft.directForm || {}
+    if (patch.soap) {
+      const s = patch.soap.subjective || patch.soap.s || ''
+      const o = patch.soap.objective || patch.soap.o || ''
+      const a = patch.soap.assessment || patch.soap.a || ''
+      const p = patch.soap.plan || patch.soap.p || ''
+      if (s) draft.initForm.chief_complaint = s
+      if (o) draft.initForm.diagnostic_basis = o
+      if (a) {
+        if (draft.encounterMode === 'DIRECT') draft.directForm.diagnosis = a
+        else draft.initForm.initial_diagnosis = a
+      }
+      if (p) draft.directForm.treatment_plan = p
+    }
+    if (patch.treatment) {
+      const cur = String(draft.directForm.treatment_plan || '').trim()
+      draft.directForm.treatment_plan = cur && !cur.includes(patch.treatment) ? `${cur}\n${patch.treatment}` : (cur || patch.treatment)
+    }
+    draft.timestamp = Date.now()
+    sessionStorage.setItem(scopedKey, JSON.stringify(draft))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function handleAdoptEmergencySOAP(soap: { subjective?: string; s?: string; objective?: string; o?: string; assessment?: string; a?: string; plan?: string; p?: string }) {
+  if (!soap) return
+  const saved = persistEmergencyAdoptedAiToDraft({ soap })
+  const text = `【S】${soap.subjective || soap.s || ''}\n【O】${soap.objective || soap.o || ''}\n【A】${soap.assessment || soap.a || ''}\n【P】${soap.plan || soap.p || ''}`
+  try { sessionStorage.setItem('medtrust_ai_adopted_soap', text) } catch {}
+  ElMessage.success(saved ? '已将跨院 SOAP 摘要回填至当前患者接诊草稿' : '已暂存跨院 SOAP 摘要供接诊参考')
+}
+
+function handleAdoptEmergencyTreatment(plan: unknown) {
+  const text = typeof plan === 'string'
+    ? plan.trim()
+    : (plan && typeof plan === 'object'
+        ? String((plan as Record<string, unknown>).plan || (plan as Record<string, unknown>).treatment_plan || (plan as Record<string, unknown>).summary || JSON.stringify(plan)).trim()
+        : '')
+  if (!text) return
+  const saved = persistEmergencyAdoptedAiToDraft({ treatment: text })
+  try { sessionStorage.setItem('medtrust_ai_adopted_treatment', text) } catch {}
+  ElMessage.success(saved ? '已将既往处置方案写入当前患者接诊草稿' : '已暂存既往处置方案供接诊参考')
+}
+
 // 提交急救破窗绿色通道
 async function submitEmergencyAccess() {
   if (!selectedPatient.value) return
-  if (emergencyForm.value.description.trim().length < 10) {
-    ElMessage.warning('请详细填写至少 10 个字的抢救指征与调阅依据')
+  if (emergencyForm.value.description.trim().length < 15) {
+    ElMessage.warning('请详细填写至少 15 个字的抢救指征与调阅依据')
     return
   }
   if (!emergencyForm.value.doctorConfirmed) {
@@ -1652,12 +1862,14 @@ async function submitEmergencyAccess() {
 onMounted(() => {
   handleResize()
   window.addEventListener('resize', handleResize)
+  void loadOrgDictionaries()
   fetchCandidatePatients()
 })
 
 onUnmounted(() => {
   isUnmounted = true
   recordsFetchSeq += 1
+  infectionReqSeq += 1
   if (recordsAbortController) {
     recordsAbortController.abort()
     recordsAbortController = null

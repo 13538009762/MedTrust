@@ -126,6 +126,22 @@ func (r *HospitalRepository) FindDepartmentByHospAndNo(hospitalID uint64, deptNo
 	return &d, nil
 }
 
+// FindDepartmentByHospAndName ADM-06: 校验同一医疗机构下是否已存在同名科室
+func (r *HospitalRepository) FindDepartmentByHospAndName(hospitalID uint64, name string, excludeID uint64) (*model.Department, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	var d model.Department
+	q := DB.Where("hospital_id = ? AND name = ?", hospitalID, name)
+	if excludeID > 0 {
+		q = q.Where("id != ?", excludeID)
+	}
+	if err := q.First(&d).Error; err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
 func (r *HospitalRepository) ListDepartments(hospitalID uint64) ([]model.Department, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")

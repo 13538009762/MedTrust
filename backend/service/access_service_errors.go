@@ -58,10 +58,20 @@ var (
 	ErrEncounterDoctorDisabled = errors.New("权限拦截：当前执业账号或所属医疗机构处于停用或受限状态，禁止签署病历")
 	// ErrEncounterAlreadyCompleted 就诊病历已完成终审归档并锚定上链
 	ErrEncounterAlreadyCompleted = errors.New("状态冲突：该就诊病历已完成终审归档并锚定上链，严禁重复覆写")
+	// ErrEncounterPendingExams 尚有未完成的医技检查申请单，禁止提前终诊归档
+	ErrEncounterPendingExams = errors.New("尚有未完成的医技检查申请单，请等待检验/影像中心回传结果后再下达最终确诊")
+	// ErrEncounterEmptyExamItems 已选择开立医技检查但未提供有效检查项目
+	ErrEncounterEmptyExamItems = errors.New("已选择开立医技辅助检查，请至少指定 1 项有效的检查项目")
+	// ErrMedicalKeyNotSet 患者尚未设置专属调阅密钥
+	ErrMedicalKeyNotSet = errors.New("该患者尚未在个人中心设置专属病历调阅密钥，无法通过密钥解锁，请改用在线知情同意申请或紧急破窗通道")
+	// ErrExamOrderAlreadyClaimed 检查单已被接单处理或已完成
+	ErrExamOrderAlreadyClaimed = errors.New("该检查申请单已被其他医技人员接单处理或已完成，请刷新列表核查")
 	// ErrInvalidRestrictionTarget 解除医生限制操作目标非法（非 RESTRICTED 执业医生）
 	ErrInvalidRestrictionTarget = errors.New("权限拦截：仅允许解除处于受限 (RESTRICTED) 状态的执业医生限制，禁止解封停用 (DISABLED) 或非医生账号")
 	// ErrAIDiagnosticForbidden 0 授权且无本院在途接诊，或账号受限/高危拦截 AI 跨院辅助诊断
 	ErrAIDiagnosticForbidden = errors.New("零信任权限拦截：您尚未取得该患者的有效病历授权且无本院在途接诊记录，禁止调用 AI 跨院辅助诊断")
+	// ErrAIDiagnosticAllTampered 已授权病历全部处于链上篡改异常态，禁止基于篡改内容生成误导性 AI 临床摘要
+	ErrAIDiagnosticAllTampered = errors.New("安全拦截：当前已授权病历全部存在区块链防篡改核验异常，已阻止生成 AI 辅助诊断摘要，请先执行防篡改核验与链上恢复")
 )
 
 // ClampAuthDays 将请求的授权天数规范化到 [1, MaxAuthDays]。

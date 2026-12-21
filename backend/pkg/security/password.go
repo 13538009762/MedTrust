@@ -3,6 +3,7 @@ package security
 import (
 	"errors"
 	"strings"
+	"unicode/utf8"
 )
 
 var CommonWeakPasswords = map[string]bool{
@@ -28,7 +29,7 @@ func ValidatePasswordStrength(password string) error {
 		return errors.New("密码长度不能超过 72 字节（避免 Bcrypt 截断）")
 	}
 	p := strings.TrimSpace(password)
-	if len(p) < 8 {
+	if utf8.RuneCountInString(p) < 8 {
 		return errors.New("密码长度不能少于 8 个字符")
 	}
 	if len(p) > 72 {

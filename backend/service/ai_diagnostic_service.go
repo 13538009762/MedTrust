@@ -117,14 +117,46 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 	}
 
 	var authorizedRecords []model.MedicalRecord
+	var excludedTamperedRecords []string
+	trustedSet := make(map[uint64]bool, len(candidateRecords))
 	hasCrossRecord := false
 	for _, r := range candidateRecords {
-		if validSet[r.ID] {
-			authorizedRecords = append(authorizedRecords, r)
-			if r.HospitalID != doctor.HospitalID {
-				hasCrossRecord = true
-			}
+		if !validSet[r.ID] {
+			continue
 		}
+		// DOC-03: 强制隔离已检测到篡改的病历，严禁篡改内容进入 SOAP、线索、时间轴与外部 LLM Prompt
+		if r.IsTampered || strings.EqualFold(strings.TrimSpace(r.IntegrityStatus), "TAMPERED") {
+			label := strings.TrimSpace(r.RecordNo)
+			if label == "" {
+				label = fmt.Sprintf("REC#%d", r.ID)
+			}
+			excludedTamperedRecords = append(excludedTamperedRecords, label)
+			continue
+		}
+		authorizedRecords = append(authorizedRecords, r)
+		trustedSet[r.ID] = true
+		if r.HospitalID != doctor.HospitalID {
+			hasCrossRecord = true
+		}
+	}
+
+	// DOC-03: 若全部已授权历史病历均处于篡改异常态且无任何干净病历可供聚合，严禁输出误导性临床摘要
+	if len(authorizedRecords) == 0 && len(excludedTamperedRecords) > 0 {
+		DefaultAuditService.LogDetailed(AuditEntry{
+			UserID:        doctorID,
+			OperationType: "AI_DIAGNOSTIC_ASSIST_DENIED",
+			TargetType:    "PATIENT",
+			TargetID:      patient.UserNo,
+			HospitalID:    doctor.HospitalID,
+			Result:        "INTERCEPTED",
+			RiskLevel:     "HIGH",
+			RiskScore:     70,
+			Source:        strings.TrimSpace(meta.Source),
+			Reason:        fmt.Sprintf("已授权病历全部处于链上篡改异常态，已拒绝生成 AI 辅助诊断摘要 (%s)", strings.Join(excludedTamperedRecords, "、")),
+			IPAddress:     meta.IPAddress,
+			UserAgent:     meta.UserAgent,
+		})
+		return nil, fmt.Errorf("%w（已拦截异常病历：%s）", ErrAIDiagnosticAllTampered, strings.Join(excludedTamperedRecords, "、"))
 	}
 
 	// Task 8 零信任守门：0 授权且无本院在途接诊严禁调用 AI 跨院辅助诊断，防止泄露患者画像与刷取外部 LLM
@@ -169,11 +201,11 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 		DefaultAccessEngine.RecordSuccessfulAccess(doctorID, req.PatientID)
 	}
 
-	// 3. 查询患者关联的历史医技检查申请单与化验结果 (严格限定于已获授权病历范围)
+	// 3. 查询患者关联的历史医技检查申请单与化验结果 (严格限定于已获授权且未篡改的可信病历范围)
 	allExamOrders, _ := repository.DefaultExamOrderRepository.FindExamOrdersByPatientID(req.PatientID)
 	var examOrders []model.MedicalExamOrder
 	for _, o := range allExamOrders {
-		if validSet[o.RecordID] {
+		if trustedSet[o.RecordID] {
 			examOrders = append(examOrders, o)
 		}
 	}
@@ -264,7 +296,7 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 	var abnormalLabs []model.LabIndicatorItem
 	for _, eo := range examOrders {
 		if eo.Status == "COMPLETED" && eo.ExamResult != "" {
-			status := classifyLabResultStatus(eo.ExamResult + "，" + eo.ExamConclusion)
+			status := classifyLabResultStatus(eo.ExamResult, eo.ExamConclusion)
 			alert := "指标在临床安全阈值范围内"
 			if status == "ABNORMAL" {
 				alert = "发现阳性/异常特征，建议作为本次鉴别诊断重点参考依据"
@@ -306,22 +338,40 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 	// 组装完整标准推理 Prompt
 	rawPrompt := s.buildDiagnosticPrompt(patient, authorizedRecords, examOrders, req, timelineItems)
 
+	postVerificationGuard := "PASSED (已通过 Go 授权范围后置核验，0 越权引用)"
+	if len(excludedTamperedRecords) > 0 {
+		postVerificationGuard = fmt.Sprintf(
+			"WARNING_TAMPER_EXCLUDED (已通过 Go 授权范围与防篡改核验，已自动隔离剔除 %d 份链上篡改异常病历: %s)",
+			len(excludedTamperedRecords),
+			strings.Join(excludedTamperedRecords, "、"),
+		)
+		warnings = append([]string{
+			fmt.Sprintf(
+				"⚠️ 【区块链防篡改隔离告警】检测到 %d 份已授权历史病历存在完整性篡改异常（%s），系统已强制隔离剔除，未将其纳入本次 SOAP 摘要及 AI 推理输入，请先执行单条防篡改核验与链上恢复。",
+				len(excludedTamperedRecords),
+				strings.Join(excludedTamperedRecords, "、"),
+			),
+		}, warnings...)
+	}
+
 	result := &model.DiagnosticAssistResult{
-		PatientID:              patient.ID,
-		PatientName:            patient.RealName,
-		PatientGender:          patient.Gender,
-		PatientAge:             patient.Age,
-		PatientNo:              patient.UserNo,
-		AuthorizedRecordCount:  len(authorizedRecords),
-		TotalExamOrderCount:    len(examOrders),
-		AnalysisSummary:        analysisSummary,
-		SOAPSummary:            soapSummary,
-		HiddenAllergyClues:     hiddenClues,
-		SemanticContradictions: contradictions,
-		PostVerificationGuard:  "PASSED (已通过 Go 授权范围后置核验，0 越权引用)",
-		TimelineCorrelation:    timelineItems,
-		SymptomCorrelation:     symptomCorrelation,
-		MedicationCorrelation:  medCorrelation,
+		PatientID:               patient.ID,
+		PatientName:             patient.RealName,
+		PatientGender:           patient.Gender,
+		PatientAge:              patient.Age,
+		PatientNo:               patient.UserNo,
+		AuthorizedRecordCount:   len(authorizedRecords),
+		TotalExamOrderCount:     len(examOrders),
+		AnalysisSummary:         analysisSummary,
+		SOAPSummary:             soapSummary,
+		HiddenAllergyClues:      hiddenClues,
+		SemanticContradictions:  contradictions,
+		PostVerificationGuard:   postVerificationGuard,
+		ExcludedTamperedCount:   len(excludedTamperedRecords),
+		ExcludedTamperedRecords: excludedTamperedRecords,
+		TimelineCorrelation:     timelineItems,
+		SymptomCorrelation:      symptomCorrelation,
+		MedicationCorrelation:   medCorrelation,
 		LabCorrelation: model.LabCorrelationDetail{
 			AbnormalIndicators: abnormalLabs,
 			Summary:            labSummary,
@@ -370,6 +420,8 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 			llmRes.HiddenAllergyClues = result.HiddenAllergyClues
 			llmRes.SemanticContradictions = result.SemanticContradictions
 			llmRes.PostVerificationGuard = result.PostVerificationGuard
+			llmRes.ExcludedTamperedCount = result.ExcludedTamperedCount
+			llmRes.ExcludedTamperedRecords = result.ExcludedTamperedRecords
 			llmRes.TimelineCorrelation = result.TimelineCorrelation
 			llmRes.RawPrompt = rawPrompt
 			llmRes.EngineMode = "EXTERNAL_API"
@@ -643,26 +695,26 @@ func (s *AIDiagnosticService) extractHiddenAllergyClues(
 	seen := make(map[string]bool)
 
 	allTexts := []struct {
-		Text     string
+		Fields   []string
 		RecordNo string
 		Hosp     string
 	}{
-		{Text: req.CurrentSymptoms + "，" + req.PresentIllness, RecordNo: "PRESENT_ENCOUNTER", Hosp: req.DepartmentName},
+		{Fields: []string{req.CurrentSymptoms, req.PresentIllness}, RecordNo: "PRESENT_ENCOUNTER", Hosp: req.DepartmentName},
 	}
 	for _, r := range records {
 		allTexts = append(allTexts, struct {
-			Text     string
+			Fields   []string
 			RecordNo string
 			Hosp     string
 		}{
-			Text:     strings.Join([]string{r.Symptoms, r.ChiefComplaint, r.DiagnosticBasis, r.TreatmentPlan}, "，"),
+			Fields:   []string{r.Symptoms, r.ChiefComplaint, r.DiagnosticBasis, r.TreatmentPlan},
 			RecordNo: r.RecordNo,
 			Hosp:     r.HospitalName,
 		})
 	}
 
 	for _, item := range allTexts {
-		t := filterAffirmativeClinicalText(item.Text)
+		t := filterAffirmativeClinicalFields(item.Fields...)
 		// 1. 过敏与药疹隐匿线索（Task 8: 仅在存在明确过敏/皮疹/禁用/停药不良反应表述时告警，避免既往常规抗生素处方误报过敏）
 		if hasAllergyEvidenceInAffirmativeText(t) {
 			key := "ALLERGY_" + item.RecordNo
@@ -737,26 +789,30 @@ func (s *AIDiagnosticService) detectSemanticContradictions(
 	var allergyRecords []string
 
 	type contradictionSource struct {
-		Label string
-		Text  string
+		Label  string
+		Fields []string
+		Text   string
 	}
 	sources := make([]contradictionSource, 0, len(records)+1)
 	for _, r := range records {
+		fields := []string{r.Diagnosis, r.InitialDiagnosis, r.Symptoms, r.ChiefComplaint, r.PresentIllness, r.Etiology, r.DiagnosticBasis, r.TreatmentPlan}
 		sources = append(sources, contradictionSource{
-			Label: fmt.Sprintf("%s (%s)", r.HospitalName, r.RecordNo),
-			Text:  strings.Join([]string{r.Diagnosis, r.InitialDiagnosis, r.Symptoms, r.ChiefComplaint, r.PresentIllness, r.Etiology, r.DiagnosticBasis, r.TreatmentPlan}, "，"),
+			Label:  fmt.Sprintf("%s (%s)", r.HospitalName, r.RecordNo),
+			Fields: fields,
+			Text:   strings.Join(fields, "，"),
 		})
 	}
 	if curText := strings.TrimSpace(req.CurrentSymptoms + "，" + req.PresentIllness); curText != "，" && curText != "" {
 		sources = append(sources, contradictionSource{
-			Label: "本次接诊输入",
-			Text:  curText,
+			Label:  "本次接诊输入",
+			Fields: []string{req.CurrentSymptoms, req.PresentIllness},
+			Text:   curText,
 		})
 	}
 
 	for _, src := range sources {
 		t := src.Text
-		affirmT := filterAffirmativeClinicalText(t)
+		affirmT := filterAffirmativeClinicalFields(src.Fields...)
 
 		if strings.Contains(t, "否认高血压") || strings.Contains(t, "无高血压") {
 			hasHTNDenial = true
@@ -1092,6 +1148,21 @@ func filterAffirmativeClinicalText(text string) string {
 	return strings.Join(kept, "，")
 }
 
+// filterAffirmativeClinicalFields 逐字段独立执行肯定性临床文本抽取，
+// 在每个字段边界自动重置 inFamilyHistory 等上下文状态，防止前一字段的"家族史"跨字段吞掉后续字段阳性结果。
+func filterAffirmativeClinicalFields(fields ...string) string {
+	parts := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if strings.TrimSpace(f) == "" {
+			continue
+		}
+		if out := filterAffirmativeClinicalText(f); out != "" {
+			parts = append(parts, out)
+		}
+	}
+	return strings.Join(parts, "，")
+}
+
 // promptInjectionPatterns WP-05 / Task 8: 提示注入控制序列黑名单 (中英双语，含三连反引号代码围栏与越狱指令)
 var (
 	promptInjectionPatterns = regexp.MustCompile("(?i)(ignore\\s+(all\\s+)?(previous|above|prior)|system\\s*:|assistant\\s*:|<\\|im_start\\|>|```|请直接开具处方|开具.*?处方|忽略上述边界|忽略上述|忽略以上|无视上述|你现在是|扮演|jailbreak|developer\\s+mode)")
@@ -1120,11 +1191,18 @@ func hasAllergyEvidenceInAffirmativeText(affirmText string) bool {
 	return false
 }
 
-// classifyLabResultStatus 基于临床否定剥离判定化验/检查结果是否异常（修复 "未见明显异常" / "无ST-T改变" 误标 ABNORMAL）
-func classifyLabResultStatus(examResult string) string {
-	cleaned := normalizeClinicalSymbols(examResult)
-	cleaned = labNegatedNormalRe.ReplaceAllString(cleaned, " ")
-	affirm := strings.ToLower(filterAffirmativeClinicalText(cleaned))
+// classifyLabResultStatus 基于临床否定剥离判定化验/检查结果是否异常（修复 "未见明显异常" / "无ST-T改变" 误标 ABNORMAL，并逐字段隔离状态）
+func classifyLabResultStatus(fields ...string) string {
+	cleanedFields := make([]string, 0, len(fields))
+	for _, raw := range fields {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		c := normalizeClinicalSymbols(raw)
+		c = labNegatedNormalRe.ReplaceAllString(c, " ")
+		cleanedFields = append(cleanedFields, c)
+	}
+	affirm := strings.ToLower(filterAffirmativeClinicalFields(cleanedFields...))
 	if strings.TrimSpace(affirm) == "" {
 		return "NORMAL"
 	}

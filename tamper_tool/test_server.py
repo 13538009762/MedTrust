@@ -98,6 +98,75 @@ class TestTamperServerSecurity(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 tamper_cli.main()
 
+    def test_compute_hash_v2_matches_go_json_and_sorted_attachments(self):
+        rec = {
+            "record_no": " REC-V2-01 ",
+            "patient_id": 10,
+            "doctor_id": 2,
+            "hospital_id": 1,
+            "data_type": "EMR",
+            "title": "测试\r\n标题",
+            "encounter_type": "OUTPATIENT",
+            "department_name": "心内科",
+            "onset_time": "2025-05-01",
+            "duration": "1周",
+            "symptoms": "胸闷",
+            "etiology": "劳累",
+            "treatment_plan": "每日<5g & 监测",
+            "diagnosis": "待查",
+            "chief_complaint": "主诉",
+            "present_illness": "现病史",
+            "vital_signs": "BP 120/80",
+            "initial_diagnosis": "初诊",
+            "diagnostic_basis": "依据",
+            "need_exam": True,
+            "exam_items": "ECG",
+            "exam_reason": "排查",
+            "exam_result": "正常",
+            "exam_doctor": "王技师",
+            "exam_time": "2025-05-01 10:00",
+            "created_at": "2025-05-01 09:00:00",
+        }
+        files = [
+            {"file_hash": " h2 ", "ipfs_cid": "Qm2", "file_name": "b.pdf"},
+            {"file_hash": "h1", "ipfs_cid": " Qm1 ", "file_name": "a.pdf"},
+        ]
+        got = server.compute_hash_v2(rec, " fh_main ", files)
+        expected_raw = (
+            '{"v":2,"record_no":"REC-V2-01","patient_id":10,"doctor_id":2,"hospital_id":1,'
+            '"data_type":"EMR","title":"测试\\n标题","encounter_type":"OUTPATIENT","department_name":"心内科",'
+            '"onset_time":"2025-05-01","duration":"1周","symptoms":"胸闷","etiology":"劳累",'
+            '"treatment_plan":"每日\\u003c5g \\u0026 监测","diagnosis":"待查","chief_complaint":"主诉",'
+            '"present_illness":"现病史","vital_signs":"BP 120/80","initial_diagnosis":"初诊",'
+            '"diagnostic_basis":"依据","need_exam":true,"exam_items":"ECG","exam_reason":"排查",'
+            '"exam_result":"正常","exam_doctor":"王技师","exam_time":"2025-05-01 10:00",'
+            '"created_at":"2025-05-01T09:00:00Z","file_hash":"fh_main",'
+            '"attachment_hashes":["h1|Qm1|a.pdf","h2|Qm2|b.pdf"]}'
+        )
+        expected = hashlib.sha256(expected_raw.encode("utf-8")).hexdigest()
+        self.assertEqual(got, expected)
+
+    def test_rollback_without_snapshot_returns_400_instead_of_overwriting(self):
+        mock_cur = MagicMock()
+        mock_cur.fetchone.return_value = {"id": 999, "record_no": "REC-REAL-999"}
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+        with patch.object(server, "get_db", return_value=mock_conn), patch.object(
+            server, "_pop_snapshot", return_value=None
+        ):
+            resp = self.client.post(
+                "/api/rollback",
+                json={"id": 999},
+                headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN},
+            )
+            self.assertEqual(resp.status_code, 400)
+            payload = resp.get_json()
+            self.assertEqual(payload.get("ok"), False)
+            self.assertIn("原始快照", payload.get("message", ""))
+            # Ensure no UPDATE executed when snapshot is missing
+            for call in mock_cur.execute.call_args_list:
+                self.assertNotIn("UPDATE medical_records", call[0][0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -105,6 +105,52 @@ describe('useBreakGlassFlow safety & re-entrancy tests', () => {
     resolveBG({ code: 200, data: { event: { event_no: 'EMG-001' }, record: { id: 12 } } })
     await Promise.all([b1, b2])
   })
+
+  it('DOC-10: sends precheck_only=true, preserves PENDING_CONFIRM/CONSENT on 403, and sends patient_id+record_id=0 for ALL scope', async () => {
+    createAccessRequestApiMock.mockRejectedValueOnce({
+      code: 403,
+      message: '检测到中风险操作，等待患者在线确认二次授权',
+      data: {
+        allowed: false,
+        decision: 'PENDING_CONFIRM',
+        risk_evaluation: { level: 'MEDIUM', total_score: 45, factors: [] },
+      },
+    })
+
+    const target = ref<MedicalRecordRow | null>(null)
+    const flow = useBreakGlassFlow(target, {
+      onReleased: vi.fn(),
+      onAllowedDirect: vi.fn(),
+    })
+
+    await flow.submitAccessRequest({ id: 77, record_no: 'REC-077', patient_id: 9, patient_name: '张三' })
+
+    expect(createAccessRequestApiMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        patient_id: 9,
+        record_id: 77,
+        precheck_only: true,
+      })
+    )
+    expect(flow.riskDecisionState.value).toBe('PENDING_CONFIRM')
+    expect(flow.accessChannel.value).toBe('CONSENT')
+    expect(flow.breakGlassVisible.value).toBe(true)
+
+    // Scope ALL must send patient_id and record_id: 0 so backend keeps scope_type='ALL'
+    applyConsentRequestApiMock.mockResolvedValueOnce({ code: 200, data: { request_no: 'REQ-ALL-1' } })
+    flow.consentForm.value.scope_type = 'ALL'
+    flow.consentForm.value.days = 14
+    await flow.submitConsentRequest()
+
+    expect(applyConsentRequestApiMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        patient_id: 9,
+        record_id: 0,
+        scope_type: 'ALL',
+        days: 14,
+      })
+    )
+  })
 })
 
 describe('usePatientTimeline silent mode, error, and hasMore tests', () => {

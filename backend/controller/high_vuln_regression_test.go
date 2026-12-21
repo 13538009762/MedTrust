@@ -83,7 +83,7 @@ func TestHighVuln_V01_CompleteEncounterFinal_IDORAndRepeatBlocked(t *testing.T) 
 	})
 
 	// doc_li 为 pat_zhang 创建初诊记录（待检查流转态）
-	rec, _, err := service.DefaultMedicalService.CreateEncounterInitial(service.CreateEncounterInitialParams{
+	rec, orders, err := service.DefaultMedicalService.CreateEncounterInitial(service.CreateEncounterInitialParams{
 		DoctorID:         docLi.ID,
 		PatientID:        patZhang.ID,
 		EncounterType:    "OUTPATIENT",
@@ -130,8 +130,31 @@ func TestHighVuln_V01_CompleteEncounterFinal_IDORAndRepeatBlocked(t *testing.T) 
 		t.Fatalf("【V-01 漏洞】越权请求已实质污染数据库记录: status=%s diag=%s", afterAttack.Status, afterAttack.Diagnosis)
 	}
 
-	// 3. 经治医生本人 doc_li 正常签署终诊 -> 200 OK 且响应中身份证/手机号已脱敏
+	// 2.5 (DOC-04) 检查单尚未完成回传时，即使经治医生本人提前提交终诊也必须被 409 Conflict 拦截
 	legitBody := `{"diagnosis":"稳定性劳力型心绞痛","etiology":"冠脉供血不足","treatment_plan":"阿司匹林肠溶片 100mg qd"}`
+	reqPendingExam := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/encounters/%d/complete", rec.ID), strings.NewReader(legitBody))
+	reqPendingExam.Header.Set("Authorization", authHeader(t, docLi))
+	reqPendingExam.Header.Set("Content-Type", "application/json")
+	wPendingExam := httptest.NewRecorder()
+	r.ServeHTTP(wPendingExam, reqPendingExam)
+	if wPendingExam.Code != http.StatusConflict {
+		t.Fatalf("【DOC-04】未完成检查单提前终诊预期 409 Conflict，实际 status=%d body=%s", wPendingExam.Code, wPendingExam.Body.String())
+	}
+
+	// 医技完成检查单回传后，再由经治医生本人签署终诊
+	for _, ord := range orders {
+		if _, err := service.DefaultMedicalService.CompleteExamOrder(service.CompleteExamOrderParams{
+			OrderID:        ord.ID,
+			TechnicianID:   docLi.ID,
+			TechnicianName: "医技测试技师",
+			ExamResult:     "窦性心律，ST-T轻度压低",
+			ExamConclusion: "提示心肌供血不足",
+		}); err != nil {
+			t.Fatalf("CompleteExamOrder failed: %v", err)
+		}
+	}
+
+	// 3. 经治医生本人 doc_li 正常签署终诊 -> 200 OK 且响应中身份证/手机号已脱敏
 	reqOwner := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/encounters/%d/complete", rec.ID), strings.NewReader(legitBody))
 	reqOwner.Header.Set("Authorization", authHeader(t, docLi))
 	reqOwner.Header.Set("Content-Type", "application/json")

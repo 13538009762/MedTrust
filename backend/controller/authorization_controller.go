@@ -43,7 +43,47 @@ func (ctrl *AccessController) CreateAuthorization(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "请选择具体的授权目标医生或医疗机构"})
 		return
 	}
-	if req.ScopeType == "SINGLE" {
+	// PAT-06: 校验授权目标存在性、角色与机构启停状态
+	if req.AuthTargetType == "DOCTOR" {
+		doc, docErr := repository.DefaultUserRepository.FindByID(req.AuthTargetID)
+		if docErr != nil || doc == nil {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "目标医生不存在"})
+			return
+		}
+		if doc.Role != "doctor" {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "授权目标必须是执业医生账号"})
+			return
+		}
+		if doc.Status != "NORMAL" {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "目标医生当前处于受限或停用状态，暂不支持新增授权"})
+			return
+		}
+		if doc.HospitalID > 0 {
+			hosp, hospErr := repository.DefaultUserRepository.FindHospitalByID(doc.HospitalID)
+			if hospErr != nil || hosp == nil || hosp.Status == 0 {
+				c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "目标医生所属医疗机构已停用，暂不支持新增授权"})
+				return
+			}
+		}
+	} else if req.AuthTargetType == "HOSPITAL" {
+		hosp, hospErr := repository.DefaultUserRepository.FindHospitalByID(req.AuthTargetID)
+		if hospErr != nil || hosp == nil {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "目标医疗机构不存在"})
+			return
+		}
+		if hosp.Status == 0 {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "目标医疗机构已停用，暂不支持新增授权"})
+			return
+		}
+	}
+	if req.ScopeType == "ALL" {
+		if req.RecordID != 0 {
+			service.DefaultAuditService.Log(patientID, "AUTHORIZE_DENIED", "RECORD", fmt.Sprintf("%d", req.RecordID), 0, "INTERCEPTED", "HIGH", c.ClientIP())
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "全局授权 (ALL) 不可指定具体病历 record_id，请移除 record_id 或切换为单份病历授权 (SINGLE)"})
+			return
+		}
+		req.RecordID = 0
+	} else if req.ScopeType == "SINGLE" {
 		if req.RecordID == 0 {
 			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "指定单份病历授权时必须选择具体病历"})
 			return
@@ -60,24 +100,34 @@ func (ctrl *AccessController) CreateAuthorization(c *gin.Context) {
 		}
 	}
 
+	now := time.Now()
+	if req.Days < 0 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "授权有效天数不能为负数"})
+		return
+	}
 	if req.Days > 0 {
 		if req.Days > service.MaxAuthDays {
 			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: fmt.Sprintf("授权有效天数超过上限（最多 %d 天），请缩短授权窗口", service.MaxAuthDays)})
 			return
 		}
-		req.StartTime = time.Now()
+		req.StartTime = now
 		req.EndTime = req.StartTime.Add(time.Duration(req.Days) * 24 * time.Hour)
 	} else {
 		if req.StartTime.IsZero() {
-			req.StartTime = time.Now()
+			req.StartTime = now
 		}
 		if req.EndTime.IsZero() {
 			// 未指定窗口时默认授予，但同样不得超过统一上限
-			req.EndTime = time.Now().Add(time.Duration(service.MaxAuthDays) * 24 * time.Hour)
+			req.EndTime = now.Add(time.Duration(service.MaxAuthDays) * 24 * time.Hour)
 		}
 	}
-	// 显式指定 EndTime 的路径也要受上限约束（EndTime 由 Days 派生时必然已合规）
-	if !req.EndTime.IsZero() && req.EndTime.Sub(time.Now()) > time.Duration(service.MaxAuthDays)*24*time.Hour {
+	if !req.EndTime.After(req.StartTime) || !req.EndTime.After(now) {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "授权截止时间必须晚于开始时间和当前时间"})
+		return
+	}
+	// 显式指定 EndTime 的路径允许 60 秒时钟漂移容差（防止 365 天前后端毫秒差误拦）
+	maxWindow := time.Duration(service.MaxAuthDays)*24*time.Hour + 60*time.Second
+	if req.EndTime.Sub(now) > maxWindow {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: fmt.Sprintf("授权截止时间超过上限（自现在起最多 %d 天），请缩短授权窗口", service.MaxAuthDays)})
 		return
 	}
@@ -94,6 +144,7 @@ func (ctrl *AccessController) CreateAuthorization(c *gin.Context) {
 		"scope":       req.ScopeType,
 		"record_id":   req.RecordID,
 		"status":      "ACTIVE",
+		"expire_time": req.EndTime.Format(time.RFC3339),
 		"timestamp":   time.Now().Format(time.RFC3339),
 	})
 	if chainErr != nil {
@@ -132,7 +183,15 @@ func (ctrl *AccessController) ListAuthorizations(c *gin.Context) {
 	var list []model.Authorization
 	switch role {
 	case "patient":
-		list, _ = repository.DefaultAuthPolicyRepository.ListAuthorizations(patientID, statusFilter)
+		rawList, _ := repository.DefaultAuthPolicyRepository.ListAuthorizations(patientID, statusFilter)
+		list = make([]model.Authorization, 0, len(rawList))
+		for _, item := range rawList {
+			// PAT-03: 隐私锁定策略 (PRIVATE) 属于单份病历可见性锁，由病历共享设置管理，严禁混入患者授权管理表误显或误撤
+			if item.AuthTargetType == "PRIVATE" {
+				continue
+			}
+			list = append(list, item)
+		}
 	case "doctor":
 		doctorHospID := c.GetUint64("hospital_id")
 		if doctorHospID == 0 {
@@ -194,10 +253,12 @@ func (ctrl *AccessController) ListAuthorizations(c *gin.Context) {
 			if hosp, ok := hospMap[list[i].AuthTargetID]; ok {
 				list[i].TargetName = hosp.Name
 			}
+		} else if list[i].AuthTargetType == "PRIVATE" {
+			list[i].TargetName = "仅本人可见 (隐私锁)"
 		}
 
 		if list[i].RecordID > 0 {
-			if rec, ok := recMap[list[i].RecordID]; ok {
+			if rec, ok := recMap[list[i].RecordID]; ok && rec.PatientID == list[i].PatientID && (role != "patient" || rec.PatientID == patientID) {
 				list[i].RecordNo = rec.RecordNo
 				list[i].RecordDiagnosis = rec.Diagnosis
 				list[i].RecordDepartment = rec.DepartmentName

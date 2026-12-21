@@ -106,13 +106,13 @@
       <el-col :span="6">
         <el-card
           shadow="hover"
-          class="metric-card cursor-pointer"
-          title="点击前往紧急访问事件审核台"
-          @click="router.push('/supervisor/emergency')"
+          :class="['metric-card', { 'cursor-pointer': canOpenEmergencyAudit }]"
+          :title="canOpenEmergencyAudit ? '点击前往紧急访问事件审核台' : '仅监管审计员可进入紧急访问事件审核台'"
+          @click="handleOpenEmergencyAudit"
         >
           <div class="metric-title">紧急访问 (Break-Glass)</div>
           <div class="metric-num text-danger">{{ stats.total_emergencies }}</div>
-          <div class="metric-foot">待监管人员审核: <strong>{{ stats.pending_audits }}</strong> →</div>
+          <div class="metric-foot">待监管人员审核: <strong>{{ stats.pending_audits }}</strong><span v-if="canOpenEmergencyAudit"> →</span></div>
         </el-card>
       </el-col>
       <el-col :span="6">
@@ -227,7 +227,7 @@
               </div>
               <div class="comp-stat-item">
                 <div class="comp-stat-val text-purple mono">{{ funnelStats.handled }}</div>
-                <div class="comp-stat-lbl">风控初筛通过</div>
+                <div class="comp-stat-lbl">已审结申请</div>
               </div>
               <div class="comp-stat-item">
                 <div class="comp-stat-val text-success mono">{{ funnelStats.approved }}</div>
@@ -240,14 +240,14 @@
             </div>
             <div class="comp-rate-bar-box mt-3">
               <div class="comp-rate-row">
-                <span>风控初筛通过率（通过 / 申请总数）：</span>
+                <span>申请审结率（已审结 / 申请总数）：</span>
                 <strong class="mono">{{ funnelStats.total ? ((funnelStats.handled / funnelStats.total) * 100).toFixed(1) : '0.0' }}%</strong>
               </div>
               <el-progress :percentage="funnelStats.total ? Math.min(100, Math.round((funnelStats.handled / funnelStats.total) * 100)) : 0" :show-text="false" status="success" :stroke-width="10" />
             </div>
             <div class="comp-rate-bar-box mt-3">
               <div class="comp-rate-row">
-                <span>患者知情核准率（核准 / 初筛通过）：</span>
+                <span>患者知情核准率（核准 / 已审结）：</span>
                 <strong class="mono">{{ funnelStats.handled ? ((funnelStats.approved / funnelStats.handled) * 100).toFixed(1) : '0.0' }}%</strong>
               </div>
               <el-progress :percentage="funnelStats.handled ? Math.min(100, Math.round((funnelStats.approved / funnelStats.handled) * 100)) : 0" :show-text="false" color="#0d9488" :stroke-width="10" />
@@ -311,10 +311,14 @@
           </template>
         </el-table-column>
         <el-table-column prop="target_id" label="目标病历/事件" min-width="160" />
-        <el-table-column label="系统决策结果" width="110">
+        <el-table-column label="系统决策结果" width="120">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.result === 'SUCCESS' || row.result === 'ALLOWED' ? 'success' : 'danger'" effect="light">
-              {{ row.result === 'SUCCESS' || row.result === 'ALLOWED' ? '核准放行' : '阻断/告警' }}
+            <el-tag
+              size="small"
+              :type="getEventResultTagType(row.result)"
+              effect="light"
+            >
+              {{ formatEventResultLabel(row.result) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -361,10 +365,10 @@
             <code class="tx-hash-mono font-bold" :title="row.tx_id">{{ formatTxId(row.tx_id) }}</code>
           </template>
         </el-table-column>
-        <el-table-column prop="block_height" label="区块高度" width="110" align="center">
+        <el-table-column prop="block_no" label="区块高度" width="110" align="center">
           <template #default="{ row }">
             <el-tag size="small" type="primary" effect="plain" class="mono font-semibold">
-              {{ row.block_height ? `#${row.block_height}` : '待同步' }}
+              {{ row.block_no ? `#${row.block_no}` : '待同步' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -375,16 +379,16 @@
             <span class="text-xs font-semibold text-indigo-600 mono">{{ (row.chaincode_name === 'medical' || !row.chaincode_name) ? 'medical_contract' : row.chaincode_name }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="智能合约操作方法" width="170">
+        <el-table-column label="业务类型" width="170">
           <template #default="{ row }">
-            <el-tag size="small" :type="getTxFunctionTagType(row.function_name || row.business_type)" effect="light">
-              {{ row.function_name || row.business_type || 'InvokeContract' }}
+            <el-tag size="small" :type="getTxFunctionTagType(row.business_type)" effect="light">
+              {{ row.business_type || 'InvokeContract' }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="存证负载摘要 (Payload Hash)" width="180">
+        <el-table-column label="业务单号" width="180">
           <template #default="{ row }">
-            <code class="text-xs mono text-slate-600" :title="row.payload_hash">{{ formatPayloadHash(row.payload_hash) }}</code>
+            <code class="text-xs mono text-slate-600" :title="row.business_id">{{ row.business_id || '-' }}</code>
           </template>
         </el-table-column>
         <el-table-column label="共识背书状态" width="120" align="center">
@@ -409,8 +413,16 @@ import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
+import { useAuthStore } from '../../stores/auth'
 
 const router = useRouter()
+const auth = useAuthStore()
+const canOpenEmergencyAudit = computed(() => auth.user?.role === 'supervisor')
+function handleOpenEmergencyAudit() {
+  if (canOpenEmergencyAudit.value) {
+    router.push('/supervisor/emergency')
+  }
+}
 import {
   getBlockchainStatusApi,
   listAuditLogsApi,
@@ -443,8 +455,8 @@ interface BlockchainStatus {
 const chainStatus = ref<BlockchainStatus>({
   mode: 'fabric',
   connected: false,
-  network: 'medchannel',
-  chaincode: 'medical',
+  network: 'medicalchannel',
+  chaincode: 'medical_contract',
   peer: 'peer0.org1.example.com',
   latest_block: 0,
   message: '正在检测底层区块链状态...',
@@ -472,8 +484,8 @@ async function fetchBlockchainStatus(silentArg: boolean | Event = false) {
     chainStatus.value = {
       mode: 'fabric',
       connected: false,
-      network: 'medchannel',
-      chaincode: 'medical',
+      network: 'medicalchannel',
+      chaincode: 'medical_contract',
       peer: 'peer0.org1.example.com',
       latest_block: stats.value.block_height || 0,
       message: 'Fabric Unavailable: 网络连接断开',
@@ -532,11 +544,20 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 const filteredEvents = computed(() => {
   const f = eventFilter.value
   if (f === 'HIGH') {
-    return securityEvents.value.filter(e => e.risk_level === 'HIGH' || (e.result !== 'SUCCESS' && e.result !== 'ALLOWED'))
+    return securityEvents.value.filter(e =>
+      e.risk_level === 'HIGH' ||
+      (e.result !== 'SUCCESS' && e.result !== 'ALLOWED' && e.result !== 'COMPLETED' && e.result !== 'PENDING' && e.result !== 'PENDING_CHAIN_ANCHOR' && e.result !== 'DEIDENTIFIED_PRECAUTION')
+    )
   } else if (f === 'BREAK_GLASS') {
-    return securityEvents.value.filter(e => e.operation_type === 'BREAK_GLASS' || e.operation_type === 'EMERGENCY_AUDIT')
+    return securityEvents.value.filter(e => {
+      const op = String(e.operation_type || '')
+      return op.includes('BREAK') || op.includes('EMERGENCY')
+    })
   } else if (f === 'VERIFY') {
-    return securityEvents.value.filter(e => e.operation_type === 'VERIFY')
+    return securityEvents.value.filter(e => {
+      const op = String(e.operation_type || '')
+      return op.includes('VERIFY') || op.includes('TAMPER_')
+    })
   }
   return securityEvents.value
 })
@@ -570,11 +591,26 @@ function formatEventTime(dt?: string) {
   return String(dt).replace('T', ' ').slice(0, 19)
 }
 
+function getEventResultTagType(res?: string): 'success' | 'warning' | 'danger' | 'info' {
+  if (res === 'SUCCESS' || res === 'ALLOWED' || res === 'COMPLETED') return 'success'
+  if (res === 'PENDING' || res === 'PENDING_CHAIN_ANCHOR' || res === 'PARTIAL' || res === 'DEIDENTIFIED_PRECAUTION') return 'warning'
+  if (res === 'INTERCEPTED' || res === 'DENIED' || res === 'FAILED' || res === 'REJECTED') return 'danger'
+  return 'info'
+}
+
+function formatEventResultLabel(res?: string): string {
+  if (res === 'SUCCESS' || res === 'ALLOWED' || res === 'COMPLETED') return '核准放行'
+  if (res === 'PENDING' || res === 'PENDING_CHAIN_ANCHOR') return '待存证确认'
+  if (res === 'PARTIAL') return '部分完成'
+  if (res === 'DEIDENTIFIED_PRECAUTION') return '脱敏防护放行'
+  return '阻断/告警'
+}
+
 function getOpTagType(op?: string) {
   if (!op) return 'info'
-  if (op.includes('BREAK') || op.includes('EMERGENCY')) return 'danger'
-  if (op.includes('GRANT') || op.includes('UPLOAD')) return 'success'
-  if (op.includes('VERIFY')) return 'warning'
+  if (op.includes('BREAK') || op.includes('EMERGENCY') || op.includes('TAMPER_ATTACK')) return 'danger'
+  if (op.includes('AUTHORIZE') || op.includes('APPROVE') || op.includes('UPLOAD') || op.includes('COMPLETE_ENCOUNTER')) return 'success'
+  if (op.includes('VERIFY') || op.includes('TAMPER_RESTORE') || op.includes('REVOKE')) return 'warning'
   if (op.includes('ACCESS')) return 'primary'
   if (op.includes('LOGIN')) return 'info'
   return 'primary'
@@ -582,11 +618,24 @@ function getOpTagType(op?: string) {
 
 function formatOpType(op?: string) {
   const map: Record<string, string> = {
+    'CREATE_ENCOUNTER': '初诊建档 (ENCOUNTER)',
+    'PROCESS_EXAM_ORDER': '医技接单 (EXAM_PICK)',
+    'COMPLETE_EXAM_ORDER': '检查回传 (EXAM_DONE)',
+    'COMPLETE_ENCOUNTER': '终诊归档 (ARCHIVE)',
     'UPLOAD': '病历加密上链 (UPLOAD)',
-    'GRANT': '跨院授权核准 (GRANT)',
+    'AUTHORIZE': '患者主动授权 (AUTH)',
+    'APPROVE_CONSENT': '患者批准调阅 (CONSENT)',
+    'REVOKE': '撤销授权 (REVOKE)',
+    'REVOKE_ALL_AUTH': '批量撤销授权 (REVOKE)',
+    'SET_RECORD_VISIBILITY': '单份隐私策略 (POLICY)',
+    'KEY_UNLOCK_SUCCESS': '密钥解锁授权 (KEY)',
     'ACCESS': '病历权限调阅 (ACCESS)',
     'BREAK_GLASS': '紧急破窗调阅 (BREAK_GLASS)',
+    'EMERGENCY_REOPENED': '异议自动重开 (REOPEN)',
     'VERIFY': '动态验真比对 (VERIFY)',
+    'VERIFY_RECORD': '动态验真比对 (VERIFY)',
+    'TAMPER_ATTACK': '模拟篡改演练 (TAMPER)',
+    'TAMPER_RESTORE': '篡改数据恢复 (RESTORE)',
     'AUDIT_CLOSE': '监管合规裁决 (DECIDE)',
     'UNRESTRICT_DOCTOR': '解除执业惩戒 (RESTORE)',
     'FEEDBACK': '患者异议申诉 (FEEDBACK)',
@@ -624,12 +673,6 @@ function formatTxId(txId?: string) {
   const clean = String(txId).replace(/^0x/i, '')
   if (clean.length <= 20) return clean
   return `${clean.slice(0, 10)}...${clean.slice(-8)}`
-}
-
-function formatPayloadHash(hash?: string) {
-  if (!hash) return '—'
-  if (hash.length <= 16) return hash
-  return `${hash.slice(0, 8)}...${hash.slice(-6)}`
 }
 
 function getTxFunctionTagType(fn?: string) {
@@ -1037,7 +1080,7 @@ function renderFunnelChart(funnelData: any) {
       formatter: '{a} <br/>{b} : <b>{c} 笔</b>'
     },
     legend: {
-      data: ['发起跨院申请', '风控初筛通过', '患者知情核准', '链上授权固化'],
+      data: ['发起跨院申请', '已审结申请', '患者知情核准', '链上授权固化'],
       bottom: 0,
       itemWidth: 12,
       itemHeight: 12,
@@ -1051,7 +1094,7 @@ function renderFunnelChart(funnelData: any) {
       bottom: 35,
       width: '80%',
       min: 0,
-      max: f.total > 0 ? f.total : 1,
+      max: Math.max(f.total, f.handled, f.approved, f.active, 1),
       minSize: '18%',
       maxSize: '100%',
       sort: 'descending',
@@ -1068,7 +1111,7 @@ function renderFunnelChart(funnelData: any) {
       itemStyle: { borderColor: '#fff', borderWidth: 1.5, borderRadius: 4 },
       data: [
         { value: f.total, name: '发起跨院申请', itemStyle: { color: '#0284c7' } },
-        { value: f.handled, name: '风控初筛通过', itemStyle: { color: '#0d9488' } },
+        { value: f.handled, name: '已审结申请', itemStyle: { color: '#0d9488' } },
         { value: f.approved, name: '患者知情核准', itemStyle: { color: '#059669' } },
         { value: f.active, name: '链上授权固化', itemStyle: { color: '#d97706' } },
       ]

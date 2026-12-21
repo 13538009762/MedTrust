@@ -25,6 +25,8 @@ type AccessRequest struct {
 	IsEmergency bool   `json:"is_emergency"`
 	IPAddress   string `json:"ip_address"`
 	UserAgent   string `json:"user_agent"`
+	// DryRun 仅执行内部只读权限判定，不写入 ACCESS_EVALUATE 审计日志与异常频次遥测（供批量破窗跳权/患者列表体征脱敏复用）
+	DryRun      bool   `json:"-"`
 }
 
 // AccessDecision 统一访问决策输出模型
@@ -185,7 +187,7 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		if decision != nil && decision.Decision == "REQUIRE_SUPERVISOR_APPROVAL" {
 			decision.Allowed = false
 		}
-		if decision != nil && req.UserID > 0 && req.Source != "BENCHMARK" && DefaultAuditService != nil {
+		if decision != nil && req.UserID > 0 && !req.DryRun && req.Source != "BENCHMARK" && DefaultAuditService != nil {
 			source := req.Source
 			if source == "" {
 				source = "WEB"
@@ -221,7 +223,7 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 				UserAgent:     req.UserAgent,
 			})
 		}
-		if decision != nil && req.UserID > 0 && req.Source != "BENCHMARK" && isRepoInit() {
+		if decision != nil && req.UserID > 0 && !req.DryRun && req.Source != "BENCHMARK" && isRepoInit() {
 			factorEval := decision.RiskEvaluation
 			if decision.IsEmergency && baselineEval != nil {
 				factorEval = *baselineEval
@@ -354,6 +356,11 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		}, nil
 	}
 
+	// 2.5 医技角色职责隔离兜底拒绝（Fail-Closed，同步拦截存量 doctor JWT 对应的已迁移 technician 账号）
+	if user.Role == "technician" || req.Role == "technician" {
+		return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "医技角色职责隔离：仅限使用检验/影像检查工作台及本人回传附件，禁止调阅临床病历"}, nil
+	}
+
 	// 3. 医生角色核心访问控制流水线
 	if user.Role != "doctor" {
 		return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "非法角色身份，系统拒绝访问"}, nil
@@ -442,6 +449,21 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 					b := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, false)
 					baselineEval = &b
 				}
+				if !req.IsEmergency && user.Status != "RESTRICTED" && eval.Level == "MEDIUM" {
+					if hasValidBreakGlassFollowup(user.ID, record.PatientID, req.RecordID, auths, now) {
+						return &AccessDecision{
+							Allowed:         true,
+							IsEmergency:     true,
+							Decision:        "ALLOWED",
+							Reason:          "已在紧急破窗 24 小时急救与随诊有效期内核准放行 (无患者异议与监管违规)，免重复申请直接放行",
+							RiskScore:       eval.TotalScore,
+							RiskLevel:       eval.Level,
+							RiskFactors:     eval.Factors,
+							AuthorizationOK: hasConsent,
+							RiskEvaluation:  eval,
+						}, nil
+					}
+				}
 				return buildConsentedDecision(eval, "病历归属当前医生所属医院同科室诊疗协同，经动态风控核验放行"), nil
 			}
 		}
@@ -455,6 +477,21 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 					b := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, false)
 					baselineEval = &b
 				}
+				if !req.IsEmergency && user.Status != "RESTRICTED" && eval.Level == "MEDIUM" {
+					if hasValidBreakGlassFollowup(user.ID, record.PatientID, req.RecordID, auths, now) {
+						return &AccessDecision{
+							Allowed:         true,
+							IsEmergency:     true,
+							Decision:        "ALLOWED",
+							Reason:          "已在紧急破窗 24 小时急救与随诊有效期内核准放行 (无患者异议与监管违规)，免重复申请直接放行",
+							RiskScore:       eval.TotalScore,
+							RiskLevel:       eval.Level,
+							RiskFactors:     eval.Factors,
+							AuthorizationOK: hasConsent,
+							RiskEvaluation:  eval,
+						}, nil
+					}
+				}
 				return buildConsentedDecision(eval, "同院跨科室专家会诊协同调阅，经高级职称属性（ABAC）与动态风控核验放行"), nil
 			}
 		}
@@ -465,6 +502,25 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 	if req.IsEmergency {
 		b := e.riskEngine.Evaluate(user.ID, record.PatientID, isCrossHospital, hasConsent, false)
 		baselineEval = &b
+	}
+
+	// 急诊破窗 24h 随访直通 (DOC-01)：在未违规且患者无异议、账号未受限且未达 HIGH 风险时，
+	// 优先走急诊 24h 随访通道放行，避免因伴生 AUTH_EMG* 授权落入常规 hasConsent 分支而在夜间 (>30min) 或触发 RULE-F1 时发生 PENDING_CONFIRM 死锁；
+	// 若 eval.Level == "HIGH"，仍严格走下方风控拦截。
+	if !req.IsEmergency && user.Status != "RESTRICTED" && eval.Level != "HIGH" {
+		if hasValidBreakGlassFollowup(user.ID, record.PatientID, req.RecordID, auths, now) {
+			return &AccessDecision{
+				Allowed:         true,
+				IsEmergency:     true,
+				Decision:        "ALLOWED",
+				Reason:          "已在紧急破窗 24 小时急救与随诊有效期内核准放行 (无患者异议与监管违规)，免重复申请直接放行",
+				RiskScore:       eval.TotalScore,
+				RiskLevel:       eval.Level,
+				RiskFactors:     eval.Factors,
+				AuthorizationOK: hasConsent,
+				RiskEvaluation:  eval,
+			}, nil
+		}
 	}
 
 	// 分支 A: 具备患者有效授权
@@ -488,25 +544,6 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 			}, nil
 		}
 		return buildConsentedDecision(eval, reason), nil
-	}
-
-	// 分支 B: 未取得患者授权，检查过去 24 小时紧急救治随访有效放行（受限账号或高风险异常不得免审复用）
-	if user.Status != "RESTRICTED" && eval.Level != "HIGH" {
-		pastEmg, emgErr := repository.DefaultEmergencyRepository.FindRecentActiveEvent(user.ID, record.PatientID, req.RecordID, now.Add(-24*time.Hour))
-		if emgErr == nil {
-			_ = pastEmg
-			return &AccessDecision{
-				Allowed:         true,
-				IsEmergency:     true,
-				Decision:        "ALLOWED",
-				Reason:          "已在紧急破窗 24 小时急救与随诊有效期内核准放行 (无患者异议与监管违规)，免重复申请直接放行",
-				RiskScore:       eval.TotalScore,
-				RiskLevel:       eval.Level,
-				RiskFactors:     eval.Factors,
-				AuthorizationOK: false,
-				RiskEvaluation:  eval,
-			}, nil
-		}
 	}
 
 	if !req.IsEmergency {
@@ -717,4 +754,34 @@ func resolveRecordDepartmentID(doctor model.User, departmentName string) uint64 
 		return doctor.DepartmentID
 	}
 	return 0
+}
+
+// hasValidBreakGlassFollowup 校验 24h 破窗随访通道是否仍严格有效 (PAT-04)：
+// 必须同时满足：
+// 1) 存在 24h 内未违规(CLOSED_VIOLATION)、未被患者异议(OBJECTED)的破窗事件；
+// 2) 对应的 AUTH_EMG* 临时授权仍为 ACTIVE 且在有效期内（患者手动撤销即刻失效）；
+// 3) 不存在比该破窗事件更新（priv.CreatedAt.After(emg.CreatedAt)）的 SINGLE PRIVATE 隐私锁。
+func hasValidBreakGlassFollowup(doctorID, patientID, recordID uint64, activeAuths []model.Authorization, now time.Time) bool {
+	pastEmg, emgErr := repository.DefaultEmergencyRepository.FindRecentActiveEvent(doctorID, patientID, recordID, now.Add(-24*time.Hour))
+	if emgErr != nil || pastEmg == nil {
+		return false
+	}
+	hasActiveEmgAuth := false
+	for _, a := range activeAuths {
+		if !a.IsActiveAt(now) {
+			continue
+		}
+		if a.ScopeType == "SINGLE" && a.RecordID == recordID && a.AuthTargetType == "PRIVATE" {
+			if a.CreatedAt.After(pastEmg.CreatedAt) {
+				return false
+			}
+		}
+		if strings.HasPrefix(a.AuthNo, "AUTH_EMG") &&
+			a.AuthTargetType == "DOCTOR" &&
+			a.AuthTargetID == doctorID &&
+			a.RecordID == recordID {
+			hasActiveEmgAuth = true
+		}
+	}
+	return hasActiveEmgAuth
 }

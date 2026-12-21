@@ -161,6 +161,7 @@ export function useCrossRecordQuery(
   const selectedHospital = ref(0)
   const selectedDataType = ref('ALL')
   const searchKeyword = ref('')
+  const routePatientId = ref<number | undefined>(undefined)
   const results = ref<MedicalRecordRow[]>([])
   const loading = ref(false)
   const hasLoadedOnce = ref(false)
@@ -210,6 +211,23 @@ export function useCrossRecordQuery(
   }
 
   function initFromRouteQuery() {
+    const rawPid = Number(route.query.patient_id)
+    if (Number.isFinite(rawPid) && rawPid > 0) {
+      routePatientId.value = rawPid
+      selectedHospital.value = 0
+      searchKeyword.value = route.query.keyword ? String(route.query.keyword) : ''
+      if (route.query.patient_name) {
+        ElNotification({
+          title: '已精准定位目标患者',
+          message: `已按患者档案精准载入【${route.query.patient_name}】，正在检索全网既往就诊记录...`,
+          type: 'info',
+          duration: 4000
+        })
+      }
+      return
+    }
+
+    routePatientId.value = undefined
     if (route.query.id_card) {
       searchKeyword.value = String(route.query.id_card)
       selectedHospital.value = 0
@@ -223,6 +241,13 @@ export function useCrossRecordQuery(
       }
     } else if (route.query.keyword) {
       searchKeyword.value = String(route.query.keyword)
+    }
+  }
+
+  function clearRoutePatient(refetch = true) {
+    routePatientId.value = undefined
+    if (refetch) {
+      void searchCrossRecords()
     }
   }
 
@@ -299,6 +324,7 @@ export function useCrossRecordQuery(
     const currentDocId = auth.user?.id || 0
     const key = `${currentDocId}_${currentHospId}`
     const isUnfiltered =
+      !routePatientId.value &&
       selectedHospital.value === 0 &&
       selectedDataType.value === 'ALL' &&
       !searchKeyword.value.trim()
@@ -341,6 +367,9 @@ export function useCrossRecordQuery(
       const params: Record<string, unknown> = {
         keyword: searchKeyword.value,
         data_type: selectedDataType.value
+      }
+      if (routePatientId.value && routePatientId.value > 0) {
+        params.patient_id = routePatientId.value
       }
 
       if (scope === 'authorized') {
@@ -420,19 +449,24 @@ export function useCrossRecordQuery(
   watch(
     () => [
       route.params.scope,
+      route.query?.patient_id,
       route.query?.id_card,
       route.query?.keyword,
       route.query?.patient_name,
     ] as const,
-    ([nextScope, nextIdCard, nextKeyword], [prevScope, prevIdCard, prevKeyword]) => {
+    ([nextScope, nextPatientId, nextIdCard, nextKeyword], [prevScope, prevPatientId, prevIdCard, prevKeyword]) => {
       if (!isActiveRoute()) return
-      const queryChanged = nextIdCard !== prevIdCard || nextKeyword !== prevKeyword
+      const queryChanged =
+        nextPatientId !== prevPatientId ||
+        nextIdCard !== prevIdCard ||
+        nextKeyword !== prevKeyword
       const scopeChanged = nextScope !== prevScope
       if (queryChanged) {
         initFromRouteQuery()
       }
       if (scopeChanged || queryChanged) {
         const isFullUnfilteredAll =
+          !routePatientId.value &&
           currentScope.value === 'all' &&
           selectedHospital.value === 0 &&
           selectedDataType.value === 'ALL' &&
@@ -451,6 +485,7 @@ export function useCrossRecordQuery(
   // 首帧同步注水：无入场过渡门控且为无筛选状态时直接命中热缓存，彻底消除跨页面重新进入时的空表格白屏闪烁
   if (
     !options?.waitForEnterTransition &&
+    !routePatientId.value &&
     selectedHospital.value === 0 &&
     selectedDataType.value === 'ALL' &&
     !searchKeyword.value.trim()
@@ -465,6 +500,7 @@ export function useCrossRecordQuery(
   onMounted(() => {
     const enterGate = options?.waitForEnterTransition?.()
     const isFullUnfilteredAll =
+      !routePatientId.value &&
       currentScope.value === 'all' &&
       selectedHospital.value === 0 &&
       selectedDataType.value === 'ALL' &&
@@ -489,12 +525,14 @@ export function useCrossRecordQuery(
     selectedHospital,
     selectedDataType,
     searchKeyword,
+    routePatientId,
     results,
     loading,
     hasLoadedOnce,
     getParsedExam,
     getExamTableSummary,
     initFromRouteQuery,
+    clearRoutePatient,
     fetchStatsSummary,
     searchCrossRecords,
     refreshData,

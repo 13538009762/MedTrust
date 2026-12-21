@@ -121,18 +121,23 @@ ROLE_TOOL_ALLOWLIST: Dict[str, Set[str]] = {
         "tool_query_medical_records",
         "tool_query_authorizations",
         "tool_query_audit_logs",
+        "tool_query_emergency_events",
     },
     "doctor": {
         "tool_query_medical_records",
         "tool_verify_integrity",
         "tool_summarize_soap",
     },
+    # 医技角色（五角色模型）严格职责隔离：禁止调用任何临床 AI 检索/诊断工具（Fail-Closed）
+    "technician": set(),
     "supervisor": {
         "tool_query_audit_logs",
         "tool_verify_integrity",
+        "tool_query_emergency_events",
     },
     "admin": {
         "tool_query_audit_logs",
+        "tool_query_emergency_events",
     },
 }
 
@@ -292,6 +297,14 @@ def validate_risk_level(risk_level: str) -> str:
     """校验风险等级参数"""
     clean = risk_level.strip().upper()
     if clean in ("LOW", "MEDIUM", "HIGH"):
+        return clean
+    return ""
+
+
+def validate_emergency_status(status: str) -> str:
+    """校验紧急破窗事件状态筛选参数"""
+    clean = str(status or "").strip().upper()
+    if clean in ("PENDING_AUDIT", "UNDER_INVESTIGATION", "CLOSED_APPROVED", "CLOSED_VIOLATION"):
         return clean
     return ""
 
@@ -469,6 +482,18 @@ def _build_audit_trace(status_code: int) -> Dict[str, Any]:
     }
 
 
+def _build_emergency_events_trace(status_code: int) -> Dict[str, Any]:
+    return {
+        "tool": "query_emergency_events",
+        "endpoint": "GET /api/v1/supervisor/emergency-events",
+        "status_code": status_code,
+        "gate1_guard": "角色白名单 (监管员/管理员/患者本人) 核验通过 (HTTP 200)" if status_code == 200 else f"安全网关拦截 (HTTP {status_code})",
+        "gate2_semantic": "执行工具: query_emergency_events (急诊破窗事件与待审通知检索)",
+        "gate3_post_check": "已通过 Go 网关数据范围隔离核验（患者仅返回本人关联事件）" if status_code == 200 else "未放行，跳过",
+        "auth_check": "PASSED" if status_code == 200 else "INTERCEPTED_BY_GATEKEEPER",
+    }
+
+
 class ControlledMedicalTools:
     """受控医疗工具集类 (全程携带 JWT 转发 Go 网关，实施入参白名单校验并记录审计轨迹)"""
     def __init__(self, bearer_token: str, request_id: str = ""):
@@ -609,6 +634,27 @@ class ControlledMedicalTools:
         self.trace_logs.append(_build_audit_trace(status_code))
         return result
 
+    def query_emergency_events(self, status: str = "") -> Dict[str, Any]:
+        """受控工具6：查询急诊破窗访问事件与待审核通知（监管员/管理员/患者本人可用）"""
+        clean_status = validate_emergency_status(status)
+        params = {"status": clean_status} if clean_status else {}
+        try:
+            resp = self.session.get(
+                _backend_url("/supervisor/emergency-events"),
+                headers=self.headers,
+                params=params,
+                timeout=10,
+                allow_redirects=False,
+            )
+            result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
+            status_code = resp.status_code
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("query_emergency_events gateway error: %s", exc)
+            result = {"code": 502, "message": "Go 安全网关暂不可达"}
+            status_code = 502
+        self.trace_logs.append(_build_emergency_events_trace(status_code))
+        return result
+
 
 class AsyncControlledMedicalTools:
     """异步非阻塞受控医疗工具集（复用共享 httpx.AsyncClient 连接池，彻底消除线程池耗尽风险）"""
@@ -729,4 +775,24 @@ class AsyncControlledMedicalTools:
             result = {"code": 502, "message": "Go 安全网关暂不可达"}
             status_code = 502
         self.trace_logs.append(_build_audit_trace(status_code))
+        return result
+
+    async def query_emergency_events(self, status: str = "") -> Dict[str, Any]:
+        clean_status = validate_emergency_status(status)
+        params = {"status": clean_status} if clean_status else {}
+        try:
+            client = get_async_http_client()
+            resp = await client.get(
+                _backend_url("/supervisor/emergency-events"),
+                headers=self.headers,
+                params=params,
+                timeout=10.0,
+            )
+            result = resp.json() if resp.status_code == 200 else _parse_gateway_non_200(resp)
+            status_code = resp.status_code
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("async query_emergency_events gateway error: %s", exc)
+            result = {"code": 502, "message": "Go 安全网关暂不可达"}
+            status_code = 502
+        self.trace_logs.append(_build_emergency_events_trace(status_code))
         return result
