@@ -56,7 +56,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
   })
 
   // ── 通道与表单 ──
-  const accessChannel = ref<AccessChannel>('CONSENT')
+  const accessChannel = ref<AccessChannel>('PATIENT_KEY')
   const consentForm = ref<ConsentFormState>({
     purpose: '门诊专科联合随访评估与既往慢病复核，需调阅外院历史健康档案与用药史',
     scope_type: 'SINGLE',
@@ -156,7 +156,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
           riskDecisionState.value = 'PENDING_CONFIRM'
           riskDecisionReason.value = d.reason || '中风险调阅：需要患者在移动端确认知情同意或在现场输入专属密钥'
           riskDecisionReqNo.value = d.request_no || ''
-          accessChannel.value = 'CONSENT'
+          accessChannel.value = 'PATIENT_KEY'
         } else {
           riskDecisionState.value = 'REJECTED'
           riskDecisionReason.value = d.reason || '高风险调阅拦截：常规申请已阻断，若属生命垂危抢救场景可走破窗通道'
@@ -201,7 +201,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
           riskDecisionReason.value =
             err?.message || err?.response?.data?.message || '中风险调阅：需要患者在移动端确认知情同意或在现场输入专属密钥'
           riskDecisionReqNo.value = errData.request_no || ''
-          accessChannel.value = 'CONSENT'
+          accessChannel.value = 'PATIENT_KEY'
         } else {
           riskDecisionState.value = 'REJECTED'
           riskDecisionReason.value =
@@ -241,7 +241,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
     }
   }
 
-  /** 方式一：患者现场输入专属密钥即时解锁 */
+  /** 选项一：患者现场输入专属密钥即时解锁 */
   async function handleUnlockByKey() {
     if (unlockingByKey.value || !target.value) return
     const key = patientKey.value.trim()
@@ -288,7 +288,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
     }
   }
 
-  /** 方式二：向患者手机/个人端发起在线知情同意申请 */
+  /** 选项二：向患者手机/个人端发起在线知情同意申请 */
   async function submitConsentRequest() {
     if (submittingConsent.value || !target.value) return
     submittingConsent.value = true
@@ -322,7 +322,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
     }
   }
 
-  /** 选项二：Break-Glass 危重急救破窗放行 */
+  /** 选项三：Break-Glass 危重急救破窗放行 */
   async function submitBreakGlass() {
     if (submittingBG.value || !target.value) return
     if (bgForm.value.description.trim().length < 15) {

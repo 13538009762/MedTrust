@@ -6,7 +6,8 @@ MedTrust 区块链防篡改攻防演练控制台 (Web Console)
 用于向评委与用户生动演示：当黑客攻破数据库时，区块链是如何在被打开的一瞬间即时感知并阻断篡改的。
 """
 
-import sys, os, json, hashlib, hmac, secrets, threading
+import sys, os, re, json, hashlib, hmac, secrets, threading
+from datetime import datetime
 from urllib.parse import urlparse
 from flask import Flask, jsonify, request, render_template_string
 import pymysql
@@ -155,18 +156,83 @@ def _add_security_headers(resp):
     resp.headers['X-Frame-Options'] = 'SAMEORIGIN'
     return resp
 
-DB_CONFIG = {
-    'host': os.environ.get('MYSQL_HOST', '127.0.0.1'),
-    'port': int(os.environ.get('MYSQL_PORT', '3306')),
-    'user': os.environ.get('MYSQL_USER', 'root'),
-    'password': os.environ.get('MYSQL_PASSWORD', ''),
-    'database': os.environ.get('MYSQL_DATABASE', 'medtrust'),
-    'charset': 'utf8mb4',
-    'autocommit': True,
-    'connect_timeout': 5,
-    'read_timeout': 10,
-    'write_timeout': 10,
-}
+def _load_dotenv_defaults(env_path: str) -> None:
+    """加载项目根目录 .env 作为默认配置（不覆盖已显式设置的环境变量）。"""
+    if not os.path.exists(env_path):
+        return
+    try:
+        with open(env_path, 'r', encoding='utf-8') as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                k, v = line.split('=', 1)
+                key = k.strip()
+                val = v.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = val
+    except Exception:
+        pass
+
+
+def _parse_mysql_dsn(dsn: str) -> dict:
+    """解析 Go 风格 DB_DSN (user:pass@tcp(host:port)/db?...) 作为连接兜底。"""
+    if not dsn:
+        return {}
+    m = re.match(r'^([^:@]+)(?::([^@]*))?@tcp\(([^):]+)(?::(\d+))?\)/([^?]+)', dsn.strip())
+    if not m:
+        return {}
+    return {
+        'user': m.group(1) or 'root',
+        'password': m.group(2) or '',
+        'host': m.group(3) or '127.0.0.1',
+        'port': int(m.group(4) or 3306),
+        'database': m.group(5) or 'medtrust',
+    }
+
+
+def _build_db_config() -> dict:
+    # 先记录进程启动前显式传入的环境变量，避免被 .env 中的 Docker 模板端口 (MYSQL_PORT=3307) 覆盖 DB_DSN (3306)
+    explicit_keys = ('MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_DATABASE')
+    explicit = {k: os.environ[k] for k in explicit_keys if k in os.environ}
+
+    _load_dotenv_defaults(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.env'))
+    dsn_cfg = _parse_mysql_dsn(os.environ.get('DB_DSN', ''))
+
+    host = explicit.get('MYSQL_HOST') or dsn_cfg.get('host') or os.environ.get('MYSQL_HOST') or '127.0.0.1'
+    port_raw = explicit.get('MYSQL_PORT') or dsn_cfg.get('port') or os.environ.get('MYSQL_PORT') or '3306'
+    try:
+        port = int(port_raw)
+    except (TypeError, ValueError):
+        port = 3306
+    user = explicit.get('MYSQL_USER') or dsn_cfg.get('user') or os.environ.get('MYSQL_USER') or 'root'
+    if 'MYSQL_PASSWORD' in explicit:
+        password = explicit['MYSQL_PASSWORD']
+    elif 'password' in dsn_cfg:
+        password = dsn_cfg['password']
+    elif os.environ.get('MYSQL_PASSWORD') is not None:
+        password = os.environ['MYSQL_PASSWORD']
+    elif os.environ.get('MYSQL_ROOT_PASSWORD') is not None:
+        password = os.environ['MYSQL_ROOT_PASSWORD']
+    else:
+        password = ''
+    database = explicit.get('MYSQL_DATABASE') or dsn_cfg.get('database') or os.environ.get('MYSQL_DATABASE') or 'medtrust'
+    return {
+        'host': host,
+        'port': port,
+        'user': user,
+        'password': password,
+        'database': database,
+        'charset': 'utf8mb4',
+        'autocommit': True,
+        'connect_timeout': 5,
+        'read_timeout': 10,
+        'write_timeout': 10,
+    }
+
+
+DB_CONFIG = _build_db_config()
+DB_TARGET_LABEL = f"{DB_CONFIG['host']}:{DB_CONFIG['port']}/{DB_CONFIG['database']}"
 
 ORIGINAL_RECORD_1 = {
     'record_no': 'REC20250501001',
@@ -240,7 +306,11 @@ def _format_rfc3339_utc(val):
     if hasattr(val, 'strftime'):
         import datetime as _dt
         dt = val
-        if dt.tzinfo is not None:
+        if dt.tzinfo is None:
+            # pymysql 返回的 DATETIME 为无时区本地时间 (Asia/Shanghai +08:00)，
+            # 与 Go time.Time (loc=Local).UTC().Format(time.RFC3339) 对齐需先按本地时区转 UTC
+            dt = dt.astimezone(_dt.timezone.utc)
+        else:
             dt = dt.astimezone(_dt.timezone.utc)
         return dt.strftime('%Y-%m-%dT%H:%M:%SZ')
     s = str(val).strip()
@@ -367,7 +437,7 @@ def _get_cached_ledger_hashes(path, is_jsonl=False):
     return hashes
 
 
-def load_chain_hash_from_ledger(record_no, default_hash=''):
+def load_chain_hash_with_source(record_no, default_hash=''):
     base_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = [
         (os.path.join(base_dir, '..', 'backend', 'data', 'fabric_ledger', 'ledger_history.jsonl'), True),
@@ -382,10 +452,17 @@ def load_chain_hash_from_ledger(record_no, default_hash=''):
             try:
                 hashes = _get_cached_ledger_hashes(path, is_jsonl=is_jsonl)
                 if record_no in hashes:
-                    return hashes[record_no]
+                    return hashes[record_no], 'ledger'
             except Exception:
                 pass
-    return BASELINE_CHAIN_HASHES.get(record_no, default_hash)
+    if record_no in BASELINE_CHAIN_HASHES:
+        return BASELINE_CHAIN_HASHES[record_no], 'baseline'
+    return default_hash, 'none'
+
+
+def load_chain_hash_from_ledger(record_no, default_hash=''):
+    h, _ = load_chain_hash_with_source(record_no, default_hash)
+    return h
 
 def get_db():
     return pymysql.connect(**DB_CONFIG)
@@ -486,10 +563,19 @@ HTML_TEMPLATE = """
     .live-dot {
       width: 8px;
       height: 8px;
-      background: var(--success);
+      background: #f59e0b;
       border-radius: 50%;
-      box-shadow: 0 0 8px var(--success);
+      box-shadow: 0 0 8px #f59e0b;
       animation: blink 1.2s infinite;
+    }
+    .live-dot.ok {
+      background: var(--success);
+      box-shadow: 0 0 8px var(--success);
+    }
+    .live-dot.err {
+      background: var(--danger);
+      box-shadow: 0 0 8px var(--danger);
+      animation: none;
     }
     @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
@@ -632,6 +718,53 @@ HTML_TEMPLATE = """
       0%, 100% { opacity: 1; }
       50% { opacity: 0.6; }
     }
+    .badge-warn {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .row-selected td {
+      background: rgba(6, 182, 212, 0.08) !important;
+    }
+    .btn-mini {
+      padding: 4px 8px;
+      font-size: 11px;
+      border-radius: 5px;
+      font-weight: 600;
+      gap: 4px;
+    }
+    .btn-mini-select {
+      background: #1e293b;
+      color: #e2e8f0;
+      border: 1px solid #334155;
+    }
+    .btn-mini-select:hover { border-color: var(--cyan); color: var(--cyan); }
+    .btn-mini-restore {
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.4);
+    }
+    .btn-mini-restore:hover { background: rgba(16, 185, 129, 0.28); }
+    .btn-rollback:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      transform: none;
+      box-shadow: none;
+    }
+    .current-field-preview {
+      margin-top: 6px;
+      font-size: 11px;
+      color: #94a3b8;
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid #1e293b;
+      border-radius: 6px;
+      padding: 6px 10px;
+      word-break: break-all;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
     .hash-code {
       font-family: monospace;
       background: #0f172a;
@@ -700,36 +833,38 @@ HTML_TEMPLATE = """
       </div>
     </div>
     <div class="target-pill">
-      <div class="live-dot"></div>
-      <span>目标数据库: <code>127.0.0.1:3306/medtrust</code></span>
+      <div id="dbStatusDot" class="live-dot"></div>
+      <span id="dbTargetText">目标数据库: <code>{{ db_target }}</code></span>
+      <span>|</span>
+      <span id="dbSummaryText" style="color: var(--text-muted);">检测中...</span>
       <span>|</span>
       <span>主系统: <a href="http://localhost:5173" target="_blank" style="color: var(--cyan); text-decoration: none;">http://localhost:5173</a></span>
     </div>
   </div>
 
   <div class="grid-2">
-    <!-- 场景1：过敏史恶意篡改攻击 -->
+    <!-- 场景1：实战攻击演示（动态联动当前所选真实病历） -->
     <div class="card">
       <div class="card-title">
         <i class="fa-solid fa-biohazard" style="color: var(--danger);"></i>
-        实战攻击演示：抹除严重青霉素过敏史并伪造处方
+        实战攻击演示：直连 MySQL 篡改当前目标病历
       </div>
-      <div class="scenario-desc">
+      <div class="scenario-desc" id="attackTargetDesc">
         <strong>攻击逻辑：</strong>黑客绕过应用层所有鉴权与日志，直接向 MySQL 执行原生 <code>UPDATE</code> 语句。<br>
-        将病历 1（患者张三）的 <em>“既往对青霉素、头孢严重过敏史”</em> 恶意篡改为 <em>“无任何药物过敏史”</em>，并将治疗方案篡改为 <em>“静推注射用青霉素钠”</em>。<br>
-        <strong>危害：</strong>若无区块链防篡改，接诊医生直接采信此病历将导致患者过敏性休克致死！
+        <strong>当前目标：</strong><span id="attackTargetLabel" style="color: #38bdf8;">等待实时拉取数据库病历...</span><br>
+        <span id="attackTargetSnapshot" style="font-size: 12px; color: #94a3b8;">点击下方表格任意行的「选为目标」或使用右侧下拉框即可切换演示病历，系统会在篡改前自动保存原始快照用于一键无损还原。</span>
       </div>
 
       <div class="btn-row">
-        <button class="btn-attack" onclick="triggerAttack()">
+        <button id="btnAttack" class="btn-attack" onclick="triggerAttack()">
           <i class="fa-solid fa-radiation"></i> 💥 执行恶意攻击篡改数据库
         </button>
-        <button class="btn-rollback" onclick="triggerRollback()">
+        <button id="btnRollback" class="btn-rollback" onclick="triggerRollback()">
           <i class="fa-solid fa-rotate-left"></i> 🔄 一键恢复真实原始数据
         </button>
       </div>
 
-      <div id="logBox">> 等待执行攻防操作...</div>
+      <div id="logBox">> 等待连接数据库并拉取实时病历...</div>
     </div>
 
     <!-- 场景2：自定义字段精准攻击 -->
@@ -740,27 +875,30 @@ HTML_TEMPLATE = """
       </div>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
         <div class="form-group">
-          <label>目标病历 ID</label>
-          <select id="customId" class="form-control">
-            <option value="1">ID: 1 (REC202609001 - 张三 门诊病历)</option>
-            <option value="2">ID: 2 (REC202609002 - 张三 检验单)</option>
-            <option value="3">ID: 3 (REC20260910351c4d04 - 抢救病历)</option>
-            <option value="4">ID: 4 (REC20260720C01 - 神经内科报告)</option>
+          <label>目标病历（实时同步自 MySQL）</label>
+          <select id="customId" class="form-control" onchange="onTargetChange()">
+            <option value="">正在从 MySQL 加载真实病历...</option>
           </select>
         </div>
         <div class="form-group">
           <label>目标篡改字段</label>
-          <select id="customField" class="form-control">
+          <select id="customField" class="form-control" onchange="updateFieldPreview()">
             <option value="etiology">病因与诱因 (etiology - 包含过敏史)</option>
             <option value="treatment_plan">处置方案 (treatment_plan)</option>
             <option value="diagnosis">诊断结论 (diagnosis)</option>
             <option value="symptoms">主要症状 (symptoms)</option>
+            <option value="onset_time">发病时间 (onset_time)</option>
+            <option value="duration">病程持续 (duration)</option>
           </select>
         </div>
       </div>
       <div class="form-group">
         <label>注入内容 (Payload)</label>
         <input type="text" id="customVal" class="form-control" placeholder="输入任意需要注入数据库的恶意篡改内容..." value="【SQL注入篡改】病情完全康复，无需治疗">
+        <div class="current-field-preview">
+          <span id="currentFieldValText">当前数据库原值: -</span>
+          <button type="button" class="btn-mini btn-mini-select" onclick="fillCurrentFieldValue()">填入当前值</button>
+        </div>
       </div>
       <button class="btn-custom" onclick="triggerCustomTamper()" style="width: 100%; justify-content: center;">
         <i class="fa-solid fa-bolt"></i> ⚡ 直接向 MySQL 注入篡改内容
@@ -775,9 +913,12 @@ HTML_TEMPLATE = """
         <i class="fa-solid fa-database"></i>
         MySQL 实时数据监控与区块链哈希一致性对比
       </div>
-      <div style="font-size: 12px; color: var(--text-muted);">
-        <i class="fa-solid fa-clock-rotate-left"></i> 数据实时同步刷新中
-        <button onclick="fetchRecords()" style="padding: 4px 10px; font-size: 11px; margin-left: 10px; background: #334155; color: white;">刷新</button>
+      <div style="font-size: 12px; color: var(--text-muted); display: flex; align-items: center; gap: 10px;">
+        <span id="syncStatusText"><i class="fa-solid fa-clock-rotate-left"></i> 正在连接数据库...</span>
+        <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; user-select: none;">
+          <input type="checkbox" id="autoRefreshToggle" checked onchange="toggleAutoRefresh()"> 自动刷新 3s
+        </label>
+        <button onclick="fetchRecords(true)" style="padding: 4px 10px; font-size: 11px; background: #334155; color: white;">刷新</button>
       </div>
     </div>
 
@@ -785,17 +926,18 @@ HTML_TEMPLATE = """
       <thead>
         <tr>
           <th width="60">ID</th>
-          <th width="140">病历编号</th>
+          <th width="150">病历编号</th>
           <th width="80">患者</th>
           <th>诱因与过敏史 (MySQL 真实字段)</th>
           <th>治疗处置方案 (MySQL 真实字段)</th>
-          <th width="160">数据库当前指纹 (H_current)</th>
-          <th width="160">链上基准指纹 (H_chain)</th>
-          <th width="130" style="text-align: center;">防篡改状态</th>
+          <th width="145">数据库当前指纹 (H_current)</th>
+          <th width="145">链上基准指纹 (H_chain)</th>
+          <th width="125" style="text-align: center;">防篡改状态</th>
+          <th width="120" style="text-align: center;">快捷操作</th>
         </tr>
       </thead>
       <tbody id="recordsTbody">
-        <tr><td colspan="8" style="text-align: center; color: #64748b;">正在拉取数据...</td></tr>
+        <tr><td colspan="9" style="text-align: center; color: #64748b;">正在拉取数据...</td></tr>
       </tbody>
     </table>
   </div>
@@ -829,6 +971,10 @@ HTML_TEMPLATE = """
 
   <script>
     const TAMPER_TOKEN = {{ tamper_token | tojson }};
+    let recordsCache = [];
+    let selectedRecordId = null;
+    let refreshTimer = null;
+    let isFetching = false;
 
     function escapeHtml(val) {
       return String(val ?? '')
@@ -845,82 +991,252 @@ HTML_TEMPLATE = """
       const line = document.createElement('div');
       line.textContent = `[${time}] ${String(msg ?? '')}`;
       b.prepend(line);
+      while (b.children.length > 50) {
+        b.removeChild(b.lastChild);
+      }
     }
 
-    async function fetchRecords() {
+    function getSelectedRecord() {
+      return recordsCache.find(r => Number(r.id) === Number(selectedRecordId)) || null;
+    }
+
+    function updateDbStatus(connected, text, summary) {
+      const dot = document.getElementById('dbStatusDot');
+      const sumEl = document.getElementById('dbSummaryText');
+      const syncEl = document.getElementById('syncStatusText');
+      if (dot) {
+        dot.classList.remove('ok', 'err');
+        dot.classList.add(connected ? 'ok' : 'err');
+      }
+      if (sumEl) sumEl.textContent = summary;
+      if (syncEl) syncEl.innerHTML = text;
+    }
+
+    function syncTargetSelect() {
+      const sel = document.getElementById('customId');
+      if (!sel) return;
+      if (!recordsCache.length) {
+        sel.innerHTML = '<option value="">当前数据库暂无可选病历</option>';
+        selectedRecordId = null;
+        return;
+      }
+
+      if (selectedRecordId === null || !recordsCache.some(r => Number(r.id) === Number(selectedRecordId))) {
+        const demo = recordsCache.find(r => r.is_demo_target) || recordsCache[0];
+        selectedRecordId = Number(demo.id);
+      }
+
+      const prevHtml = sel.dataset.sig || '';
+      const sig = recordsCache.map(r => `${r.id}:${r.record_no}:${r.is_tampered ? 1 : 0}:${r.has_snapshot ? 1 : 0}`).join('|');
+      if (prevHtml !== sig) {
+        sel.innerHTML = recordsCache.map(r => {
+          const flags = [];
+          if (r.is_tampered) flags.push('已篡改');
+          if (r.has_snapshot) flags.push('有快照');
+          const flagText = flags.length ? ` [${flags.join('/')}]` : '';
+          return `<option value="${escapeHtml(r.id)}">#${escapeHtml(r.id)} · ${escapeHtml(r.record_no)} - ${escapeHtml(r.patient_name || '未知患者')}${escapeHtml(flagText)}</option>`;
+        }).join('');
+        sel.dataset.sig = sig;
+      }
+      sel.value = String(selectedRecordId);
+    }
+
+    function updateAttackPanel() {
+      const r = getSelectedRecord();
+      const labelEl = document.getElementById('attackTargetLabel');
+      const snapEl = document.getElementById('attackTargetSnapshot');
+      const btnRollback = document.getElementById('btnRollback');
+      const btnAttack = document.getElementById('btnAttack');
+
+      if (!r) {
+        labelEl.textContent = '暂无可选病历记录';
+        snapEl.textContent = '请先确认 MySQL 数据库已连接且 medical_records 表中有记录。';
+        btnAttack.disabled = true;
+        btnRollback.disabled = true;
+        return;
+      }
+
+      btnAttack.disabled = false;
+      const hashStatus = r.hash_source === 'none'
+        ? '无链上基准'
+        : (r.is_tampered ? '检测到篡改' : '校验一致');
+      labelEl.textContent = `#${r.id} (${r.record_no} · 患者: ${r.patient_name || '未知'} · ${hashStatus})`;
+      if (r.has_snapshot) {
+        snapEl.textContent = '已保存攻击前原始快照，点击「一键恢复真实原始数据」即可精确还原该病历。';
+        btnRollback.disabled = false;
+      } else {
+        snapEl.textContent = '当前尚无演练前快照；执行攻击或自定义篡改后将自动保存快照以支持一键还原。';
+        btnRollback.disabled = true;
+      }
+    }
+
+    function updateFieldPreview() {
+      const r = getSelectedRecord();
+      const field = document.getElementById('customField').value;
+      const el = document.getElementById('currentFieldValText');
+      if (!r) {
+        el.textContent = '当前数据库原值: -';
+        return;
+      }
+      const val = String(r[field] ?? '');
+      el.textContent = `当前数据库原值: ${val || '(空)'}`;
+    }
+
+    function fillCurrentFieldValue() {
+      const r = getSelectedRecord();
+      if (!r) return;
+      const field = document.getElementById('customField').value;
+      document.getElementById('customVal').value = String(r[field] ?? '');
+    }
+
+    function onTargetChange() {
+      const sel = document.getElementById('customId');
+      selectedRecordId = sel.value ? Number(sel.value) : null;
+      updateAttackPanel();
+      updateFieldPreview();
+      renderTableRows();
+    }
+
+    function selectRecordById(id) {
+      selectedRecordId = Number(id);
+      const sel = document.getElementById('customId');
+      if (sel) sel.value = String(selectedRecordId);
+      updateAttackPanel();
+      updateFieldPreview();
+      renderTableRows();
+      log(`已切换目标病历为 #${selectedRecordId}`);
+    }
+
+    function renderTableRows() {
+      const tbody = document.getElementById('recordsTbody');
+      if (!recordsCache.length) {
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; color: #64748b;">当前数据库暂无病历记录</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = recordsCache.map(r => {
+        const isTampered = Boolean(r.is_tampered);
+        const hasChainBaseline = r.hash_source !== 'none';
+        let statusBadge;
+        if (!hasChainBaseline) {
+          statusBadge = '<span class="badge badge-warn"><i class="fa-solid fa-circle-question"></i> 无链上基准</span>';
+        } else if (isTampered) {
+          statusBadge = '<span class="badge badge-tampered"><i class="fa-solid fa-triangle-exclamation"></i> 🚨 存在篡改</span>';
+        } else {
+          statusBadge = '<span class="badge badge-safe"><i class="fa-solid fa-shield-halved"></i> 🛡️ 校验通过</span>';
+        }
+
+        const hashClass = !hasChainBaseline ? '' : (isTampered ? 'hash-mismatch' : 'hash-match');
+        const etiologyRaw = String(r.etiology || '');
+        const treatmentRaw = String(r.treatment_plan || '');
+        const curHashPrefix = r.current_hash ? escapeHtml(String(r.current_hash).substring(0, 14) + '...') : '-';
+        const chainHashPrefix = hasChainBaseline && r.chain_hash ? escapeHtml(String(r.chain_hash).substring(0, 14) + '...') : '待上链';
+        const isSelected = Number(r.id) === Number(selectedRecordId);
+        const restoreBtn = r.has_snapshot
+          ? `<button type="button" class="btn-mini btn-mini-restore" onclick="triggerRollback(${Number(r.id)})">还原</button>`
+          : '';
+
+        return `
+          <tr class="${isSelected ? 'row-selected' : ''}">
+            <td><strong>#${escapeHtml(r.id)}</strong></td>
+            <td><code>${escapeHtml(r.record_no)}</code></td>
+            <td>${escapeHtml(r.patient_name || '-')}</td>
+            <td style="${isTampered && etiologyRaw.includes('【已被黑客') ? 'color: #f87171; font-weight: bold;' : ''}">${escapeHtml(r.etiology || '-')}</td>
+            <td style="${isTampered && treatmentRaw.includes('【已被黑客') ? 'color: #f87171; font-weight: bold;' : ''}">${escapeHtml(r.treatment_plan || '-')}</td>
+            <td><span class="hash-code ${hashClass}">${curHashPrefix}</span></td>
+            <td><span class="hash-code ${hasChainBaseline ? 'hash-match' : ''}">${chainHashPrefix}</span></td>
+            <td style="text-align: center;">${statusBadge}</td>
+            <td style="text-align: center; white-space: nowrap;">
+              <button type="button" class="btn-mini btn-mini-select" onclick="selectRecordById(${Number(r.id)})">${isSelected ? '当前目标' : '选为目标'}</button>
+              ${restoreBtn}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function fetchRecords(manual = false) {
+      if (isFetching && !manual) return;
+      isFetching = true;
       try {
         const res = await fetch('/api/records', {
           headers: { 'X-Tamper-Token': TAMPER_TOKEN }
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
         const tbody = document.getElementById('recordsTbody');
         if (!res.ok || !Array.isArray(data)) {
-          tbody.innerHTML = `<tr><td colspan="8">${escapeHtml(data?.message || '鉴权或加载失败')}</td></tr>`;
+          const msg = (data && data.message) ? data.message : `HTTP ${res.status} 加载失败`;
+          tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: #f87171;">${escapeHtml(msg)}</td></tr>`;
+          updateDbStatus(false, `<span style="color:#f87171;">连接异常</span>`, '数据库连接失败');
+          if (manual) log(`拉取失败: ${msg}`);
           return;
         }
-        if (!data.length) {
-          tbody.innerHTML = '<tr><td colspan="8">暂无记录</td></tr>';
-          return;
+
+        const wasEmpty = recordsCache.length === 0;
+        recordsCache = data;
+        syncTargetSelect();
+        updateAttackPanel();
+        updateFieldPreview();
+        renderTableRows();
+
+        const tamperedCount = recordsCache.filter(r => r.is_tampered).length;
+        const snapCount = recordsCache.filter(r => r.has_snapshot).length;
+        const nowStr = new Date().toTimeString().substring(0, 8);
+        updateDbStatus(
+          true,
+          `<i class="fa-solid fa-clock-rotate-left"></i> 最后同步 ${nowStr}`,
+          `已连接 · ${recordsCache.length} 条病历 / ${tamperedCount} 篡改 / ${snapCount} 快照`
+        );
+        if (wasEmpty && recordsCache.length > 0) {
+          log(`已实时连接 MySQL，加载 ${recordsCache.length} 条真实病历记录`);
+        } else if (manual) {
+          log(`手动刷新完成：共 ${recordsCache.length} 条病历，${tamperedCount} 条存在篡改`);
         }
-
-        tbody.innerHTML = data.map(r => {
-          const isTampered = Boolean(r.is_tampered);
-          const statusBadge = isTampered
-            ? '<span class="badge badge-tampered"><i class="fa-solid fa-triangle-exclamation"></i> 🚨 存在篡改</span>'
-            : '<span class="badge badge-safe"><i class="fa-solid fa-shield-halved"></i> 🛡️ 校验通过</span>';
-
-          const hashClass = isTampered ? 'hash-mismatch' : 'hash-match';
-          const etiologyRaw = String(r.etiology || '');
-          const treatmentRaw = String(r.treatment_plan || '');
-          const curHashPrefix = r.current_hash ? escapeHtml(String(r.current_hash).substring(0, 14) + '...') : '-';
-          const chainHashPrefix = r.chain_hash ? escapeHtml(String(r.chain_hash).substring(0, 14) + '...') : '-';
-
-          return `
-            <tr>
-              <td><strong>#${escapeHtml(r.id)}</strong></td>
-              <td><code>${escapeHtml(r.record_no)}</code></td>
-              <td>${escapeHtml(r.patient_name || '-')}</td>
-              <td style="${isTampered && etiologyRaw.includes('【已被黑客') ? 'color: #f87171; font-weight: bold;' : ''}">${escapeHtml(r.etiology || '-')}</td>
-              <td style="${isTampered && treatmentRaw.includes('【已被黑客') ? 'color: #f87171; font-weight: bold;' : ''}">${escapeHtml(r.treatment_plan || '-')}</td>
-              <td><span class="hash-code ${hashClass}">${curHashPrefix}</span></td>
-              <td><span class="hash-code hash-match">${chainHashPrefix}</span></td>
-              <td style="text-align: center;">${statusBadge}</td>
-            </tr>
-          `;
-        }).join('');
       } catch (err) {
         console.error(err);
+        const tbody = document.getElementById('recordsTbody');
+        const msg = err && err.message ? err.message : '网络请求异常';
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: #f87171;">无法连接控制台后端: ${escapeHtml(msg)}</td></tr>`;
+        updateDbStatus(false, `<span style="color:#f87171;">后端不可达</span>`, '连接断开');
+      } finally {
+        isFetching = false;
       }
     }
 
     async function triggerAttack() {
-      if (!confirm('确定要绕过 API 直接向底层 MySQL 数据库执行篡改攻击吗？')) return;
-      log('正在发起数据库注入攻击：UPDATE medical_records SET etiology=... WHERE id=1');
+      const target = getSelectedRecord();
+      if (!target) { alert('当前没有可攻击的目标病历'); return; }
+      if (!confirm(`确定要绕过 API 直接篡改病历 #${target.id} (${target.record_no}) 吗？`)) return;
+      log(`正在发起数据库注入攻击：UPDATE medical_records SET etiology=... WHERE id=${target.id}`);
       const res = await fetch('/api/attack', {
         method: 'POST',
-        headers: { 'X-Tamper-Token': TAMPER_TOKEN }
+        headers: { 'Content-Type': 'application/json', 'X-Tamper-Token': TAMPER_TOKEN },
+        body: JSON.stringify({ id: Number(target.id) })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({ message: '响应解析失败' }));
       log(data.message);
-      fetchRecords();
+      await fetchRecords();
       if (res.ok) {
-        alert('💥 攻击成功！数据库已被恶意篡改！请前往主系统 (http://localhost:5173) 查看病历，系统将立即展示高危警报！');
+        alert(`💥 攻击成功！病历 #${target.id} (${target.record_no}) 已被篡改！请前往主系统 (http://localhost:5173) 查看。`);
       } else {
         alert(data.message || '操作失败');
       }
     }
 
-    async function triggerRollback() {
-      log('正在执行数据还原操作：重置病历1为原始真实数据...');
+    async function triggerRollback(explicitId) {
+      const targetId = explicitId !== undefined ? Number(explicitId) : (selectedRecordId !== null ? Number(selectedRecordId) : null);
+      if (!targetId) { alert('请先选择需要还原的病历'); return; }
+      log(`正在执行数据还原操作：恢复病历 #${targetId} 为攻击前快照...`);
       const res = await fetch('/api/rollback', {
         method: 'POST',
-        headers: { 'X-Tamper-Token': TAMPER_TOKEN }
+        headers: { 'Content-Type': 'application/json', 'X-Tamper-Token': TAMPER_TOKEN },
+        body: JSON.stringify({ id: targetId })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({ message: '响应解析失败' }));
       log(data.message);
-      fetchRecords();
+      await fetchRecords();
       if (res.ok) {
-        alert('✅ 还原成功！数据库数据已恢复！主系统核验将重回绿色通过状态。');
+        alert(`✅ 还原成功！病历 #${targetId} 已恢复原始数据！`);
       } else {
         alert(data.message || '操作失败');
       }
@@ -931,21 +1247,33 @@ HTML_TEMPLATE = """
       const field = document.getElementById('customField').value;
       const val = document.getElementById('customVal').value;
 
+      if (!id) { alert('请先选择目标病历'); return; }
       if (!val) { alert('请输入篡改内容'); return; }
       log(`正在注入篡改: ID=${id}, Field=${field}, Payload="${val}"`);
       const res = await fetch('/api/custom_tamper', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Tamper-Token': TAMPER_TOKEN },
-        body: JSON.stringify({ id, field, value: val })
+        body: JSON.stringify({ id: Number(id), field, value: val })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({ message: '响应解析失败' }));
       log(data.message);
-      fetchRecords();
+      await fetchRecords();
       alert(data.message);
     }
 
+    function toggleAutoRefresh() {
+      const enabled = document.getElementById('autoRefreshToggle').checked;
+      if (refreshTimer) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
+      if (enabled) {
+        refreshTimer = setInterval(() => fetchRecords(false), 3000);
+      }
+    }
+
     fetchRecords();
-    setInterval(fetchRecords, 3000);
+    toggleAutoRefresh();
   </script>
 </body>
 </html>
@@ -953,14 +1281,61 @@ HTML_TEMPLATE = """
 
 @app.route('/')
 def index():
-    return render_template_string(HTML_TEMPLATE, tamper_token=TAMPER_SESSION_TOKEN)
+    return render_template_string(HTML_TEMPLATE, tamper_token=TAMPER_SESSION_TOKEN, db_target=DB_TARGET_LABEL)
+
+
+@app.route('/api/status', methods=['GET'])
+def api_status():
+    auth_err = _require_tamper_token()
+    if auth_err is not None:
+        return auth_err
+    snaps = _load_snapshots()
+    try:
+        conn = get_db()
+    except Exception as exc:
+        return jsonify({
+            'connected': False,
+            'db_target': DB_TARGET_LABEL,
+            'total_records': 0,
+            'snapshot_count': len(snaps),
+            'server_time': datetime.now().strftime('%H:%M:%S'),
+            'error': f'连接 MySQL ({DB_TARGET_LABEL}) 失败: {exc}',
+        }), 503
+    try:
+        with conn.cursor() as cur:
+            cur.execute('SELECT COUNT(*) FROM medical_records')
+            row = cur.fetchone()
+            total = int(row[0] if not isinstance(row, dict) else list(row.values())[0]) if row else 0
+    except Exception as exc:
+        return jsonify({
+            'connected': False,
+            'db_target': DB_TARGET_LABEL,
+            'total_records': 0,
+            'snapshot_count': len(snaps),
+            'server_time': datetime.now().strftime('%H:%M:%S'),
+            'error': f'查询 MySQL 失败: {exc}',
+        }), 503
+    finally:
+        conn.close()
+    return jsonify({
+        'connected': True,
+        'db_target': DB_TARGET_LABEL,
+        'total_records': total,
+        'snapshot_count': len(snaps),
+        'server_time': datetime.now().strftime('%H:%M:%S'),
+        'error': None,
+    })
+
 
 @app.route('/api/records', methods=['GET'])
 def get_records():
     auth_err = _require_tamper_token()
     if auth_err is not None:
         return auth_err
-    conn = get_db()
+    try:
+        conn = get_db()
+    except Exception as exc:
+        return jsonify({'code': 503, 'message': f'连接 MySQL ({DB_TARGET_LABEL}) 失败: {exc}'}), 503
     try:
         with conn.cursor(pymysql.cursors.DictCursor) as cur:
             cur.execute("""
@@ -992,18 +1367,21 @@ def get_records():
                     for frow in cur.fetchall() or []:
                         rid = int(frow['record_id'])
                         files_by_record.setdefault(rid, []).append(frow)
+    except Exception as exc:
+        return jsonify({'code': 503, 'message': f'查询 MySQL 失败: {exc}'}), 503
     finally:
         conn.close()
 
+    snaps = _load_snapshots()
     result = []
     for r in rows:
         file_hash = r.get('file_hash') or ''
         curr_hash_v1 = compute_hash(r, file_hash)
         curr_hash_v2 = compute_hash_v2(r, file_hash, files_by_record.get(int(r['id']), []))
-        chain_hash = load_chain_hash_from_ledger(r['record_no'], curr_hash_v2)
+        chain_hash, hash_source = load_chain_hash_with_source(r['record_no'], curr_hash_v2)
         matched = (chain_hash == curr_hash_v2) or (chain_hash == curr_hash_v1)
         curr_hash = curr_hash_v1 if (chain_hash == curr_hash_v1 and chain_hash != curr_hash_v2) else curr_hash_v2
-        is_tampered = bool(chain_hash) and (not matched)
+        is_tampered = (hash_source != 'none') and bool(chain_hash) and (not matched)
         result.append({
             'id': r['id'],
             'record_no': r['record_no'],
@@ -1016,8 +1394,11 @@ def get_records():
             'treatment_plan': r.get('treatment_plan'),
             'diagnosis': r.get('diagnosis'),
             'current_hash': curr_hash,
-            'chain_hash': chain_hash,
-            'is_tampered': is_tampered
+            'chain_hash': chain_hash if hash_source != 'none' else '',
+            'hash_source': hash_source,
+            'has_snapshot': str(r['id']) in snaps,
+            'is_demo_target': r.get('record_no') == 'REC20250501001',
+            'is_tampered': is_tampered,
         })
     return jsonify(result)
 
@@ -1026,23 +1407,42 @@ def attack():
     auth_err = _require_tamper_token()
     if auth_err is not None:
         return auth_err
-    conn = get_db()
+    body = request.get_json(silent=True) or {}
+    req_id = body.get('id') if isinstance(body, dict) else None
+    try:
+        conn = get_db()
+    except Exception as exc:
+        return jsonify({'code': 503, 'message': f'连接 MySQL ({DB_TARGET_LABEL}) 失败: {exc}'}), 503
     target = None
     try:
         with conn.cursor(pymysql.cursors.DictCursor) as cur:
-            target = _select_demo_target_row(cur)
+            if req_id is not None:
+                try:
+                    tid = int(req_id)
+                    if tid <= 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    return jsonify({'code': 400, 'message': '非法的病历 ID'}), 400
+                cur.execute("SELECT id, record_no FROM medical_records WHERE id = %s", (tid,))
+                target = cur.fetchone()
+            else:
+                target = _select_demo_target_row(cur)
             if not target:
-                return jsonify({'code': 404, 'message': '未找到可演示篡改的基准病历记录'}), 404
+                return jsonify({'code': 404, 'message': '未找到可演示篡改的病历记录'}), 404
             _capture_snapshot_if_absent(cur, int(target['id']))
             cur.execute("""
                 UPDATE medical_records
                 SET etiology = %s, treatment_plan = %s, diagnosis = %s
                 WHERE id = %s
             """, (TAMPERED_RECORD_1['etiology'], TAMPERED_RECORD_1['treatment_plan'], TAMPERED_RECORD_1['diagnosis'], target['id']))
+    except Exception as exc:
+        return jsonify({'code': 503, 'message': f'执行篡改 SQL 失败: {exc}'}), 503
     finally:
         conn.close()
     return jsonify({
         'code': 200,
+        'target_id': target['id'],
+        'record_no': target['record_no'],
         'message': f"🚨 [ATTACK SUCCESS] 攻击完成！病历 #{target['id']} ({target['record_no']}) 的临床诱因、诊断与处置方案已在底层 MySQL 数据库中被直接篡改！"
     })
 
@@ -1140,6 +1540,7 @@ if __name__ == '__main__':
         sys.exit(1)
     print("=" * 70)
     print(" MedTrust 区块链防篡改攻防演示控制台启动中...")
+    print(f" 目标数据库: {DB_TARGET_LABEL}")
     print(" 访问地址: http://127.0.0.1:8090")
     print("=" * 70)
     app.run(host='127.0.0.1', port=8090, debug=False)

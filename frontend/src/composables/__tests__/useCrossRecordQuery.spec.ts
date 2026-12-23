@@ -531,4 +531,69 @@ describe('useCrossRecordQuery transition & lifecycle optimization', () => {
 
     hooks.unmounted.forEach((fn) => fn())
   })
+
+  it('keeps appliedKeyword in sync with fetched results and debounces typing without leaking stale records', async () => {
+    const route = createMockRoute('all')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    vi.clearAllMocks()
+
+    const zhangSanRows = [
+      { id: 101, record_no: 'REC_ZS_1', patient_name: '张三', hospital_id: 1, doctor_id: 1, has_access: true, data_type: 'REPORT' },
+    ]
+    listRecordsApiMock.mockResolvedValue({ code: 200, data: zhangSanRows })
+
+    // Typing "张三" must NOT immediately flip appliedKeyword while stale unfiltered results are still rendered
+    q.searchKeyword.value = '张三'
+    await nextTick()
+    expect(q.appliedKeyword.value).toBe('')
+    expect(listRecordsApiMock).not.toHaveBeenCalled()
+
+    // After 300ms debounce, auto-search fires and updates appliedKeyword atomically with results
+    vi.advanceTimersByTime(300)
+    await flushMicrotasks()
+    expect(listRecordsApiMock).toHaveBeenCalledTimes(1)
+    expect(listRecordsApiMock).toHaveBeenCalledWith(expect.objectContaining({ keyword: '张三' }))
+    expect(q.appliedKeyword.value).toBe('张三')
+    expect(q.results.value.map((r) => r.patient_name)).toEqual(['张三'])
+
+    // Clearing input back to '' triggers debounced reload and resets appliedKeyword
+    vi.clearAllMocks()
+    listRecordsApiMock.mockResolvedValue({ code: 200, data: sampleRecords })
+    q.searchKeyword.value = ''
+    await nextTick()
+    expect(q.appliedKeyword.value).toBe('张三')
+    vi.advanceTimersByTime(300)
+    await flushMicrotasks()
+    expect(listRecordsApiMock).toHaveBeenCalledWith(expect.objectContaining({ keyword: '' }))
+    expect(q.appliedKeyword.value).toBe('')
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('cancels pending keyword debounce when user immediately submits via Enter or button', async () => {
+    const route = createMockRoute('all')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    vi.clearAllMocks()
+
+    listRecordsApiMock.mockResolvedValue({ code: 200, data: sampleRecords })
+    q.searchKeyword.value = '  张三  '
+    await nextTick()
+    await q.searchCrossRecords()
+    vi.advanceTimersByTime(400)
+    await flushMicrotasks()
+
+    expect(listRecordsApiMock).toHaveBeenCalledTimes(1)
+    expect(listRecordsApiMock).toHaveBeenCalledWith(expect.objectContaining({ keyword: '张三' }))
+    expect(q.appliedKeyword.value).toBe('张三')
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
 })

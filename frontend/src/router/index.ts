@@ -31,6 +31,7 @@ const router = createRouter({
 
         // 管理员控制台
         { path: 'admin/users', name: 'admin-users', meta: { roles: ['admin'] }, component: () => import('../views/admin/UserManagementView.vue') },
+        { path: 'admin/account-requests', name: 'admin-account-requests', meta: { roles: ['admin'] }, component: () => import('../views/admin/AccountApprovalView.vue') },
         { path: 'admin/hospitals', name: 'admin-hospitals', meta: { roles: ['admin'] }, component: () => import('../views/admin/HospitalManagementView.vue') },
 
         // 监管审计看板（存证监控大屏后端同步授权 admin 查阅）

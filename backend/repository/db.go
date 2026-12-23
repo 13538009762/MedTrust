@@ -83,10 +83,15 @@ func IsRecordNotFound(err error) bool {
 	return errors.Is(err, gorm.ErrRecordNotFound)
 }
 
-// escapeLikePattern 转义 SQL LIKE 通配符 (\, %, _)，防止恶意通配输入导致全表慢查询或越界匹配
-func escapeLikePattern(s string) string {
+// EscapeLikePattern 转义 SQL LIKE 通配符 (\, %, _)，防止恶意通配输入导致全表慢查询或越界匹配
+func EscapeLikePattern(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
+}
+
+// escapeLikePattern 保留包内别名，统一委托至 EscapeLikePattern
+func escapeLikePattern(s string) string {
+	return EscapeLikePattern(s)
 }
 
 // ensureDSNTimeouts 为 MySQL DSN 补充默认连接/读写超时参数（仅补充缺失项），防止慢查询无限阻塞连接池
@@ -184,6 +189,7 @@ func InitDB() (*gorm.DB, error) {
 		&model.RiskRecord{},
 		&model.BlockchainTransaction{},
 		&model.ConsistencyTask{},
+		&model.AccountChangeRequest{},
 	)
 	if err != nil {
 		log.Printf("[DB] AutoMigrate warning: %v", err)

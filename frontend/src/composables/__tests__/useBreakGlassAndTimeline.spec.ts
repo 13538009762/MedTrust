@@ -133,7 +133,7 @@ describe('useBreakGlassFlow safety & re-entrancy tests', () => {
       })
     )
     expect(flow.riskDecisionState.value).toBe('PENDING_CONFIRM')
-    expect(flow.accessChannel.value).toBe('CONSENT')
+    expect(flow.accessChannel.value).toBe('PATIENT_KEY')
     expect(flow.breakGlassVisible.value).toBe(true)
 
     // Scope ALL must send patient_id and record_id: 0 so backend keeps scope_type='ALL'

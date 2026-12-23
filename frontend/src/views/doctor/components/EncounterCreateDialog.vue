@@ -340,22 +340,22 @@
                 <div class="exam-picker-grid">
                   <el-checkbox-group v-model="examList" class="exam-checkbox-container">
                     <div class="exam-select-card" :class="{ selected: examList.includes('12导联心电图 (ECG)') }">
-                      <el-checkbox label="12导联心电图 (ECG)"><span class="exam-label-text">12导联心电图 (ECG)</span></el-checkbox><el-tag size="small" type="warning" effect="plain">影像心电中心</el-tag>
+                      <el-checkbox value="12导联心电图 (ECG)"><span class="exam-label-text">12导联心电图 (ECG)</span></el-checkbox><el-tag size="small" type="warning" effect="plain">影像心电中心</el-tag>
                     </div>
                     <div class="exam-select-card" :class="{ selected: examList.includes('常规全血细胞分析 (血常规)') }">
-                      <el-checkbox label="常规全血细胞分析 (血常规)"><span class="exam-label-text">常规全血细胞分析 (血常规)</span></el-checkbox><el-tag size="small" type="primary" effect="plain">临床检验科</el-tag>
+                      <el-checkbox value="常规全血细胞分析 (血常规)"><span class="exam-label-text">常规全血细胞分析 (血常规)</span></el-checkbox><el-tag size="small" type="primary" effect="plain">临床检验科</el-tag>
                     </div>
                     <div class="exam-select-card" :class="{ selected: examList.includes('血清心肌酶谱与肌钙蛋白') }">
-                      <el-checkbox label="血清心肌酶谱与肌钙蛋白"><span class="exam-label-text">血清心肌酶谱与肌钙蛋白</span></el-checkbox><el-tag size="small" type="primary" effect="plain">临床检验科</el-tag>
+                      <el-checkbox value="血清心肌酶谱与肌钙蛋白"><span class="exam-label-text">血清心肌酶谱与肌钙蛋白</span></el-checkbox><el-tag size="small" type="primary" effect="plain">临床检验科</el-tag>
                     </div>
                     <div class="exam-select-card" :class="{ selected: examList.includes('胸部高分辨率 CT 平扫') }">
-                      <el-checkbox label="胸部高分辨率 CT 平扫"><span class="exam-label-text">胸部高分辨率 CT 平扫</span></el-checkbox><el-tag size="small" type="warning" effect="plain">放射影像中心</el-tag>
+                      <el-checkbox value="胸部高分辨率 CT 平扫"><span class="exam-label-text">胸部高分辨率 CT 平扫</span></el-checkbox><el-tag size="small" type="warning" effect="plain">放射影像中心</el-tag>
                     </div>
                     <div class="exam-select-card" :class="{ selected: examList.includes('肝肾功能与电解质生化检查') }">
-                      <el-checkbox label="肝肾功能与电解质生化检查"><span class="exam-label-text">肝肾功能与电解质生化</span></el-checkbox><el-tag size="small" type="primary" effect="plain">临床检验科</el-tag>
+                      <el-checkbox value="肝肾功能与电解质生化检查"><span class="exam-label-text">肝肾功能与电解质生化</span></el-checkbox><el-tag size="small" type="primary" effect="plain">临床检验科</el-tag>
                     </div>
                     <div class="exam-select-card" :class="{ selected: examList.includes('头颅 MRI 平扫') }">
-                      <el-checkbox label="头颅 MRI 平扫"><span class="exam-label-text">头颅 MRI 平扫</span></el-checkbox><el-tag size="small" type="warning" effect="plain">放射影像中心</el-tag>
+                      <el-checkbox value="头颅 MRI 平扫"><span class="exam-label-text">头颅 MRI 平扫</span></el-checkbox><el-tag size="small" type="warning" effect="plain">放射影像中心</el-tag>
                     </div>
                   </el-checkbox-group>
                 </div>

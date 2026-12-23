@@ -186,7 +186,7 @@
         <div class="toolbar-right-controls">
           <el-input
             v-model="searchKeywordModel"
-            placeholder="搜索患者姓名、就诊号、疾病诊断或检查项目..."
+            placeholder="搜索患者、就诊号、诊断或检查..."
             class="clinical-search-input"
             clearable
           >
@@ -282,7 +282,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="患者信息" min-width="134">
+        <el-table-column label="患者信息" min-width="174">
           <template #default="{ row }">
             <div class="patient-info-cell">
               <button
@@ -1276,6 +1276,8 @@ function handleDrawerViewDetail(rec: MedicalRecordRow) {
 .infection-mini-pill {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 1px 6px;
   border-radius: 6px;
   background: #e11d48;

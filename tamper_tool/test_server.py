@@ -167,6 +167,101 @@ class TestTamperServerSecurity(unittest.TestCase):
             for call in mock_cur.execute.call_args_list:
                 self.assertNotIn("UPDATE medical_records", call[0][0])
 
+    def test_index_has_no_hardcoded_record_options(self):
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertNotIn("ID: 1 (REC202609001 - 张三 门诊病历)", html)
+        self.assertIn(server.DB_TARGET_LABEL, html)
+
+    def test_records_returns_503_json_on_db_error(self):
+        with patch.object(server, "get_db", side_effect=RuntimeError("conn refused")):
+            resp = self.client.get("/api/records", headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN})
+            self.assertEqual(resp.status_code, 503)
+            payload = resp.get_json()
+            self.assertEqual(payload.get("code"), 503)
+            self.assertIn("conn refused", payload.get("message", ""))
+
+    def test_records_includes_live_metadata_and_attack_accepts_id(self):
+        mock_cur = MagicMock()
+        mock_cur.fetchall.side_effect = [
+            [{"id": 7, "record_no": "REC-LIVE-7", "patient_name": "测试患者", "etiology": "e", "treatment_plan": "p", "diagnosis": "d"}],
+            [],
+        ]
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+        with patch.object(server, "get_db", return_value=mock_conn), patch.object(
+            server, "_load_snapshots", return_value={"7": {"diagnosis": "d"}}
+        ), patch.object(
+            server, "load_chain_hash_with_source", return_value=("", "none")
+        ):
+            resp = self.client.get("/api/records", headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN})
+            self.assertEqual(resp.status_code, 200)
+            rows = resp.get_json()
+            self.assertEqual(len(rows), 1)
+            self.assertTrue(rows[0]["has_snapshot"])
+            self.assertEqual(rows[0]["hash_source"], "none")
+            self.assertFalse(rows[0]["is_tampered"])
+
+        attack_cur = MagicMock()
+        attack_cur.fetchone.return_value = {"id": 7, "record_no": "REC-LIVE-7"}
+        attack_conn = MagicMock()
+        attack_conn.cursor.return_value.__enter__.return_value = attack_cur
+        with patch.object(server, "get_db", return_value=attack_conn), patch.object(
+            server, "_capture_snapshot_if_absent"
+        ) as mock_snap:
+            resp = self.client.post(
+                "/api/attack",
+                json={"id": 7},
+                headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.get_json().get("target_id"), 7)
+            mock_snap.assert_called_once()
+
+    def test_status_endpoint_requires_token_and_reports_db_state(self):
+        self.assertEqual(self.client.get("/api/status").status_code, 403)
+        mock_cur = MagicMock()
+        mock_cur.fetchone.return_value = (12,)
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+        with patch.object(server, "get_db", return_value=mock_conn), patch.object(
+            server, "_load_snapshots", return_value={"1": {}}
+        ):
+            resp = self.client.get("/api/status", headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN})
+            self.assertEqual(resp.status_code, 200)
+            data = resp.get_json()
+            self.assertTrue(data["connected"])
+            self.assertEqual(data["total_records"], 12)
+            self.assertEqual(data["snapshot_count"], 1)
+
+    def test_build_db_config_prefers_db_dsn_over_dotenv_mysql_port(self):
+        import os
+
+        def fake_dotenv(_path):
+            os.environ.setdefault("DB_DSN", "appuser:secret@tcp(127.0.0.1:3306)/medtrust?charset=utf8mb4")
+            os.environ.setdefault("MYSQL_PORT", "3307")
+            os.environ.setdefault("MYSQL_ROOT_PASSWORD", "dockerpwd")
+
+        with patch.dict(os.environ, {}, clear=True), patch.object(server, "_load_dotenv_defaults", side_effect=fake_dotenv):
+            cfg = server._build_db_config()
+            self.assertEqual(cfg["port"], 3306)
+            self.assertEqual(cfg["user"], "appuser")
+            self.assertEqual(cfg["password"], "secret")
+            self.assertEqual(cfg["database"], "medtrust")
+
+        # 显式传入的进程环境变量仍优先于 DB_DSN
+        with patch.dict(os.environ, {"MYSQL_PORT": "3308"}, clear=True), patch.object(server, "_load_dotenv_defaults", side_effect=fake_dotenv):
+            cfg = server._build_db_config()
+            self.assertEqual(cfg["port"], 3308)
+
+    def test_format_rfc3339_utc_converts_naive_datetime_from_local_tz(self):
+        import datetime as dt
+
+        local_dt = dt.datetime(2026, 9, 1, 10, 30, 0)
+        expected = local_dt.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(server._format_rfc3339_utc(local_dt), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

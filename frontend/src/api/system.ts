@@ -14,6 +14,12 @@ import type {
   CreateUserReq,
   UpdateUserReq,
   ResetPasswordReq,
+  ListAccountRequestsResp,
+  ReviewAccountRequestReq,
+  ReviewAccountRequestResp,
+  OffboardingWorkloadSummary,
+  OffboardingExecResult,
+  AdminResignUserReq,
 } from '@/types'
 
 export interface CreateUserResp {
@@ -104,4 +110,32 @@ export function updateUserStatusApi(id: number, status: string): Promise<ApiEnve
 export function listDoctorsApi(hospitalId?: number): Promise<ApiEnvelope<User[]>> {
   const url = hospitalId ? `/system/doctors?hospital_id=${hospitalId}` : '/system/doctors'
   return client.get(url)
+}
+
+export interface ListAccountRequestsParams {
+  status?: string
+  request_type?: string
+  keyword?: string
+}
+
+export function listAccountRequestsApi(params?: ListAccountRequestsParams): Promise<ApiEnvelope<ListAccountRequestsResp>> {
+  return client.get('/system/account-requests', params ? { params } : undefined)
+}
+
+export function reviewAccountRequestApi(
+  id: number,
+  data: ReviewAccountRequestReq
+): Promise<ApiEnvelope<ReviewAccountRequestResp>> {
+  return client.post(`/system/account-requests/${id}/review`, data)
+}
+
+export function getUserOffboardingSummaryApi(id: number | string): Promise<ApiEnvelope<OffboardingWorkloadSummary>> {
+  return client.get(`/system/users/${id}/offboarding-summary`)
+}
+
+export function resignUserApi(
+  id: number | string,
+  data: AdminResignUserReq
+): Promise<ApiEnvelope<OffboardingExecResult>> {
+  return client.post(`/system/users/${id}/resign`, data)
 }

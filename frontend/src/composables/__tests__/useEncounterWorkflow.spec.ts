@@ -52,7 +52,7 @@ vi.mock('../../stores/auth', () => ({
   useAuthStore: () => ({
     user: {
       id: 1,
-      real_name: '李建国医生',
+      real_name: '李建国',
       hospital_name: '第一人民医院',
       department_name: '心血管内科',
     },
@@ -355,5 +355,28 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
     expect(onFinalSubmitted).toHaveBeenCalledWith(201)
     expect(wf.activeRecordForFinal.value).toBeNull()
     expect(wf.finalForm.value.diagnosis).toBe('')
+  })
+
+  it('Batch 1: outputs 未录入 instead of false 生命体征平稳 when vital_signs is missing in generated SOAP', async () => {
+    const wf = useEncounterWorkflow({
+      setView: vi.fn(),
+      refreshRecords: vi.fn(),
+    })
+
+    await wf.openFinalDialog({
+      id: 301,
+      record_no: 'REC-301',
+      patient_id: 26,
+      patient_name: '周华强',
+      department_name: '心内科',
+      encounter_type: 'OUTPATIENT',
+      initial_diagnosis: '胸痛待查',
+      vital_signs: '',
+      infection_alert: { has_risk: false } as any,
+    })
+
+    wf.generateSOAPRecord()
+    expect(wf.finalForm.value.soap_content).toContain('查体生命体征：未录入')
+    expect(wf.finalForm.value.soap_content).not.toContain('生命体征平稳')
   })
 })

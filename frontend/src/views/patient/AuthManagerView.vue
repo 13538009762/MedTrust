@@ -45,7 +45,9 @@
         </div>
       </template>
 
-      <div v-if="pendingRequests.length > 0">
+      <div v-if="!pendingLoaded || loadingPending" v-loading="true" style="min-height: 110px;" element-loading-text="正在加载待审批申请..."></div>
+
+      <div v-else-if="pendingRequests.length > 0">
         <el-alert
           :title="`您当前有 ${pendingRequests.length} 条待处理的医生调阅知情申请，请仔细核验医生资质与调阅目的`"
           type="warning"
@@ -102,6 +104,7 @@
             <!-- 批量全部同意 -->
             <el-button
               type="primary"
+              plain
               size="small"
               :loading="batchOperating && batchActionType === 'APPROVE_ALL'"
               @click="handleOneClickApproveAll"
@@ -124,111 +127,89 @@
           </div>
         </div>
 
-        <div class="pending-grid">
-          <div
-            v-for="item in pendingRequests"
-            :key="item.id"
-            :class="['pending-item-card', { 'is-selected': selectedRequestIds.includes(item.id) }]"
-          >
-            <div class="pi-header">
-              <div class="pi-header-left">
+        <!-- 紧凑型待审批申请列表 (点击行或「查看详情」展开完整审批抽屉) -->
+        <el-table
+          :data="pendingRequests"
+          row-key="id"
+          class="pending-list-table"
+          :row-class-name="getPendingRowClassName"
+          @row-click="openRequestDetail"
+        >
+          <el-table-column width="46" align="center">
+            <template #default="{ row }">
+              <div @click.stop>
                 <el-checkbox
-                  :model-value="selectedRequestIds.includes(item.id)"
-                  @change="(val: boolean) => toggleSelectItem(item.id, val)"
-                  @click.stop
+                  :model-value="selectedRequestIds.includes(row.id)"
+                  @change="(val: boolean) => toggleSelectItem(row.id, val)"
                 />
-                <span class="pi-no ml-2">申请单号: <strong class="mono">{{ item.request_no }}</strong></span>
               </div>
-              <div class="pi-badges" style="display: flex; gap: 8px; align-items: center;">
-                <el-tag size="small" type="warning" effect="dark">待患者二次确认</el-tag>
-                <el-tooltip v-if="item.risk_score !== undefined && item.risk_score !== null" :content="getRiskRulesTooltip(item)" placement="top">
-                  <el-tag
-                    size="small"
-                    :type="item.risk_score >= 60 ? 'danger' : (item.risk_score >= 30 ? 'warning' : 'success')"
-                    effect="light"
-                    class="cursor-pointer font-bold"
-                  >
-                    风险评分: {{ item.risk_score }}分 · {{ getRiskScoreText(item.risk_score) }}
-                  </el-tag>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="申请单号" min-width="155">
+            <template #default="{ row }">
+              <div class="pl-req-cell">
+                <strong class="mono pl-req-no">{{ row.request_no }}</strong>
+                <span class="pl-req-time">{{ row.created_at ? row.created_at.substring(0, 16).replace('T', ' ') : '-' }}</span>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="申请医生" min-width="165">
+            <template #default="{ row }">
+              <div class="pl-doc-cell">
+                <span class="doc-highlight">{{ row.doctor_name || '执业医生' }}</span>
+                <span class="pl-doc-meta">{{ row.doctor_hospital_name || '外院机构' }} · {{ row.doctor_title || '主治医师' }}</span>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="申请范围 / 病历" min-width="250" show-overflow-tooltip>
+            <template #default="{ row }">
+              <div v-if="row.scope_type === 'ALL'" class="pl-scope-cell">
+                <el-tag size="small" type="success" effect="dark">全部健康档案</el-tag>
+              </div>
+              <div v-else class="pl-scope-cell">
+                <code class="rec-code mono pl-rec-code">{{ row.record_no || '指定病历' }}</code>
+                <el-tooltip
+                  :content="cleanClinicalText(row.record_diagnosis)"
+                  placement="top"
+                  :disabled="!row.record_diagnosis"
+                >
+                  <span class="pl-diag-text">{{ cleanClinicalText(row.record_diagnosis) || '点击查看临床详情' }}</span>
                 </el-tooltip>
               </div>
-            </div>
-            <div class="pi-body">
-              <div class="pi-info-row">
-                <span class="lbl">申请医生：</span>
-                <span class="doc-highlight">{{ item.doctor_name || '执业医生' }}</span>
-                <span class="hosp-tag">（{{ item.doctor_hospital_name || '外院机构' }} · {{ item.doctor_title || '主治医师' }}）</span>
-              </div>
-              <div class="pi-info-row record-row">
-                <span class="lbl">申请病历：</span>
-                <template v-if="item.scope_type === 'ALL'">
-                  <div class="scope-all-box">
-                    <el-tag size="small" type="success" effect="dark">全部健康档案 (涵盖您在全网的所有既往就诊与检查)</el-tag>
-                    <el-button
-                      type="primary"
-                      link
-                      size="small"
-                      class="ml-2"
-                      @click="goToRecords"
-                    >
-                      前往「我的电子健康档案」查看全部记录
-                    </el-button>
-                  </div>
-                </template>
-                <template v-else>
-                  <div class="req-record-meta-box">
-                    <div class="rec-code-line">
-                      <code class="rec-code clickable-rec mono" @click="viewRecordDetail(item)">{{ item.record_no || '单份指定就诊病历' }}</code>
-                      <el-tag v-if="item.record_hospital_name" size="small" type="primary" class="ml-2">
-                        {{ item.record_hospital_name }}
-                      </el-tag>
-                      <el-tag v-if="item.record_department" size="small" type="info" class="ml-1">
-                        {{ item.record_department }}
-                      </el-tag>
-                      <el-tag v-if="item.record_created_at" size="small" type="info" effect="plain" class="ml-1 mono">
-                        {{ item.record_created_at }}
-                      </el-tag>
-                    </div>
+            </template>
+          </el-table-column>
 
-                    <!-- 结构化临床关键摘要 (如实展示，杜绝虚假病历兜底) -->
-                    <div class="req-clinical-structured-summary mt-2">
-                      <div class="rcs-item">
-                        <span class="rcs-label">临床诊断:</span>
-                        <strong class="text-emerald-700">{{ cleanClinicalText(item.record_diagnosis) || '暂无诊断摘要' }}</strong>
-                      </div>
-                      <div v-if="cleanClinicalText(item.chief_complaint || item.symptoms)" class="rcs-item mt-1">
-                        <span class="rcs-label">主诉摘要:</span>
-                        <span class="rcs-text">{{ cleanClinicalText(item.chief_complaint || item.symptoms) }}</span>
-                      </div>
-                      <div v-if="cleanClinicalText(item.treatment_plan)" class="rcs-item mt-1">
-                        <span class="rcs-label">处置方案:</span>
-                        <span class="rcs-text">{{ cleanClinicalText(item.treatment_plan) }}</span>
-                      </div>
-                    </div>
-
-                    <div class="rec-action-btn-line mt-2">
-                      <el-button
-                        type="primary"
-                        size="small"
-                        plain
-                        :icon="View"
-                        @click="viewRecordDetail(item)"
-                      >
-                        查看我对应的这份病历详情与红头 PDF
-                      </el-button>
-                    </div>
-                  </div>
-                </template>
-              </div>
-              <div class="pi-info-row">
-                <span class="lbl">期望授权期：</span>
-                <el-tag size="small" type="info">{{ item.days || 7 }} 天</el-tag>
-                <span class="lbl ml-3">核准时长：</span>
-                <el-select
-                  v-model="approveDaysMap[item.id]"
+          <el-table-column label="风险评估" width="132" align="center">
+            <template #default="{ row }">
+              <el-tooltip
+                v-if="row.risk_score !== undefined && row.risk_score !== null"
+                :content="getRiskRulesTooltip(row)"
+                placement="top"
+              >
+                <el-tag
                   size="small"
-                  style="width: 108px"
-                  placeholder="选择天数"
+                  :type="row.risk_score >= 60 ? 'danger' : (row.risk_score >= 30 ? 'warning' : 'success')"
+                  effect="light"
+                  class="font-bold"
+                >
+                  {{ row.risk_score }}分 · {{ row.risk_score >= 60 ? '高风险' : (row.risk_score >= 30 ? '中风险' : '低风险') }}
+                </el-tag>
+              </el-tooltip>
+              <el-tag v-else size="small" type="warning" effect="plain">待确认</el-tag>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="核准时长" width="108" align="center">
+            <template #default="{ row }">
+              <div @click.stop>
+                <el-select
+                  v-model="approveDaysMap[row.id]"
+                  size="small"
+                  style="width: 82px"
+                  placeholder="天数"
                 >
                   <el-option :value="3" label="3 天" />
                   <el-option :value="7" label="7 天" />
@@ -236,33 +217,38 @@
                   <el-option :value="30" label="30 天" />
                 </el-select>
               </div>
-              <div class="purpose-box">
-                <span class="purpose-lbl">医生临床调阅目的说明：</span>
-                <p class="purpose-text">{{ item.purpose || '门诊专科联合随访评估与既往慢病复核，需调阅外院历史健康档案' }}</p>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="操作" width="186" fixed="right" align="right">
+            <template #default="{ row }">
+              <div class="pl-actions" @click.stop>
+                <el-button link type="primary" size="small" @click="openRequestDetail(row)">
+                  详情
+                </el-button>
+                <el-button
+                  link
+                  type="success"
+                  size="small"
+                  :loading="processingId === row.id"
+                  @click="approveConsent(row)"
+                >
+                  同意
+                </el-button>
+                <el-button
+                  link
+                  type="danger"
+                  size="small"
+                  :loading="processingId === row.id"
+                  @click="rejectConsent(row)"
+                >
+                  拒绝
+                </el-button>
               </div>
-              <div class="pi-time">
-                申请发起时间：{{ item.created_at ? item.created_at.substring(0, 16).replace('T', ' ') : '' }}
-              </div>
-            </div>
-            <div class="pi-actions">
-              <el-button
-                type="success"
-                :loading="processingId === item.id"
-                @click="approveConsent(item)"
-              >
-                同意授权 (立即释放权限并上链)
-              </el-button>
-              <el-button
-                type="danger"
-                plain
-                :loading="processingId === item.id"
-                @click="rejectConsent(item)"
-              >
-                拒绝调阅
-              </el-button>
-            </div>
-          </div>
-        </div>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="pending-list-hint">点击任意申请行或右侧「详情」，可查看完整调阅目的、风险说明、对应病历摘要及红头 PDF 后再做决策。</div>
       </div>
 
       <el-empty
@@ -303,27 +289,34 @@
       </template>
 
       <el-table :data="authorizations" v-loading="loading" stripe style="width: 100%">
-        <el-table-column prop="auth_no" label="授权流水号" width="160" />
-        <el-table-column prop="auth_target_type" label="授权对象类型" width="130">
+        <el-table-column label="授权流水号 / 有效期" width="156">
           <template #default="{ row }">
-            <el-tag v-if="row.auth_target_type === 'ALL_DOCTORS'" size="small" type="success" effect="dark">
-              全体执业医生
-            </el-tag>
-            <el-tag v-else-if="row.auth_target_type === 'DOCTOR'" size="small" type="primary">
-              执业医生
-            </el-tag>
-            <el-tag v-else-if="row.auth_target_type === 'HOSPITAL'" size="small" type="warning">
-              医院机构
-            </el-tag>
-            <el-tag v-else-if="row.auth_target_type === 'PRIVATE'" size="small" type="info">
-              隐私锁定
-            </el-tag>
-            <el-tag v-else size="small" type="info">
-              {{ row.auth_target_type || '未知策略' }}
-            </el-tag>
+            <div class="mono text-xs font-semibold">{{ row.auth_no }}</div>
+            <div class="mono text-xs text-slate-500">至 {{ row.end_time ? row.end_time.substring(0, 10) : '-' }}</div>
           </template>
         </el-table-column>
-        <el-table-column prop="target_name" label="被授权方" width="190" />
+        <el-table-column label="被授权方 / 类型" width="168" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div class="text-sm font-medium text-slate-800">{{ row.target_name }}</div>
+            <div class="mt-0.5">
+              <el-tag v-if="row.auth_target_type === 'ALL_DOCTORS'" size="small" type="success" effect="dark">
+                全体执业医生
+              </el-tag>
+              <el-tag v-else-if="row.auth_target_type === 'DOCTOR'" size="small" type="primary">
+                执业医生
+              </el-tag>
+              <el-tag v-else-if="row.auth_target_type === 'HOSPITAL'" size="small" type="warning">
+                医院机构
+              </el-tag>
+              <el-tag v-else-if="row.auth_target_type === 'PRIVATE'" size="small" type="info">
+                隐私锁定
+              </el-tag>
+              <el-tag v-else size="small" type="info">
+                {{ row.auth_target_type || '未知策略' }}
+              </el-tag>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column prop="scope_type" label="授权范围与指定病历" min-width="190">
           <template #default="{ row }">
             <div v-if="row.scope_type === 'ALL'">
@@ -338,12 +331,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="end_time" label="失效时间" width="140">
-          <template #default="{ row }">
-            {{ row.end_time ? row.end_time.substring(0, 10) : '' }}
-          </template>
-        </el-table-column>
-        <el-table-column prop="status" label="状态" width="130">
+        <el-table-column prop="status" label="状态" width="102">
           <template #default="{ row }">
             <el-tooltip
               v-if="row.revoke_error && isRevokeAnomaly(row.status)"
@@ -359,12 +347,14 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="fabric_tx_id" label="Fabric 存证 TxID" min-width="200">
+        <el-table-column prop="fabric_tx_id" label="Fabric 存证 TxID" min-width="168">
           <template #default="{ row }">
-            <HashCapsule :value="row.fabric_tx_id" :prefix-len="8" :suffix-len="6" label="Fabric TxID" />
+            <div style="white-space: nowrap;">
+              <HashCapsule :value="row.fabric_tx_id" :prefix-len="8" :suffix-len="6" label="Fabric TxID" />
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" fixed="right">
+        <el-table-column label="操作" width="100" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="isRevokeAnomaly(row.status)"
@@ -543,6 +533,167 @@
       </template>
     </el-dialog>
 
+    <!-- 抽屉：查看单条待审批调阅申请详情 -->
+    <el-drawer
+      v-model="requestDetailVisible"
+      title="跨院调阅申请详情"
+      size="min(620px, 94vw)"
+      :lock-scroll="false"
+      class="request-detail-drawer"
+    >
+      <div v-if="activeRequest" class="req-drawer-body">
+        <div class="rd-top-bar">
+          <div class="rd-no-line">
+            <span class="rd-muted-lbl">申请单号</span>
+            <strong class="mono rd-no">{{ activeRequest.request_no }}</strong>
+          </div>
+          <div class="rd-badges">
+            <el-tag size="small" type="warning" effect="dark">待患者二次确认</el-tag>
+            <el-tooltip
+              v-if="activeRequest.risk_score !== undefined && activeRequest.risk_score !== null"
+              :content="getRiskRulesTooltip(activeRequest)"
+              placement="top"
+            >
+              <el-tag
+                size="small"
+                :type="activeRequest.risk_score >= 60 ? 'danger' : (activeRequest.risk_score >= 30 ? 'warning' : 'success')"
+                effect="light"
+                class="font-bold"
+              >
+                风险评分: {{ activeRequest.risk_score }}分 · {{ getRiskScoreText(activeRequest.risk_score) }}
+              </el-tag>
+            </el-tooltip>
+          </div>
+        </div>
+
+        <div class="rd-section">
+          <div class="rd-section-title">申请医生与时间信息</div>
+          <div class="rd-info-grid">
+            <div class="rd-info-item">
+              <span class="rd-lbl">申请医生</span>
+              <span class="doc-highlight">{{ activeRequest.doctor_name || '执业医生' }}</span>
+            </div>
+            <div class="rd-info-item">
+              <span class="rd-lbl">执业职称</span>
+              <span>{{ activeRequest.doctor_title || '主治医师' }}</span>
+            </div>
+            <div class="rd-info-item rd-span-2">
+              <span class="rd-lbl">所属机构</span>
+              <span>{{ activeRequest.doctor_hospital_name || '外院机构' }}</span>
+            </div>
+            <div class="rd-info-item rd-span-2">
+              <span class="rd-lbl">发起时间</span>
+              <span class="mono">{{ activeRequest.created_at ? activeRequest.created_at.substring(0, 16).replace('T', ' ') : '-' }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="rd-section">
+          <div class="rd-section-title">医生临床调阅目的说明</div>
+          <div class="purpose-box">
+            <p class="purpose-text">{{ activeRequest.purpose || '门诊专科联合随访评估与既往慢病复核，需调阅外院历史健康档案' }}</p>
+          </div>
+        </div>
+
+        <div class="rd-section">
+          <div class="rd-section-title">申请调阅的病历范围</div>
+          <template v-if="activeRequest.scope_type === 'ALL'">
+            <div class="scope-all-box rd-scope-all-card">
+              <el-tag size="small" type="success" effect="dark">全部健康档案 (涵盖您在全网的所有既往就诊与检查)</el-tag>
+              <el-button type="primary" link size="small" @click="goToRecords">
+                前往「我的电子健康档案」查看全部记录
+              </el-button>
+            </div>
+          </template>
+          <template v-else>
+            <div class="req-record-meta-box">
+              <div class="rec-code-line">
+                <code class="rec-code clickable-rec mono" @click="viewRecordDetail(activeRequest)">{{ activeRequest.record_no || '单份指定就诊病历' }}</code>
+                <el-tag v-if="activeRequest.record_hospital_name" size="small" type="primary">
+                  {{ activeRequest.record_hospital_name }}
+                </el-tag>
+                <el-tag v-if="activeRequest.record_department" size="small" type="info">
+                  {{ activeRequest.record_department }}
+                </el-tag>
+                <el-tag v-if="activeRequest.record_created_at" size="small" type="info" effect="plain" class="mono">
+                  {{ activeRequest.record_created_at }}
+                </el-tag>
+              </div>
+
+              <div class="req-clinical-structured-summary mt-2">
+                <div class="rcs-item">
+                  <span class="rcs-label">临床诊断:</span>
+                  <strong class="text-emerald-700">{{ cleanClinicalText(activeRequest.record_diagnosis) || '暂无诊断摘要' }}</strong>
+                </div>
+                <div v-if="cleanClinicalText(activeRequest.chief_complaint || activeRequest.symptoms)" class="rcs-item mt-1">
+                  <span class="rcs-label">主诉摘要:</span>
+                  <span class="rcs-text">{{ cleanClinicalText(activeRequest.chief_complaint || activeRequest.symptoms) }}</span>
+                </div>
+                <div v-if="cleanClinicalText(activeRequest.treatment_plan)" class="rcs-item mt-1">
+                  <span class="rcs-label">处置方案:</span>
+                  <span class="rcs-text">{{ cleanClinicalText(activeRequest.treatment_plan) }}</span>
+                </div>
+              </div>
+
+              <div class="rec-action-btn-line mt-2">
+                <el-button
+                  type="primary"
+                  size="small"
+                  plain
+                  :icon="View"
+                  :loading="loadingDetail"
+                  @click="viewRecordDetail(activeRequest)"
+                >
+                  查看我对应的这份病历详情与红头 PDF
+                </el-button>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div class="rd-section">
+          <div class="rd-section-title">授权期限设置</div>
+          <div class="rd-days-row">
+            <span class="rd-lbl">期望授权期：</span>
+            <el-tag size="small" type="info">{{ activeRequest.days || 7 }} 天</el-tag>
+            <span class="rd-lbl ml-3">核准时长：</span>
+            <el-select
+              v-model="approveDaysMap[activeRequest.id]"
+              size="small"
+              style="width: 112px"
+              placeholder="选择天数"
+            >
+              <el-option :value="3" label="3 天" />
+              <el-option :value="7" label="7 天" />
+              <el-option :value="14" label="14 天" />
+              <el-option :value="30" label="30 天" />
+            </el-select>
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div v-if="activeRequest" class="rd-footer-actions">
+          <el-button @click="requestDetailVisible = false">关闭</el-button>
+          <el-button
+            type="danger"
+            plain
+            :loading="processingId === activeRequest.id"
+            @click="rejectConsent(activeRequest)"
+          >
+            拒绝调阅
+          </el-button>
+          <el-button
+            type="success"
+            :loading="processingId === activeRequest.id"
+            @click="approveConsent(activeRequest)"
+          >
+            同意授权 (立即释放权限并上链)
+          </el-button>
+        </div>
+      </template>
+    </el-drawer>
+
     <!-- 弹窗一：查看申请对应的指定病历详情 -->
     <el-dialog
       v-model="recordDetailVisible"
@@ -585,7 +736,7 @@
           </tr>
           <tr>
             <th>生命体征 (O)</th>
-            <td><strong style="color: #059669;">{{ viewingRecord.vital_signs || '生命体征平稳' }}</strong></td>
+            <td><strong :style="{ color: viewingRecord.vital_signs ? '#059669' : '#64748b', fontWeight: viewingRecord.vital_signs ? 600 : 400 }">{{ viewingRecord.vital_signs || '未录入' }}</strong></td>
           </tr>
           <tr>
             <th>患者主诉 (S)</th>
@@ -701,7 +852,7 @@
         <!-- 存证规范与安全防护状态栏 -->
         <div class="emr-action-bar no-print">
           <div class="emr-tip-tag">
-            <el-tag type="success" effect="dark">密文解密验证通过</el-tag>
+            <el-tag :type="previewingCertBadge.pdfBannerType" effect="dark">{{ previewingCertBadge.pdfBannerLabel }}</el-tag>
             <el-tag type="info" class="ml-2">国家卫健委《电子病历应用规范》甲级存证标准</el-tag>
           </div>
         </div>
@@ -770,7 +921,7 @@
 
             <div class="soap-block">
               <div class="soap-title">【O - Objective 客观检查与测量】</div>
-              <div class="soap-row"><strong>● 基础生命体征：</strong><span class="vitals-highlight">{{ previewingRecord.vital_signs || '生命体征平稳' }}</span></div>
+              <div class="soap-row"><strong>● 基础生命体征：</strong><span :class="previewingRecord.vital_signs ? 'vitals-highlight' : 'text-slate-500'">{{ previewingRecord.vital_signs || '未录入（待现场实测）' }}</span></div>
               <div class="soap-row"><strong>● 辅助检查说明：</strong>{{ previewingRecord.need_exam ? (previewingRecord.exam_items || '已开具辅助检查') : '经治医生研判体征典型明确，未开具侵入性检验检查' }}</div>
               <div v-if="previewingRecord.exam_result" class="soap-exam-result-box">
                 <div class="soap-exam-head">医技科室回传检查报告明细：</div>
@@ -786,7 +937,10 @@
               <div class="soap-row"><strong>● 临床初步诊断：</strong>{{ previewingRecord.initial_diagnosis || '-' }} <span v-if="previewingRecord.diagnostic_basis" class="text-xs text-gray-500">（依据：{{ previewingRecord.diagnostic_basis }}）</span></div>
               <div class="soap-row final-diagnosis">
                 <strong>● 经治医师最终确诊：</strong>
-                <span class="font-bold text-success" style="color: #16a34a; font-size: 15px;">{{ previewingRecord.diagnosis }}</span>
+                <span
+                  class="font-bold"
+                  :style="{ color: previewingRecord.diagnosis ? '#16a34a' : '#64748b', fontSize: '15px' }"
+                >{{ previewingRecord.diagnosis || '待经治医师终审确诊' }}</span>
               </div>
               <div class="soap-row">
                 <strong>● 病理诱因与机制：</strong>{{ getDisplayEtiology(previewingRecord) }}
@@ -982,6 +1136,7 @@ import { useRouter } from 'vue-router'
 import { Plus, View, Download, Printer, WarningFilled, CircleCheckFilled, Key, Check, Close, Select, Delete } from '@element-plus/icons-vue'
 import { ElMessage, ElNotification, ElMessageBox } from 'element-plus'
 import HashCapsule from '@/components/common/HashCapsule.vue'
+import { resolveCertChainBadge } from '@/utils/clinicalSafetyHelpers'
 import {
   formatFileSize,
   formatEncounterType,
@@ -1023,6 +1178,8 @@ const auth = useAuthStore()
 const authorizations = ref<any[]>([])
 const pendingRequests = ref<any[]>([])
 const loading = ref(false)
+const loadingPending = ref(true)
+const pendingLoaded = ref(false)
 const dialogVisible = ref(false)
 const submitting = ref(false)
 const processingId = ref<number | null>(null)
@@ -1062,12 +1219,25 @@ function toggleSelectItem(id: number, val: any) {
 }
 
 // 详情查看与 PDF 规范预览状态
+const requestDetailVisible = ref(false)
+const activeRequest = ref<any>(null)
+
+function openRequestDetail(row: any) {
+  activeRequest.value = row
+  requestDetailVisible.value = true
+}
+
+function getPendingRowClassName({ row }: { row: any }) {
+  return selectedRequestIds.value.includes(row.id) ? 'pending-row-selected' : 'pending-row-clickable'
+}
+
 const recordDetailVisible = ref(false)
 const viewingRecord = ref<any>(null)
 const loadingDetail = ref(false)
 
 const pdfPreviewVisible = ref(false)
 const previewingRecord = ref<any>(null)
+const previewingCertBadge = computed(() => resolveCertChainBadge(previewingRecord.value))
 
 // ── 跨院病历调阅专属密钥 ───────────────────
 const medicalKeyVisible = ref(false)
@@ -1302,6 +1472,7 @@ onUnmounted(() => {
 })
 
 async function loadPending() {
+  loadingPending.value = true
   try {
     const res: any = await listPendingAccessRequestsApi()
     if (res.code === 200) {
@@ -1316,9 +1487,21 @@ async function loadPending() {
       approveDaysMap.value = nextDays
       const currentIds = new Set(pendingRequests.value.map((i: any) => i.id))
       selectedRequestIds.value = selectedRequestIds.value.filter((id) => currentIds.has(id))
+      if (activeRequest.value) {
+        const refreshed = pendingRequests.value.find((i: any) => i.id === activeRequest.value.id)
+        if (refreshed) {
+          activeRequest.value = refreshed
+        } else {
+          requestDetailVisible.value = false
+          activeRequest.value = null
+        }
+      }
     }
   } catch (err) {
     console.error(err)
+  } finally {
+    loadingPending.value = false
+    pendingLoaded.value = true
   }
 }
 
@@ -1369,6 +1552,10 @@ async function approveConsent(item: any) {
         duration: 6000
       })
       selectedRequestIds.value = selectedRequestIds.value.filter((i) => i !== id)
+      if (activeRequest.value?.id === id) {
+        requestDetailVisible.value = false
+        activeRequest.value = null
+      }
       loadPending()
       loadAuths()
       window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
@@ -1408,6 +1595,10 @@ async function rejectConsent(item: any) {
     if (res.code === 200) {
       ElMessage.info('已驳回该跨院调阅申请')
       selectedRequestIds.value = selectedRequestIds.value.filter((i) => i !== id)
+      if (activeRequest.value?.id === id) {
+        requestDetailVisible.value = false
+        activeRequest.value = null
+      }
       loadPending()
       window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     } else {

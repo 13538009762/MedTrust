@@ -79,3 +79,11 @@
 - `ai_agent` + `tamper_tool`: `pytest -p no:xonsh -v ai_agent tamper_tool` 47/47 PASS
 - `frontend`: `npx vue-tsc --noEmit` 0 errors / `npx vitest run` 17 文件 85 passed / `npm run build` 构建成功
 - 待办项：宿主机未安装 `gcc` 且当前未启动 Docker Desktop，启动 Docker Desktop 后可在 Linux Go 容器内一键补跑 `chaincode` 与 `backend` 的 `go test -race ./...` 最终竞态扫描。
+
+### Batch 8: 方案 B 实名变更审批工单流与医生/执业人员离职注销闭环
+- **Status:** in_progress
+- [x] 数据模型与迁移：`model/user.go` 扩展离职归档字段；新建 `model/account_change_request.go` 与 `database/migrations/20261222_add_account_governance.sql`；`repository/db.go` 注册 `AutoMigrate`。
+- [x] 后端仓库与服务：新建 `repository/account_change_repo.go`、`service/account_governance_service.go`；`service/auth_service.go` 锁定受控角色（`doctor`/`technician`/`supervisor`）直改姓名与身份证并区分离职注销登录拦截提示。
+- [x] 控制器、路由与通知：新建 `controller/account_governance_controller.go`；更新 `system_controller.go`（拦截已离职账号恢复/改资料/重置密码/解锁）、`notification_controller.go`（管理员待审工单与申请人审批结果通知）、`router/router.go` 与 `tests/golden/routes.txt`。
+- [x] 前端闭环：更新 `types/user.ts`、`api/auth.ts`、`api/system.ts`、`PersonalView.vue`（锁定字段+工单提交/撤回列表）、新建 `views/admin/AccountApprovalView.vue`（管理员审批台）、更新 `router/index.ts`、`MainLayout.vue` 与 `UserManagementView.vue`（离职注销入口与归档状态展示）。
+- [ ] 全栈验证：后端编译、黄金路由、`TestAccountGovernance` 集成测试、前端 `vue-tsc` + `npm run build` 及本地 MySQL 表结构核验。

@@ -55,7 +55,7 @@
       <!-- 角色与本院隔离合规提示 -->
       <div class="lab-role-alert mb-3">
         <el-alert
-          :title="`医技科室合规与数据边界：当前登录为「${auth.user?.hospital_name || '本院机构'} · ${auth.user?.department_name || '医技中心'} · ${auth.user?.real_name} (${auth.user?.title || '技师/医师'})」。依据《医疗机构临床实验室管理办法》与网络安全规范，医技检查中心仅展示并处理本院临床医生开立的检查申请单，禁止越权调取或处理外院检查。`"
+          :title="labRoleAlertText"
           type="info"
           :closable="false"
           show-icon
@@ -65,25 +65,25 @@
       <!-- 状态筛选与本院业务标识 -->
       <div class="filter-bar">
         <el-radio-group v-model="activeTab" size="default" @change="onTabChange">
-          <el-radio-button label="ALL">全部本院申请 ({{ orders.length }})</el-radio-button>
-          <el-radio-button label="PENDING">待检查 ({{ pendingCount }})</el-radio-button>
-          <el-radio-button label="PROCESSING">检查中 ({{ processingCount }})</el-radio-button>
-          <el-radio-button label="COMPLETED">已出报告 ({{ completedCount }})</el-radio-button>
+          <el-radio-button value="ALL">全部本院申请 ({{ orders.length }})</el-radio-button>
+          <el-radio-button value="PENDING">待检查 ({{ pendingCount }})</el-radio-button>
+          <el-radio-button value="PROCESSING">检查中 ({{ processingCount }})</el-radio-button>
+          <el-radio-button value="COMPLETED">已出报告 ({{ completedCount }})</el-radio-button>
         </el-radio-group>
 
         <div class="filter-right-group">
           <div class="hosp-locked-badge">
             <span class="text-xs text-slate-500">业务机构：</span>
             <el-tag type="primary" size="default" effect="plain">
-              {{ auth.user?.hospital_name || formatHospName(auth.user?.hospital_id) }}（本院医技工作站）
+              {{ auth.user?.hospital_name || formatHospName(auth.user?.hospital_id) }}（{{ isTechnicianRole ? '本院医技工作站' : '本院检查协同查询' }}）
             </el-tag>
           </div>
 
           <el-input
             v-model="searchKeyword"
-            placeholder="搜索患者姓名、单号、项目..."
+            placeholder="搜索患者、单号或检查项目"
             clearable
-            style="width: 240px;"
+            style="width: 220px;"
             :prefix-icon="Search"
           />
         </div>
@@ -97,85 +97,82 @@
         class="order-table"
         stripe
       >
-        <el-table-column prop="order_no" label="申请单号" width="195">
+        <template #empty>
+          <span class="text-xs text-slate-500">
+            {{ !initialized || loading ? '正在载入医技检查申请单...' : '暂无符合条件的医技检查申请单' }}
+          </span>
+        </template>
+
+        <el-table-column type="expand" width="38">
           <template #default="{ row }">
-            <span class="mono font-bold" style="white-space: nowrap;">{{ row.order_no }}</span>
+            <div class="px-4 py-2 text-xs text-slate-700 flex flex-col gap-1.5" style="background: #f8fafc;">
+              <div>
+                <strong class="text-slate-600">临床指征与申请目的：</strong>
+                <span>{{ row.exam_reason || '常规临床检查' }}</span>
+              </div>
+              <div>
+                <strong class="text-slate-600">出具医技 / 机构：</strong>
+                <span v-if="row.technician_name">{{ formatLabTechnicianDisplay(row.technician_name, row.technician_hospital_name || row.hospital_name).displayName }}</span>
+                <span v-else class="text-slate-400 italic">待出具报告</span>
+              </div>
+            </div>
           </template>
         </el-table-column>
 
-        <el-table-column prop="record_no" label="关联就诊号" width="185">
+        <el-table-column label="申请单号 / 就诊号" width="165">
           <template #default="{ row }">
-            <span class="mono text-gray-600" style="white-space: nowrap;">{{ row.record_no || 'ENC就诊' }}</span>
+            <div class="mono font-bold text-xs" style="white-space: nowrap;">{{ row.order_no }}</div>
+            <div class="mono text-xs text-gray-500" style="white-space: nowrap;">{{ row.record_no || 'ENC就诊' }}</div>
           </template>
         </el-table-column>
 
-        <el-table-column label="就诊患者" width="110">
+        <el-table-column label="就诊患者" width="95">
           <template #default="{ row }">
             <span class="patient-name font-medium">{{ formatPatientName(row) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="开单医疗机构" width="150">
+        <el-table-column label="开单机构 / 医生" width="155">
           <template #default="{ row }">
             <el-tag :type="getHospTagType(row.hospital_id)" effect="plain" size="small">
               {{ row.hospital_name || formatHospName(row.hospital_id) }}
             </el-tag>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="派发执行科室" width="160">
-          <template #default="{ row }">
-            <el-tag v-if="isImageItem(row.exam_item)" type="warning" size="small">
-              放射影像与心电中心
-            </el-tag>
-            <el-tag v-else type="primary" size="small">
-              临床检验医学中心
-            </el-tag>
-          </template>
-        </el-table-column>
-
-        <el-table-column prop="exam_item" label="医技检查项目" min-width="180">
-          <template #default="{ row }">
-            <el-tag :type="getExamTagType(row.exam_item)" effect="light">
-              {{ row.exam_item }}
-            </el-tag>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="开单科室 / 医生" width="170">
-          <template #default="{ row }">
-            <div>{{ row.department_name || '综合门诊' }}</div>
-            <div class="text-xs text-gray-500 font-medium" style="white-space: nowrap;">{{ formatDoctorDisplay(row.doctor_name) }}</div>
-          </template>
-        </el-table-column>
-
-        <el-table-column prop="exam_reason" label="临床指征与申请目的" min-width="210" show-overflow-tooltip />
-
-        <el-table-column prop="created_at" label="申请时间" width="170">
-          <template #default="{ row }">
-            <span style="white-space: nowrap;">{{ formatTime(row.created_at) }}</span>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="出具医技 / 机构" width="180">
-          <template #default="{ row }">
-            <div v-if="row.technician_name">
-              <span class="font-medium text-slate-800">{{ row.technician_name }}</span>
-              <div class="text-xs text-gray-500">{{ row.technician_hospital_name || row.hospital_name || '医技中心' }}</div>
+            <div class="text-xs text-gray-500 mt-0.5" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+              {{ row.department_name || '综合门诊' }} · {{ formatDoctorDisplay(row.doctor_name) }}
             </div>
-            <span v-else class="text-xs text-gray-400 italic">待出具报告</span>
           </template>
         </el-table-column>
 
-        <el-table-column prop="status" label="检查状态" width="110">
+        <el-table-column label="检查项目 / 执行科室" min-width="180">
           <template #default="{ row }">
-            <el-tag v-if="row.status === 'PENDING'" type="warning">待检查</el-tag>
-            <el-tag v-else-if="row.status === 'PROCESSING'" type="primary">检查中</el-tag>
-            <el-tag v-else-if="row.status === 'COMPLETED'" type="success">已完成</el-tag>
+            <div>
+              <el-tag :type="getExamTagType(row.exam_item)" effect="light" size="small">
+                {{ row.exam_item }}
+              </el-tag>
+            </div>
+            <div class="text-xs mt-1">
+              <span :class="isImageItem(row.exam_item) ? 'text-amber-600' : 'text-sky-600'">
+                {{ isImageItem(row.exam_item) ? '放射影像与心电中心' : '临床检验医学中心' }}
+              </span>
+            </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="170" :fixed="isWideScreen ? 'right' : false">
+        <el-table-column prop="created_at" label="申请时间" width="136">
+          <template #default="{ row }">
+            <span class="mono text-xs" style="white-space: nowrap;">{{ formatTime(row.created_at) }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column prop="status" label="检查状态" width="88" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.status === 'PENDING'" type="warning" size="small">待检查</el-tag>
+            <el-tag v-else-if="row.status === 'PROCESSING'" type="primary" size="small">检查中</el-tag>
+            <el-tag v-else-if="row.status === 'COMPLETED'" type="success" size="small">已完成</el-tag>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="操作" width="130" :fixed="isWideScreen ? 'right' : false" align="center">
           <template #default="{ row }">
             <el-button
               v-if="row.status === 'PENDING'"
@@ -225,7 +222,7 @@
           layout="total, sizes, prev, pager, next"
           :total="filteredOrders.length"
           background
-          small
+          size="small"
         />
       </div>
     </el-card>
@@ -484,6 +481,9 @@
                 >
                   下载原始附件
                 </el-button>
+                <el-tag v-else-if="viewOrder.ipfs_cid" size="small" type="info" effect="plain">
+                  已上链存证（无独立影像附件）
+                </el-tag>
               </div>
             </div>
             <!-- 如果是图片格式，直接呈现高清内联略缩图 -->
@@ -500,7 +500,7 @@
           </div>
 
           <div class="sheet-footer">
-            <span>出具人员及机构：<strong>{{ viewOrder.technician_name || '医技科室' }}</strong> <el-tag v-if="viewOrder.technician_hospital_name" size="small" type="info" class="ml-1">{{ viewOrder.technician_hospital_name }}</el-tag></span>
+            <span>出具人员及机构：<strong>{{ viewTechnicianMeta.displayName }}</strong> <el-tag v-if="viewTechnicianMeta.showHospitalTag" size="small" type="info" class="ml-1">{{ viewOrder.technician_hospital_name }}</el-tag></span>
             <el-tag type="success" size="small">状态：已完成回传</el-tag>
           </div>
         </div>
@@ -529,14 +529,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { Tickets, Refresh, Search, Download, Timer, CircleCheckFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { listExamOrdersApi, processExamOrderApi, completeExamOrderApi } from '../../api'
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
 import { formatTime } from '@/utils/recordFormatters'
+import { formatLabTechnicianDisplay } from '@/utils/tableDisplayHelpers'
 import { useAuthStore } from '../../stores/auth'
+import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
+
+defineOptions({ name: 'LabCenterView' })
 
 const windowWidth = ref(window.innerWidth)
 function handleResize() {
@@ -545,9 +549,27 @@ function handleResize() {
 const isWideScreen = computed(() => windowWidth.value >= 1024)
 
 const auth = useAuthStore()
+const workspaceTabs = useWorkspaceTabsStore()
+const LAB_CENTER_ROUTE_KEY = '/doctor/lab-center'
+const isViewActive = ref(true)
+const openedProcessDrafts = new Map<string, { order: any; form: { exam_result: string; exam_conclusion: string; technician_name: string; file_title: string } }>()
+const openedViewSnapshots = new Map<string, any>()
+const justSubmittedOrderId = ref<number | null>(null)
+let unregisterBaseHandler: (() => void) | null = null
 
 const loading = ref(false)
+const initialized = ref(false)
 const orders = ref<any[]>([])
+const isTechnicianRole = computed(() => auth.user?.role === 'technician')
+const labRoleAlertText = computed(() => {
+  const hosp = auth.user?.hospital_name || '本院机构'
+  const dept = auth.user?.department_name || (isTechnicianRole.value ? '医技中心' : '临床科室')
+  const name = auth.user?.real_name || ''
+  if (isTechnicianRole.value) {
+    return `医技科室合规与数据边界：当前登录为「${hosp} · ${dept} · ${name} (${auth.user?.title || '技师/医师'})」。依据《医疗机构临床实验室管理办法》与网络安全规范，医技检查中心仅展示并处理本院临床医生开立的检查申请单，禁止越权调取或处理外院检查。`
+  }
+  return `本院检查协同边界：当前登录为「${hosp} · ${dept} · ${name}」，可实时追踪本院医技检查执行进度与回传报告。`
+})
 const activeTab = ref('ALL')
 const searchKeyword = ref('')
 const currentPage = ref(1)
@@ -563,6 +585,9 @@ const filePreviewUrl = ref('')
 
 const viewDialogVisible = ref(false)
 const viewOrder = ref<any>(null)
+const viewTechnicianMeta = computed(() =>
+  formatLabTechnicianDisplay(viewOrder.value?.technician_name, viewOrder.value?.technician_hospital_name),
+)
 // 报告详情弹窗内联影像的鉴权 URL（一次性票据，随 viewOrder 刷新）
 const viewFileUrl = ref('')
 
@@ -664,6 +689,7 @@ async function fetchOrders() {
     }
   } finally {
     loading.value = false
+    initialized.value = true
   }
 }
 
@@ -750,28 +776,122 @@ async function claimAndOpenOrder(row: any) {
   }
 }
 
+function saveCurrentProcessDraft() {
+  if (!currentOrder.value?.id) return
+  const tabId = `lab_process_${currentOrder.value.id}`
+  openedProcessDrafts.set(tabId, {
+    order: currentOrder.value,
+    form: { ...reportForm.value },
+  })
+}
+
 function openProcessDialog(row: any) {
-  currentOrder.value = row
-  const currentHospital = auth.user?.hospital_name || formatHospName(auth.user?.hospital_id)
-  const currentDept = auth.user?.department_name || '医技科室'
-  const defaultTechName = auth.user?.real_name ? `${auth.user.real_name}（${currentHospital}·${currentDept}）` : `${currentHospital}·${currentDept}`
-  const defaultFileTitle = row.report_file_name || `【${row.exam_item}】检查单据扫描件/原始影像`
-  reportForm.value = {
-    exam_result: row.exam_result || '',
-    exam_conclusion: row.exam_conclusion || '',
-    technician_name: row.technician_name || defaultTechName,
-    file_title: defaultFileTitle
+  if (currentOrder.value?.id && currentOrder.value.id !== row.id && processDialogVisible.value) {
+    saveCurrentProcessDraft()
   }
+  const tabId = `lab_process_${row.id}`
+  const existingDraft = openedProcessDrafts.get(tabId)
+  currentOrder.value = row
+  if (existingDraft) {
+    reportForm.value = { ...existingDraft.form }
+  } else {
+    const currentHospital = auth.user?.hospital_name || formatHospName(auth.user?.hospital_id)
+    const currentDept = auth.user?.department_name || '医技科室'
+    const defaultTechName = auth.user?.real_name ? `${auth.user.real_name}（${currentHospital}·${currentDept}）` : `${currentHospital}·${currentDept}`
+    const defaultFileTitle = row.report_file_name || `【${row.exam_item}】检查单据扫描件/原始影像`
+    reportForm.value = {
+      exam_result: row.exam_result || '',
+      exam_conclusion: row.exam_conclusion || '',
+      technician_name: row.technician_name || defaultTechName,
+      file_title: defaultFileTitle
+    }
+  }
+  openedProcessDrafts.set(tabId, { order: row, form: { ...reportForm.value } })
   clearSelectedFile()
+  viewDialogVisible.value = false
   processDialogVisible.value = true
+
+  const pName = formatPatientName(row)
+  workspaceTabs.openSubTab({
+    id: tabId,
+    routeKey: LAB_CENTER_ROUTE_KEY,
+    kind: 'LAB_PROCESS',
+    title: `报告录入 · ${pName}`,
+    tooltip: `录入检查报告 · ${pName} (${row.exam_item || row.order_no || ''})`,
+    onActivate: () => {
+      const draft = openedProcessDrafts.get(tabId)
+      if (draft) {
+        if (currentOrder.value?.id && currentOrder.value.id !== draft.order.id && processDialogVisible.value) {
+          saveCurrentProcessDraft()
+        }
+        currentOrder.value = draft.order
+        reportForm.value = { ...draft.form }
+        clearSelectedFile()
+        viewDialogVisible.value = false
+        processDialogVisible.value = true
+      }
+    },
+    onClose: () => {
+      openedProcessDrafts.delete(tabId)
+      if (currentOrder.value?.id === row.id) {
+        processDialogVisible.value = false
+        currentOrder.value = null
+      }
+    },
+  })
 }
 
 async function openViewDialog(row: any) {
+  const tabId = `lab_view_${row.id}`
+  openedViewSnapshots.set(tabId, row)
+  if (processDialogVisible.value && currentOrder.value) {
+    saveCurrentProcessDraft()
+  }
+  processDialogVisible.value = false
   viewOrder.value = row
   viewDialogVisible.value = true
   viewFileUrl.value = ''
+
+  const pName = formatPatientName(row)
+  workspaceTabs.openSubTab({
+    id: tabId,
+    routeKey: LAB_CENTER_ROUTE_KEY,
+    kind: 'LAB_VIEW',
+    title: `检查报告 · ${pName}`,
+    tooltip: `查看检查报告 · ${pName} (${row.exam_item || row.order_no || ''})`,
+    onActivate: () => {
+      const snap = openedViewSnapshots.get(tabId)
+      if (snap) {
+        if (processDialogVisible.value && currentOrder.value) {
+          saveCurrentProcessDraft()
+        }
+        processDialogVisible.value = false
+        viewOrder.value = snap
+        viewDialogVisible.value = true
+        viewFileUrl.value = ''
+        if (snap?.file_id && isImageExt(snap.report_file_type || snap.report_file_name)) {
+          void buildMedicalFileViewUrl(snap.file_id).then((url) => {
+            if (viewOrder.value?.id === snap.id) {
+              viewFileUrl.value = url
+            }
+          })
+        }
+      }
+    },
+    onClose: () => {
+      openedViewSnapshots.delete(tabId)
+      if (viewOrder.value?.id === row.id) {
+        viewDialogVisible.value = false
+        viewOrder.value = null
+      }
+    },
+  })
+
   if (row?.file_id && isImageExt(row.report_file_type || row.report_file_name)) {
-    viewFileUrl.value = await buildMedicalFileViewUrl(row.file_id)
+    const url = await buildMedicalFileViewUrl(row.file_id)
+    if (viewOrder.value?.id === row.id) {
+      viewFileUrl.value = url
+    }
   }
 }
 
@@ -1061,9 +1181,14 @@ async function submitReport() {
 
     const res: any = await completeExamOrderApi(currentOrder.value.id, formData)
     if (res.code === 200) {
+      const submittedId = currentOrder.value.id
+      const tabId = `lab_process_${submittedId}`
+      justSubmittedOrderId.value = submittedId
+      openedProcessDrafts.delete(tabId)
       ElMessage.success('报告出具成功！已自动回传至接诊医生工作台')
       clearSelectedFile()
       processDialogVisible.value = false
+      workspaceTabs.closeSubTab(tabId)
       fetchOrders()
     } else {
       ElMessage.error(res.message || '提交失败')
@@ -1077,14 +1202,57 @@ async function submitReport() {
   }
 }
 
+watch([processDialogVisible, viewDialogVisible], ([procOpen, viewOpen], [prevProcOpen]) => {
+  if (!isViewActive.value) return
+  if (prevProcOpen && !procOpen && currentOrder.value?.id && currentOrder.value.id !== justSubmittedOrderId.value) {
+    saveCurrentProcessDraft()
+  }
+  if (!procOpen && !viewOpen) {
+    workspaceTabs.deactivateSubTabs(LAB_CENTER_ROUTE_KEY)
+  }
+  if (justSubmittedOrderId.value !== null && !procOpen) {
+    justSubmittedOrderId.value = null
+  }
+})
+
 onMounted(() => {
   handleResize()
   window.addEventListener('resize', handleResize)
+  unregisterBaseHandler = workspaceTabs.registerBaseListHandler(LAB_CENTER_ROUTE_KEY, () => {
+    if (processDialogVisible.value && currentOrder.value) {
+      saveCurrentProcessDraft()
+    }
+    processDialogVisible.value = false
+    viewDialogVisible.value = false
+  })
   fetchOrders()
+})
+
+onActivated(() => {
+  isViewActive.value = true
+  const activeId = workspaceTabs.getActiveSubTabId(LAB_CENTER_ROUTE_KEY)
+  if (activeId) {
+    workspaceTabs.activateSubTab(activeId)
+  }
+})
+
+onDeactivated(() => {
+  if (processDialogVisible.value && currentOrder.value) {
+    saveCurrentProcessDraft()
+  }
+  isViewActive.value = false
+  processDialogVisible.value = false
+  viewDialogVisible.value = false
+  imagePreviewVisible.value = false
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  unregisterBaseHandler?.()
+  unregisterBaseHandler = null
+  workspaceTabs.clearRouteSubTabs(LAB_CENTER_ROUTE_KEY)
+  openedProcessDrafts.clear()
+  openedViewSnapshots.clear()
   revokePreviewUrl()
 })
 </script>
@@ -1146,6 +1314,24 @@ onUnmounted(() => {
   margin-bottom: 16px;
   flex-wrap: wrap;
   gap: 12px;
+}
+
+@media (max-width: 768px) {
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .filter-right-group {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .filter-right-group :deep(.el-input) {
+    width: 100% !important;
+  }
 }
 
 .filter-right-group {

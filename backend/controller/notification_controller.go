@@ -291,6 +291,59 @@ func (ctrl *NotificationController) ListNotifications(c *gin.Context) {
 				"payload":    e,
 			})
 		}
+
+	case "admin":
+		pendingReqs, _ := repository.DefaultAccountChangeRepository.ListAll("PENDING", "", "", 20)
+		for _, r := range pendingReqs {
+			nType := "account_request_submitted"
+			title := "新实名信息变更工单待审批"
+			msg := fmt.Sprintf("工单 %s（原因：%s）等待管理员核验审批", r.RequestNo, r.Reason)
+			if r.RequestType == service.AccountRequestTypeResignation {
+				title = "新离职注销审批工单待处理"
+				msg = fmt.Sprintf("离职注销工单 %s（原因：%s）等待管理员核验交接", r.RequestNo, r.Reason)
+			}
+			list = append(list, map[string]interface{}{
+				"id":         r.ID,
+				"biz_key":    fmt.Sprintf("account_request_pending:%s", r.RequestNo),
+				"type":       nType,
+				"title":      title,
+				"message":    msg,
+				"created_at": r.CreatedAt,
+				"payload":    r,
+			})
+		}
+	}
+
+	if service.IsGovernedStaffRole(userRole) {
+		since := time.Now().Add(-7 * 24 * time.Hour)
+		reviewed, _ := repository.DefaultAccountChangeRepository.ListRecentReviewedByUserID(userID, since, 15)
+		for _, r := range reviewed {
+			typeLabel := "实名信息变更"
+			if r.RequestType == service.AccountRequestTypeResignation {
+				typeLabel = "离职注销"
+			}
+			nType := "account_request_approved"
+			title := fmt.Sprintf("%s申请已通过", typeLabel)
+			msg := fmt.Sprintf("工单 %s 已获管理员核准生效", r.RequestNo)
+			if r.Status == service.AccountRequestStatusRejected {
+				nType = "account_request_rejected"
+				title = fmt.Sprintf("%s申请已被驳回", typeLabel)
+				msg = fmt.Sprintf("工单 %s 未获通过，意见：%s", r.RequestNo, r.ReviewComment)
+			}
+			createdAt := r.UpdatedAt
+			if r.ReviewedAt != nil {
+				createdAt = *r.ReviewedAt
+			}
+			list = append(list, map[string]interface{}{
+				"id":         r.ID,
+				"biz_key":    fmt.Sprintf("account_request_result:%s:%s", r.Status, r.RequestNo),
+				"type":       nType,
+				"title":      title,
+				"message":    msg,
+				"created_at": createdAt,
+				"payload":    r,
+			})
+		}
 	}
 
 	c.JSON(http.StatusOK, model.Response{

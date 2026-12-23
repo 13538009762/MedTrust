@@ -1,7 +1,8 @@
 <template>
   <div class="doctor-records-container">
+    <transition name="mt-view-rise" mode="out-in">
     <!-- 视图一：就诊记录列表与统计看板 (LIST) -->
-    <div v-if="currentView === 'LIST'" class="records-list-wrapper">
+    <div v-if="currentView === 'LIST'" key="list" class="records-list-wrapper">
       <EncounterTriageQueuePanel
         v-model:active-status-filter="activeStatusFilter"
         v-model:search-keyword="searchKeyword"
@@ -30,7 +31,7 @@
     </div>
 
     <!-- 视图二：接诊初诊工作台 (CREATE) —— 子组件承载全部模板 (WP-16) -->
-    <div v-else-if="currentView === 'CREATE'">
+    <div v-else-if="currentView === 'CREATE'" key="create">
       <EncounterCreateDialog
         :patient-list="patientList"
         :sel-pid="initForm.patient_id"
@@ -64,7 +65,7 @@
     </div>
 
     <!-- 视图三：最终确诊与规范 SOAP 病历生成存证工作台 (FINAL) -->
-    <div v-else-if="currentView === 'FINAL'">
+    <div v-else-if="currentView === 'FINAL'" :key="`final_${activeRecordForFinal?.id ?? 'none'}`">
       <FinalDiagnosisDialog
         :record="activeRecordForFinal"
         :form-state="finalForm"
@@ -82,7 +83,7 @@
     </div>
 
     <!-- 视图四：全景病历详情调阅工作台 (DETAIL) -->
-    <div v-else-if="currentView === 'DETAIL'" :class="['inpage-workstation-wrapper', { 'tampered-watermark-overlay': detailRecord?.is_tampered }]">
+    <div v-else-if="currentView === 'DETAIL'" :key="`detail_${detailRecord?.id ?? 'none'}`" :class="['inpage-workstation-wrapper', { 'tampered-watermark-overlay': detailRecord?.is_tampered }]">
       <div class="ws-page-header-card sticky-header">
         <div class="ws-header-left">
           <el-button :icon="ArrowLeft" plain size="small" @click="currentView = 'LIST'" class="back-btn">返回列表</el-button>
@@ -133,6 +134,7 @@
         @back="currentView = 'LIST'"
       />
     </div>
+    </transition>
 
     <!-- PDF 电子病历规范预览弹窗 -->
     <RedHeaderPdfPreviewDialog
@@ -174,7 +176,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, onActivated } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { View, Download, ArrowLeft, CopyDocument, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -193,6 +195,8 @@ import { useDoctorRecordList } from '@/composables/useDoctorRecordList'
 import { useDoctorRecordActions } from '@/composables/useDoctorRecordActions'
 import { usePrescriptionPresets } from '@/composables/usePrescriptionPresets'
 import type { MedicalRecordRow, PrescriptionPreset } from '@/types/clinical'
+
+defineOptions({ name: 'DoctorRecordsView' })
 
 // ── 视图编排 ──
 const currentView = ref<'LIST' | 'CREATE' | 'FINAL' | 'DETAIL'>('LIST')
@@ -227,6 +231,9 @@ const {
 const wf = useEncounterWorkflow({
   setView: (view) => { currentView.value = view },
   refreshRecords: fetchRecords,
+  onCreateSubmitted: () => {
+    workspaceTabs.closeSubTab(CREATE_TAB_ID)
+  },
   onFinalSubmitted: (recordId) => {
     const tabId = `dr_final_${recordId}`
     openedFinalSnapshots.delete(tabId)
@@ -295,7 +302,13 @@ function handleAdoptTreatmentFromAI(plan: unknown) {
   const text = typeof plan === 'string'
     ? plan.trim()
     : (plan && typeof plan === 'object'
-        ? String((plan as Record<string, unknown>).plan || (plan as Record<string, unknown>).treatment_plan || (plan as Record<string, unknown>).summary || JSON.stringify(plan)).trim()
+        ? String(
+            (plan as Record<string, unknown>).treatment_plan_text ||
+            (plan as Record<string, unknown>).plan ||
+            (plan as Record<string, unknown>).treatment_plan ||
+            (plan as Record<string, unknown>).summary ||
+            JSON.stringify(plan)
+          ).trim()
         : '')
   if (!text) return
   if (encounterMode.value === 'DIRECT') {
@@ -478,8 +491,12 @@ onMounted(() => {
   }
 })
 
-watch(() => route.query.restore_encounter, (val) => {
-  if (val === '1') {
+onActivated(() => {
+  updateDraftState()
+})
+
+watch(() => [route.path, route.query.restore_encounter] as const, ([path, val]) => {
+  if (path === DOCTOR_RECORDS_ROUTE_KEY && val === '1') {
     const ok = checkAndRestoreDraft(false)
     if (ok) {
       router.replace({ path: '/doctor/records' })

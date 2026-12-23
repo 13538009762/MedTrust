@@ -52,8 +52,12 @@ Thumbs.db
 *.sw?
 scratch/
 .env
-.env*.local
+.env.*
 !.env.example
+*.local.yaml
+*.local.yml
+config.local.*
+*.pem
 backend/data/uploads/*
 !backend/data/uploads/.gitkeep
 backend/data/ipfs_storage/*

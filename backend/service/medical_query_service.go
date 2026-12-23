@@ -134,18 +134,20 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 		query = query.Where("data_type = ?", dataType)
 	}
 
+	keyword = strings.TrimSpace(keyword)
 	if keyword != "" {
+		like := "%" + repository.EscapeLikePattern(keyword) + "%"
 		if currentUserID > 0 && currentUser.Role == "supervisor" {
 			// 监管员仅可按病历编号、患者姓名或完整手机号/身份证号检索，严禁对临床诊断明文做模糊盲注探测
 			query = query.Where(
 				"record_no LIKE ? OR patient_id IN (SELECT id FROM users WHERE real_name LIKE ? OR phone = ? OR id_card = ?)",
-				"%"+keyword+"%", "%"+keyword+"%", keyword, keyword,
+				like, like, keyword, keyword,
 			)
 		} else {
 			// 支持通过病历编号、诊断、症状、检查项目、报告结论，以及患者姓名、完整手机号/身份证号精确检索（防掩码段逐位盲猜）
 			query = query.Where(
 				"record_no LIKE ? OR diagnosis LIKE ? OR symptoms LIKE ? OR exam_items LIKE ? OR exam_result LIKE ? OR patient_id IN (SELECT id FROM users WHERE real_name LIKE ? OR phone = ? OR id_card = ?)",
-				"%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%", "%"+keyword+"%", keyword, keyword,
+				like, like, like, like, like, like, keyword, keyword,
 			)
 		}
 	}

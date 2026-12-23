@@ -160,10 +160,34 @@ func (ctrl *SystemController) UpdateUserStatus(c *gin.Context) {
 		}
 	}
 
-	if err := repository.DefaultUserRepository.UpdateStatus(u.ID, status); err != nil {
+	if u.DeactivatedReason == service.DeactivatedReasonResigned && status != "DISABLED" {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "安全拦截：已办理离职注销归档的账号不可直接恢复启用，如重新入职请按新工号重新建档"})
+		return
+	}
+
+	now := time.Now()
+	statusUpdates := map[string]interface{}{
+		"status":     status,
+		"updated_at": now,
+	}
+	if status == "DISABLED" {
+		if u.DeactivatedReason != service.DeactivatedReasonResigned {
+			statusUpdates["deactivated_reason"] = service.DeactivatedReasonAdminDisabled
+		}
+		if u.DeactivatedAt == nil {
+			statusUpdates["deactivated_at"] = &now
+		}
+	} else {
+		statusUpdates["deactivated_reason"] = ""
+		statusUpdates["deactivated_at"] = nil
+		statusUpdates["deactivation_note"] = ""
+	}
+
+	if err := repository.DefaultUserRepository.UpdateUserFields(u.ID, statusUpdates); err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "更新账号状态失败: " + err.Error()})
 		return
 	}
+	repository.InvalidateUserStatus(u.ID)
 	u.Status = status
 	if status == "DISABLED" {
 		sse.Default.DisconnectUser(u.ID)
@@ -208,6 +232,10 @@ func (ctrl *SystemController) ResetUserPassword(c *gin.Context) {
 
 	if u.ID == c.GetUint64("user_id") {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "安全拦截：禁止通过重置接口重置当前登录自身密码，请前往个人中心自主修改"})
+		return
+	}
+	if u.DeactivatedReason == service.DeactivatedReasonResigned {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "安全拦截：已离职注销归档的账号禁止重置密码"})
 		return
 	}
 
@@ -460,6 +488,10 @@ func (ctrl *SystemController) UpdateUser(c *gin.Context) {
 		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "用户不存在"})
 		return
 	}
+	if u.DeactivatedReason == service.DeactivatedReasonResigned {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "安全拦截：已离职注销归档的账号禁止修改档案资料"})
+		return
+	}
 
 	var dto UpdateUserDTO
 	if err := c.ShouldBindJSON(&dto); err != nil {
@@ -572,6 +604,10 @@ func (ctrl *SystemController) UnlockUser(c *gin.Context) {
 	u, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(paramID)
 	if err != nil || u == nil {
 		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "用户不存在"})
+		return
+	}
+	if u.DeactivatedReason == service.DeactivatedReasonResigned {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "安全拦截：已离职注销归档的账号禁止解除锁定"})
 		return
 	}
 

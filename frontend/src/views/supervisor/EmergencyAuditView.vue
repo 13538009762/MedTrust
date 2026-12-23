@@ -23,21 +23,25 @@
         </el-radio-group>
       </div>
       <el-table :data="filteredEvents" v-loading="loading" stripe :row-class-name="tableRowClassName" style="width: 100%" empty-text="当前筛选条件下暂无紧急访问工单">
-        <el-table-column prop="event_no" label="事件流水单号" width="160" />
-        <el-table-column prop="created_at" label="发生时间" width="155">
+        <el-table-column label="事件单号 / 时间" width="156">
           <template #default="{ row }">
-            <span class="mono text-xs">{{ row.created_at ? String(row.created_at).replace('T', ' ').slice(0, 16) : '-' }}</span>
+            <div class="mono text-xs font-semibold">{{ row.event_no }}</div>
+            <div class="mono text-xs text-slate-500">{{ row.created_at ? String(row.created_at).replace('T', ' ').slice(0, 16) : '-' }}</div>
           </template>
         </el-table-column>
-        <el-table-column prop="doctor_name" label="调阅医生" width="120" />
-        <el-table-column prop="source_hospital_name" label="调阅方医院" width="150" />
-        <el-table-column prop="patient_name" label="涉及患者" width="100" />
-        <el-table-column prop="emergency_reason" label="急救原因" width="110">
+        <el-table-column label="调阅医生 / 医院" width="150" show-overflow-tooltip>
           <template #default="{ row }">
-            <el-tag size="small" type="danger">{{ row.emergency_reason }}</el-tag>
+            <div class="font-medium text-slate-800">{{ row.doctor_name }}</div>
+            <div class="text-xs text-slate-500">{{ row.source_hospital_name || '-' }}</div>
           </template>
         </el-table-column>
-        <el-table-column prop="rule_pre_screen" label="规则初筛结论" width="160">
+        <el-table-column prop="patient_name" label="涉及患者" width="86" />
+        <el-table-column prop="emergency_reason" label="急救原因" width="148">
+          <template #default="{ row }">
+            <el-tag size="small" type="danger">{{ formatEmergencyReason(row.emergency_reason) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="rule_pre_screen" label="规则初筛结论" width="136">
           <template #default="{ row }">
             <el-tag
               size="small"
@@ -48,7 +52,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="patient_feedback" label="患者知情确认" width="145">
+        <el-table-column prop="patient_feedback" label="患者知情确认" width="124">
           <template #default="{ row }">
             <el-tag v-if="row.patient_feedback === 'CONFIRMED'" type="success" size="small" effect="plain">正常抢救 (无异议)</el-tag>
             <el-tag v-else-if="row.patient_feedback === 'OBJECTED'" type="danger" size="small" effect="dark">
@@ -57,7 +61,7 @@
             <el-tag v-else type="info" size="small">等待确认</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="audit_status" label="监管审核状态" width="140">
+        <el-table-column prop="audit_status" label="监管审核状态" width="96">
           <template #default="{ row }">
             <el-tag v-if="row.audit_status === 'CLOSED_APPROVED'" type="success" size="small">正常结案</el-tag>
             <el-tag v-else-if="row.audit_status === 'CLOSED_VIOLATION'" type="danger" size="small">确认违规</el-tag>
@@ -65,7 +69,7 @@
             <el-tag v-else type="primary" size="small">待审核</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="审核判定与处置" width="200" fixed="right">
+        <el-table-column label="审核判定与处置" width="150" fixed="right">
           <template #default="{ row }">
             <div class="action-btns">
               <el-button
@@ -218,6 +222,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { formatEmergencyReason } from '@/utils/tableDisplayHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DocumentChecked } from '@element-plus/icons-vue'
 import {

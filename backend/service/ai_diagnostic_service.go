@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -276,18 +278,27 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 		prevTime = &curTime
 	}
 
-	// 5. 既往用药史梳理与耐药/治疗反应分析
+	// 5. 既往用药史梳理与耐药/治疗反应分析（归一化字面量 \\n、过滤纯章节标题并去重）
 	var pastMeds []string
 	medMap := make(map[string]bool)
 	for _, r := range authorizedRecords {
-		if r.TreatmentPlan != "" {
-			lines := strings.Split(r.TreatmentPlan, "\n")
-			for _, l := range lines {
-				l = strings.TrimSpace(l)
-				if l != "" && !medMap[l] {
-					medMap[l] = true
-					pastMeds = append(pastMeds, l)
-				}
+		normalized := normalizeRecordText(r.TreatmentPlan)
+		if normalized == "" {
+			continue
+		}
+		for _, rawLine := range strings.Split(normalized, "\n") {
+			l := strings.TrimSpace(rawLine)
+			if l == "" || isPureBracketHeader(l) {
+				continue
+			}
+			clean := stripLeadingListMarker(l)
+			if clean == "" {
+				continue
+			}
+			key := compactDedupKey(clean)
+			if key != "" && !medMap[key] {
+				medMap[key] = true
+				pastMeds = append(pastMeds, clean)
 			}
 		}
 	}
@@ -303,7 +314,8 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 			}
 			abnormalLabs = append(abnormalLabs, model.LabIndicatorItem{
 				ItemName:      eo.ExamItem,
-				HistoryValue:  eo.ExamResult,
+				HistoryValue:  normalizeRecordText(eo.ExamResult),
+				Conclusion:    strings.TrimSpace(eo.ExamConclusion),
 				Status:        status,
 				ClinicalAlert: alert,
 			})
@@ -407,31 +419,10 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 
 	if apiKey != "" && apiUrl != "" && aiCfg.Enabled {
 		llmRes, err := s.callExternalLLM(ctx, meta.RequestID, apiUrl, apiKey, modelName, rawPrompt)
-		if err == nil && llmRes != nil {
-			// 保留基础授权统计与患者上下文，覆盖大模型分析结论
-			llmRes.PatientID = result.PatientID
-			llmRes.PatientName = result.PatientName
-			llmRes.PatientGender = result.PatientGender
-			llmRes.PatientAge = result.PatientAge
-			llmRes.PatientNo = result.PatientNo
-			llmRes.AuthorizedRecordCount = result.AuthorizedRecordCount
-			llmRes.TotalExamOrderCount = result.TotalExamOrderCount
-			llmRes.SOAPSummary = result.SOAPSummary
-			llmRes.HiddenAllergyClues = result.HiddenAllergyClues
-			llmRes.SemanticContradictions = result.SemanticContradictions
-			llmRes.PostVerificationGuard = result.PostVerificationGuard
-			llmRes.ExcludedTamperedCount = result.ExcludedTamperedCount
-			llmRes.ExcludedTamperedRecords = result.ExcludedTamperedRecords
-			llmRes.TimelineCorrelation = result.TimelineCorrelation
-			llmRes.RawPrompt = rawPrompt
-			llmRes.EngineMode = "EXTERNAL_API"
-			llmRes.ModelName = modelName
-
-			// WP-05 / Task 8: LLM 输出全字段后置护栏——覆盖 predicted_diseases、SOAPSummary(Assessment/Plan)、
-			// TreatmentPlanText、SuggestedOrders 及 AnalysisSummary
-			s.enforceNonDiagnosticOutputGuard(llmRes, authorizedRecords)
-
-			result = llmRes
+		if err != nil {
+			log.Printf("[AI-Diagnostic] external LLM failed (model=%s, url=%s): %v — fallback to built-in engine", modelName, apiUrl, err)
+		} else if llmRes != nil {
+			mergeExternalLLMResult(result, llmRes, modelName)
 		}
 	}
 	s.enforceNonDiagnosticOutputGuard(result, authorizedRecords)
@@ -594,96 +585,629 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 	return validatedIDs
 }
 
-// generateSOAPSummary 提炼跨院病程 SOAP 结构化接诊摘要
+var (
+	inlinePhonePIIRegex    = regexp.MustCompile(`(^|[^\d])(1[3-9]\d)\d{4}(\d{4})([^\d]|$)`)
+	inlineID18PIIRegex     = regexp.MustCompile(`(^|[^\d])(\d{6})(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(\d{3}[\dXx])([^\d]|$)`)
+	inlineID15PIIRegex     = regexp.MustCompile(`(^|[^\d])(\d{6})\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(\d{3})([^\d]|$)`)
+	leadingListMarkerRegex   = regexp.MustCompile(`^(?:\d+[.、．\)]\s*|[•·\-*]\s+)`)
+	leadingBracketTagRegex   = regexp.MustCompile(`^【[^】]{1,40}】\s*`)
+	diagSectionHeaderRegex   = regexp.MustCompile(`【(?:初步诊断|临床初步诊断评估|最终诊断|临床诊断|诊断|确诊)】`)
+	vitalBPRegex             = regexp.MustCompile(`(?i)(?:血压|BP)\s*[:：]?\s*(\d{2,3}(?:\.\d+)?)\s*/\s*(\d{2,3}(?:\.\d+)?)`)
+	vitalHRRegex             = regexp.MustCompile(`(?i)(?:心率|脉搏|HR)\s*[:：]?\s*(\d{2,3}(?:\.\d+)?)`)
+	vitalTempRegex           = regexp.MustCompile(`(?i)(?:体温|(?:\bT\b))\s*[:：]?\s*(\d{2}(?:\.\d+)?)`)
+	vitalSpO2Regex           = regexp.MustCompile(`(?i)(?:血氧(?:饱和度)?|SpO2)\s*[:：]?\s*(\d{2,3}(?:\.\d+)?)`)
+)
+
+func normalizeRecordText(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	s := strings.ReplaceAll(raw, "\\r\\n", "\n")
+	s = strings.ReplaceAll(s, "\\n", "\n")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	return strings.TrimSpace(s)
+}
+
+func maskInlinePII(text string) string {
+	if text == "" {
+		return ""
+	}
+	s := inlineID18PIIRegex.ReplaceAllString(text, "${1}${2}********${3}${4}")
+	s = inlineID15PIIRegex.ReplaceAllString(s, "${1}${2}******${3}${4}")
+	s = inlinePhonePIIRegex.ReplaceAllString(s, "${1}${2}****${3}${4}")
+	return s
+}
+
+func isPureBracketHeader(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, "【") && strings.HasSuffix(t, "】") && strings.Count(t, "【") == 1 && strings.Count(t, "】") == 1
+}
+
+func stripLeadingListMarker(line string) string {
+	return strings.TrimSpace(leadingListMarkerRegex.ReplaceAllString(strings.TrimSpace(line), ""))
+}
+
+func compactDedupKey(s string) string {
+	norm := normalizeRecordText(s)
+	norm = strings.ToLower(norm)
+	replacer := strings.NewReplacer(" ", "", "\t", "", "\n", "", "，", "", ",", "", "。", "", "；", "", ";", "", "：", "", ":", "", "（", "(", "）", ")")
+	return replacer.Replace(norm)
+}
+
+func extractCleanDiagnosesFromField(rawDiag string) []string {
+	s := maskInlinePII(normalizeRecordText(rawDiag))
+	if s == "" {
+		return nil
+	}
+
+	target := s
+	if loc := diagSectionHeaderRegex.FindStringIndex(s); loc != nil {
+		after := s[loc[1]:]
+		if nextBracket := strings.Index(after, "【"); nextBracket >= 0 {
+			after = after[:nextBracket]
+		}
+		target = strings.TrimSpace(after)
+	} else {
+		for leadingBracketTagRegex.MatchString(target) {
+			target = strings.TrimSpace(leadingBracketTagRegex.ReplaceAllString(target, ""))
+		}
+	}
+
+	if target == "" {
+		return nil
+	}
+
+	splitter := regexp.MustCompile(`[；;\n]+`)
+	parts := splitter.Split(target, -1)
+	var out []string
+	for _, p := range parts {
+		item := strings.TrimSpace(p)
+		item = strings.TrimRight(item, "。.;；,， ")
+		item = stripLeadingListMarker(item)
+		if item == "" {
+			continue
+		}
+		// 过滤旧式自由文本中的非诊断操作提示语
+		if strings.HasPrefix(item, "需跨院紧急调阅") || strings.HasPrefix(item, "建议结合临床") || strings.HasPrefix(item, "本记录已纳入") {
+			continue
+		}
+		if idx := strings.Index(item, "需跨院紧急调阅"); idx > 0 {
+			item = strings.TrimSpace(strings.TrimRight(item[:idx], "。.;；,， "))
+		}
+		if item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func isCriticalDiagnosis(diag string) bool {
+	upper := strings.ToUpper(diag)
+	keywords := []string{
+		"心肌梗死", "AMI", "主动脉夹层", "休克", "不稳定型心绞痛", "心绞痛",
+		"冠状动脉粥样硬化", "冠心病", "高血压 3级", "高血压3级", "高血压病III级",
+		"很高危", "极高危", "乙型病毒性肝炎", "HBV", "HIV", "艾滋",
+		"肺结核", "严重过敏", "恶性肿瘤", "消化道出血",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(upper, strings.ToUpper(kw)) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseVitalSignsToItems(raw string) []model.SOAPVitalItem {
+	s := normalizeRecordText(raw)
+	if s == "" {
+		return nil
+	}
+	var items []model.SOAPVitalItem
+
+	if m := vitalBPRegex.FindStringSubmatch(s); len(m) == 3 {
+		sbp, err1 := strconv.ParseFloat(m[1], 64)
+		dbp, err2 := strconv.ParseFloat(m[2], 64)
+		status := "NORMAL"
+		if err1 == nil && err2 == nil {
+			if sbp >= 180 || dbp >= 120 || sbp < 90 || dbp < 60 {
+				status = "ABNORMAL"
+			} else if sbp >= 130 || dbp >= 80 {
+				status = "ELEVATED"
+			}
+		}
+		items = append(items, model.SOAPVitalItem{
+			Label:  "血压",
+			Value:  fmt.Sprintf("%s/%s mmHg", m[1], m[2]),
+			Status: status,
+		})
+	}
+	if m := vitalHRRegex.FindStringSubmatch(s); len(m) == 2 {
+		hr, err := strconv.ParseFloat(m[1], 64)
+		status := "NORMAL"
+		if err == nil {
+			if hr >= 130 || hr < 45 {
+				status = "ABNORMAL"
+			} else if hr > 100 || hr < 60 {
+				status = "ELEVATED"
+			}
+		}
+		items = append(items, model.SOAPVitalItem{
+			Label:  "心率",
+			Value:  fmt.Sprintf("%s bpm", m[1]),
+			Status: status,
+		})
+	}
+	if m := vitalTempRegex.FindStringSubmatch(s); len(m) == 2 {
+		temp, err := strconv.ParseFloat(m[1], 64)
+		status := "NORMAL"
+		if err == nil {
+			if temp >= 39.0 || temp < 35.0 {
+				status = "ABNORMAL"
+			} else if temp > 37.2 || temp < 36.0 {
+				status = "ELEVATED"
+			}
+		}
+		items = append(items, model.SOAPVitalItem{
+			Label:  "体温",
+			Value:  fmt.Sprintf("%s ℃", m[1]),
+			Status: status,
+		})
+	}
+	if m := vitalSpO2Regex.FindStringSubmatch(s); len(m) == 2 {
+		spo2, err := strconv.ParseFloat(m[1], 64)
+		status := "NORMAL"
+		if err == nil {
+			if spo2 < 90 {
+				status = "ABNORMAL"
+			} else if spo2 < 95 {
+				status = "ELEVATED"
+			}
+		}
+		items = append(items, model.SOAPVitalItem{
+			Label:  "血氧",
+			Value:  fmt.Sprintf("%s%%", m[1]),
+			Status: status,
+		})
+	}
+	return items
+}
+
+func containsAnyKeyword(s string, keywords []string) bool {
+	lower := strings.ToLower(s)
+	for _, kw := range keywords {
+		if strings.Contains(lower, strings.ToLower(kw)) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractCategorizedPlanGroups(records []model.MedicalRecord) []model.SOAPPlanGroup {
+	const (
+		catSafety    = "禁忌与安全警示"
+		catMeds      = "既往核心用药"
+		catExams     = "既往检查与处置"
+		catLifestyle = "生活方式与随访"
+	)
+
+	order := []string{catSafety, catMeds, catExams, catLifestyle}
+	buckets := map[string][]string{
+		catSafety:    {},
+		catMeds:      {},
+		catExams:     {},
+		catLifestyle: {},
+	}
+	seen := make(map[string]bool)
+
+	safetyKws := []string{"严禁", "禁用", "忌用", "过敏", "防刺伤", "职业暴露", "双层手套", "防护规程"}
+	medKws := []string{
+		"片", "胶囊", "mg", "qd", "bid", "tid", "qn", "po", "口服", "微泵", "注射", "静脉",
+		"阿司匹林", "氨氯地平", "硝苯地平", "阿托伐他汀", "氯吡格雷", "单硝酸", "替米沙坦",
+		"倍他司汀", "奥美拉唑", "硝普钠", "抗血小板", "抗感染", "降压", "调脂", "抗眩晕", "服用药物",
+	}
+	examKws := []string{
+		"心电图", "ct", "mri", "tcd", "造影", "pci", "支架", "监护", "吸氧",
+		"血常规", "生化", "肌钙蛋白", "心肌酶", "静脉通路", "卧床", "会诊", "观察", "复查", "随访", "对症治疗",
+	}
+
+	splitter := regexp.MustCompile(`[；;\n]+`)
+
+	for _, r := range records {
+		norm := maskInlinePII(normalizeRecordText(r.TreatmentPlan))
+		if norm == "" {
+			continue
+		}
+		currentSection := ""
+		for _, rawLine := range strings.Split(norm, "\n") {
+			trimmed := strings.TrimSpace(rawLine)
+			if trimmed == "" {
+				continue
+			}
+			if isPureBracketHeader(trimmed) {
+				currentSection = trimmed
+				continue
+			}
+			for _, seg := range splitter.Split(trimmed, -1) {
+				item := strings.TrimRight(stripLeadingListMarker(seg), "。.;；,， ")
+				if item == "" || isPureBracketHeader(item) {
+					continue
+				}
+				key := compactDedupKey(item)
+				if key == "" || seen[key] {
+					continue
+				}
+				seen[key] = true
+
+				switch {
+				case containsAnyKeyword(item, safetyKws):
+					buckets[catSafety] = append(buckets[catSafety], item)
+				case strings.Contains(currentSection, "处方用药") || containsAnyKeyword(item, medKws):
+					buckets[catMeds] = append(buckets[catMeds], item)
+				case containsAnyKeyword(item, examKws):
+					buckets[catExams] = append(buckets[catExams], item)
+				default:
+					buckets[catLifestyle] = append(buckets[catLifestyle], item)
+				}
+			}
+		}
+	}
+
+	var groups []model.SOAPPlanGroup
+	for _, cat := range order {
+		if len(buckets[cat]) > 0 {
+			groups = append(groups, model.SOAPPlanGroup{
+				Category: cat,
+				Items:    buckets[cat],
+			})
+		}
+	}
+	return groups
+}
+
+func mergeExternalLLMResult(base *model.DiagnosticAssistResult, llmRes *model.DiagnosticAssistResult, modelName string) {
+	if base == nil || llmRes == nil {
+		return
+	}
+	if strings.TrimSpace(llmRes.AnalysisSummary) != "" {
+		base.AnalysisSummary = strings.TrimSpace(llmRes.AnalysisSummary)
+	}
+	if strings.TrimSpace(llmRes.SOAPSummary.Subjective) != "" {
+		base.SOAPSummary.Subjective = strings.TrimSpace(llmRes.SOAPSummary.Subjective)
+	}
+	if strings.TrimSpace(llmRes.SOAPSummary.Objective) != "" {
+		base.SOAPSummary.Objective = strings.TrimSpace(llmRes.SOAPSummary.Objective)
+	}
+	if strings.TrimSpace(llmRes.SOAPSummary.Assessment) != "" {
+		base.SOAPSummary.Assessment = strings.TrimSpace(llmRes.SOAPSummary.Assessment)
+	}
+	if strings.TrimSpace(llmRes.SOAPSummary.Plan) != "" {
+		base.SOAPSummary.Plan = strings.TrimSpace(llmRes.SOAPSummary.Plan)
+	}
+
+	// 合并隐匿过敏线索：保留确定性安全线索并追加 LLM 新发现，存在真实线索时移除“排查正常”占位条目
+	if len(llmRes.HiddenAllergyClues) > 0 {
+		seenClue := make(map[string]bool)
+		var merged []model.HiddenClueDTO
+		appendClue := func(c model.HiddenClueDTO) {
+			if strings.TrimSpace(c.ClueType) == "" && strings.TrimSpace(c.Content) == "" {
+				return
+			}
+			k := compactDedupKey(c.ClueType + "|" + c.SourceRecordNo + "|" + c.Content)
+			if !seenClue[k] {
+				seenClue[k] = true
+				merged = append(merged, c)
+			}
+		}
+		for _, c := range base.HiddenAllergyClues {
+			if !strings.Contains(c.ClueType, "正常") {
+				appendClue(c)
+			}
+		}
+		for _, c := range llmRes.HiddenAllergyClues {
+			if !strings.Contains(c.ClueType, "正常") {
+				appendClue(c)
+			}
+		}
+		if len(merged) > 0 {
+			base.HiddenAllergyClues = merged
+		}
+	}
+
+	// 合并跨院语义矛盾：保留确定性矛盾并追加 LLM 新发现，存在真实矛盾时移除“核验正常”占位条目
+	if len(llmRes.SemanticContradictions) > 0 {
+		seenCT := make(map[string]bool)
+		var merged []model.SemanticContradictionDTO
+		appendCT := func(ct model.SemanticContradictionDTO) {
+			if strings.TrimSpace(ct.ContradictionType) == "" && strings.TrimSpace(ct.Description) == "" {
+				return
+			}
+			k := compactDedupKey(ct.ContradictionType + "|" + ct.Description)
+			if !seenCT[k] {
+				seenCT[k] = true
+				merged = append(merged, ct)
+			}
+		}
+		for _, ct := range base.SemanticContradictions {
+			if !strings.Contains(ct.ContradictionType, "正常") {
+				appendCT(ct)
+			}
+		}
+		for _, ct := range llmRes.SemanticContradictions {
+			if !strings.Contains(ct.ContradictionType, "正常") {
+				appendCT(ct)
+			}
+		}
+		if len(merged) > 0 {
+			base.SemanticContradictions = merged
+		}
+	}
+
+	// 合并临床警告
+	if len(llmRes.ClinicalWarnings) > 0 {
+		seenWarn := make(map[string]bool)
+		var merged []string
+		for _, w := range base.ClinicalWarnings {
+			k := compactDedupKey(w)
+			if k != "" && !seenWarn[k] {
+				seenWarn[k] = true
+				merged = append(merged, w)
+			}
+		}
+		for _, w := range llmRes.ClinicalWarnings {
+			w = strings.TrimSpace(w)
+			k := compactDedupKey(w)
+			if w != "" && k != "" && !seenWarn[k] {
+				seenWarn[k] = true
+				merged = append(merged, w)
+			}
+		}
+		base.ClinicalWarnings = merged
+	}
+
+	base.EngineMode = "EXTERNAL_API"
+	base.ModelName = modelName
+}
+
+// generateSOAPSummary 提炼跨院病程 SOAP 结构化接诊摘要（去重、清洗、结构化分组）
 func (s *AIDiagnosticService) generateSOAPSummary(
 	req model.DiagnosticAssistRequest,
 	patient model.User,
 	records []model.MedicalRecord,
 	abnormalLabs []model.LabIndicatorItem,
 ) model.SOAPSummaryDTO {
-	// S (Subjective)
-	var sBuilder strings.Builder
-	if req.CurrentSymptoms != "" {
-		sBuilder.WriteString(fmt.Sprintf("【本次接诊主诉】%s", req.CurrentSymptoms))
-	} else {
-		sBuilder.WriteString("【本次就诊】调阅跨院既往病程档案")
-	}
-	if req.PresentIllness != "" {
-		sBuilder.WriteString(fmt.Sprintf("；现病史：%s", req.PresentIllness))
-	}
-	if len(records) > 0 {
-		var complaints []string
-		for _, r := range records {
-			text := r.ChiefComplaint
-			if text == "" {
-				text = r.Symptoms
-			}
-			if text != "" {
-				complaints = append(complaints, fmt.Sprintf("%s(%s): %s", r.HospitalName, r.CreatedAt.Format("2006-01-02"), text))
-			}
-		}
-		if len(complaints) > 0 {
-			sBuilder.WriteString("；【跨院既往主诉轨迹】" + strings.Join(complaints, "；"))
-		}
+	dto := model.SOAPSummaryDTO{
+		CurrentComplaint: strings.TrimSpace(req.CurrentSymptoms),
+		PresentIllness:   strings.TrimSpace(req.PresentIllness),
+		TotalRecordCount: len(records),
 	}
 
-	// O (Objective)
-	var oBuilder strings.Builder
-	if req.VitalSigns != "" {
-		oBuilder.WriteString(fmt.Sprintf("【当前生命体征】%s；", req.VitalSigns))
+	// ── S (Subjective) ──
+	complaintIdx := make(map[string]int)
+	var subjectiveItems []model.SOAPComplaintItem
+	mergedDuplicates := 0
+	for _, r := range records {
+		text := normalizeRecordText(r.ChiefComplaint)
+		if text == "" {
+			text = normalizeRecordText(r.Symptoms)
+		}
+		if text == "" {
+			continue
+		}
+		visitDate := r.CreatedAt.Format("2006-01-02")
+		key := fmt.Sprintf("%s|%s|%s", visitDate, strings.TrimSpace(r.HospitalName), compactDedupKey(text))
+		if idx, ok := complaintIdx[key]; ok {
+			subjectiveItems[idx].RepeatCount++
+			mergedDuplicates++
+			continue
+		}
+		complaintIdx[key] = len(subjectiveItems)
+		subjectiveItems = append(subjectiveItems, model.SOAPComplaintItem{
+			VisitDate:    visitDate,
+			HospitalName: strings.TrimSpace(r.HospitalName),
+			Department:   strings.TrimSpace(r.DepartmentName),
+			Complaint:    maskInlinePII(text),
+			RepeatCount:  1,
+		})
 	}
-	var labFindings []string
+	sort.SliceStable(subjectiveItems, func(i, j int) bool {
+		if subjectiveItems[i].VisitDate != subjectiveItems[j].VisitDate {
+			return subjectiveItems[i].VisitDate > subjectiveItems[j].VisitDate
+		}
+		if subjectiveItems[i].HospitalName != subjectiveItems[j].HospitalName {
+			return subjectiveItems[i].HospitalName < subjectiveItems[j].HospitalName
+		}
+		return subjectiveItems[i].Complaint < subjectiveItems[j].Complaint
+	})
+	dto.SubjectiveItems = subjectiveItems
+	dto.MergedDuplicateCount = mergedDuplicates
+
+	var sLines []string
+	if dto.CurrentComplaint != "" {
+		cur := "本次主诉：" + dto.CurrentComplaint
+		if dto.PresentIllness != "" {
+			cur += "（现病史：" + dto.PresentIllness + "）"
+		}
+		sLines = append(sLines, cur)
+	}
+	if len(subjectiveItems) > 0 {
+		limit := len(subjectiveItems)
+		if limit > 6 {
+			limit = 6
+		}
+		for _, item := range subjectiveItems[:limit] {
+			shortDate := item.VisitDate
+			if len(shortDate) >= 10 {
+				shortDate = shortDate[5:10]
+			}
+			line := fmt.Sprintf("• %s %s：%s", shortDate, item.HospitalName, item.Complaint)
+			if item.RepeatCount > 1 {
+				line += fmt.Sprintf(" ×%d", item.RepeatCount)
+			}
+			sLines = append(sLines, line)
+		}
+		if len(subjectiveItems) > limit {
+			sLines = append(sLines, fmt.Sprintf("…另有 %d 条较早记录（可展开查看或切换时间轴）", len(subjectiveItems)-limit))
+		}
+	} else if dto.CurrentComplaint == "" {
+		sLines = append(sLines, "调阅跨院既往病程档案，暂无既往主诉记录")
+	}
+	dto.Subjective = strings.Join(sLines, "\n")
+
+	// ── O (Objective) ──
+	dto.VitalItems = parseVitalSignsToItems(req.VitalSigns)
+	normalCount := 0
+	var objFindings []model.SOAPExamFinding
 	for _, lab := range abnormalLabs {
 		if lab.Status == "ABNORMAL" || lab.Status == "WARNING" {
-			labFindings = append(labFindings, fmt.Sprintf("%s (%s - %s)", lab.ItemName, lab.HistoryValue, lab.Status))
+			detail := normalizeRecordText(lab.HistoryValue)
+			conc := strings.TrimSpace(lab.Conclusion)
+			if conc == "" {
+				firstLine := strings.Split(detail, "\n")[0]
+				conc = strings.TrimSpace(firstLine)
+			}
+			objFindings = append(objFindings, model.SOAPExamFinding{
+				ItemName:   lab.ItemName,
+				Conclusion: conc,
+				Detail:     detail,
+				Status:     lab.Status,
+			})
+		} else if lab.ItemName != "检验/检查" {
+			normalCount++
 		}
 	}
-	if len(labFindings) > 0 {
-		oBuilder.WriteString("【跨院客观检验与查体所见】" + strings.Join(labFindings, "；"))
-	} else {
-		oBuilder.WriteString("【跨院客观检验】本次授权调阅范围内既往化验指标未见异常或危急值记录")
-	}
+	dto.ObjectiveFindings = objFindings
+	dto.NormalExamCount = normalCount
 
-	// A (Assessment - 客观摘录各院既有确诊结论，绝不做新诊断)
-	var aBuilder strings.Builder
-	diagnosesMap := make(map[string]string)
+	var oLines []string
+	if strings.TrimSpace(req.VitalSigns) != "" {
+		oLines = append(oLines, "当前生命体征："+strings.TrimSpace(req.VitalSigns))
+	}
+	if len(objFindings) > 0 {
+		for _, f := range objFindings {
+			oLines = append(oLines, fmt.Sprintf("• %s：%s", f.ItemName, f.Conclusion))
+		}
+		if normalCount > 0 {
+			oLines = append(oLines, fmt.Sprintf("另有 %d 项既往常规检查结果正常", normalCount))
+		}
+	} else {
+		if normalCount > 0 {
+			oLines = append(oLines, fmt.Sprintf("本次授权调阅范围内既往 %d 项检验/检查未见异常或危急值记录", normalCount))
+		} else {
+			oLines = append(oLines, "本次授权调阅范围内既往化验指标未见异常或危急值记录")
+		}
+	}
+	dto.Objective = strings.Join(oLines, "\n")
+
+	// ── A (Assessment - 客观摘录并去重清洗各院既有确诊结论，按危重度/时间确定性排序) ──
+	type diagAgg struct {
+		item     model.SOAPDiagnosisItem
+		hospSeen map[string]bool
+	}
+	diagMap := make(map[string]*diagAgg)
 	for _, r := range records {
-		d := strings.TrimSpace(r.Diagnosis)
-		if d != "" {
-			diagnosesMap[d] = r.HospitalName
+		visitDate := r.CreatedAt.Format("2006-01-02")
+		hosp := strings.TrimSpace(r.HospitalName)
+		for _, cleanDiag := range extractCleanDiagnosesFromField(r.Diagnosis) {
+			key := compactDedupKey(cleanDiag)
+			if key == "" {
+				continue
+			}
+			agg, exists := diagMap[key]
+			if !exists {
+				agg = &diagAgg{
+					item: model.SOAPDiagnosisItem{
+						Diagnosis:  cleanDiag,
+						Hospitals:  []string{},
+						LatestDate: visitDate,
+						Count:      0,
+						IsCritical: isCriticalDiagnosis(cleanDiag),
+					},
+					hospSeen: make(map[string]bool),
+				}
+				diagMap[key] = agg
+			}
+			agg.item.Count++
+			if visitDate > agg.item.LatestDate {
+				agg.item.LatestDate = visitDate
+			}
+			if hosp != "" && !agg.hospSeen[hosp] {
+				agg.hospSeen[hosp] = true
+				agg.item.Hospitals = append(agg.item.Hospitals, hosp)
+			}
 		}
 	}
-	if len(diagnosesMap) > 0 {
-		var diagItems []string
-		for diag, hosp := range diagnosesMap {
-			diagItems = append(diagItems, fmt.Sprintf("%s (由 %s 确诊)", diag, hosp))
+	var assessmentItems []model.SOAPDiagnosisItem
+	for _, agg := range diagMap {
+		sort.Strings(agg.item.Hospitals)
+		assessmentItems = append(assessmentItems, agg.item)
+	}
+	sort.Slice(assessmentItems, func(i, j int) bool {
+		if assessmentItems[i].IsCritical != assessmentItems[j].IsCritical {
+			return assessmentItems[i].IsCritical
 		}
-		aBuilder.WriteString("【跨机构既有确诊记录归纳】" + strings.Join(diagItems, "；") + "。（注：AI 严禁并不会下达任何新疾病确诊，本栏目仅客观摘录既往已确立诊断，供接诊医生鉴别衔接）")
+		if assessmentItems[i].LatestDate != assessmentItems[j].LatestDate {
+			return assessmentItems[i].LatestDate > assessmentItems[j].LatestDate
+		}
+		if assessmentItems[i].Count != assessmentItems[j].Count {
+			return assessmentItems[i].Count > assessmentItems[j].Count
+		}
+		return assessmentItems[i].Diagnosis < assessmentItems[j].Diagnosis
+	})
+	dto.AssessmentItems = assessmentItems
+
+	if len(assessmentItems) > 0 {
+		var aLines []string
+		limit := len(assessmentItems)
+		if limit > 8 {
+			limit = 8
+		}
+		for _, d := range assessmentItems[:limit] {
+			metaParts := []string{}
+			if len(d.Hospitals) > 0 {
+				metaParts = append(metaParts, strings.Join(d.Hospitals, "/"))
+			}
+			if d.LatestDate != "" {
+				metaParts = append(metaParts, d.LatestDate)
+			}
+			if d.Count > 1 {
+				metaParts = append(metaParts, fmt.Sprintf("×%d", d.Count))
+			}
+			if len(metaParts) > 0 {
+				aLines = append(aLines, fmt.Sprintf("• %s（%s）", d.Diagnosis, strings.Join(metaParts, " · ")))
+			} else {
+				aLines = append(aLines, "• "+d.Diagnosis)
+			}
+		}
+		if len(assessmentItems) > limit {
+			aLines = append(aLines, fmt.Sprintf("…共 %d 项既往确诊记录", len(assessmentItems)))
+		}
+		dto.Assessment = strings.Join(aLines, "\n")
 	} else {
-		aBuilder.WriteString("跨院暂无既往确诊档案，建议接诊医生结合本次查体与主诉确立初诊印象。")
+		dto.Assessment = "跨院暂无既往确诊档案，建议接诊医生结合本次查体与主诉确立初诊印象。"
 	}
 
-	// P (Plan - 历史处置与已用药物记录)
-	var pBuilder strings.Builder
-	var treatments []string
-	for _, r := range records {
-		t := strings.TrimSpace(r.TreatmentPlan)
-		if t != "" {
-			treatments = append(treatments, fmt.Sprintf("%s 处方/方案: %s", r.HospitalName, t))
+	// ── P (Plan - 分类去重整理历史处置、用药与安全禁忌) ──
+	planGroups := extractCategorizedPlanGroups(records)
+	dto.PlanGroups = planGroups
+	if len(planGroups) > 0 {
+		var pLines []string
+		for _, g := range planGroups {
+			maxItems := 5
+			shown := g.Items
+			suffix := ""
+			if len(shown) > maxItems {
+				shown = shown[:maxItems]
+				suffix = fmt.Sprintf(" …等共 %d 项", len(g.Items))
+			}
+			pLines = append(pLines, fmt.Sprintf("【%s】%s%s", g.Category, strings.Join(shown, "；"), suffix))
 		}
-	}
-	if len(treatments) > 0 {
-		pBuilder.WriteString("【跨院历史用药与处置方案】" + strings.Join(treatments, " | ") + "。（注：仅供用药史追溯与防范重复用药，当前处方用药必须由接诊医生亲自开具）")
+		dto.Plan = strings.Join(pLines, "\n")
 	} else {
-		pBuilder.WriteString("跨院暂无历史处方记录。")
+		dto.Plan = "跨院暂无历史处方记录。"
 	}
 
-	return model.SOAPSummaryDTO{
-		Subjective: sBuilder.String(),
-		Objective:  oBuilder.String(),
-		Assessment: aBuilder.String(),
-		Plan:       pBuilder.String(),
-	}
+	return dto
 }
 
 // extractHiddenAllergyClues 从自由文本主诉/现病史中提取口语化隐匿过敏与高危风险线索
@@ -1170,7 +1694,7 @@ var (
 	allergyDirectEvidenceRe = regexp.MustCompile(`(?:过敏|皮疹|红疹|荨麻疹|药疹|瘙痒|过敏性休克|喉头水肿|皮试阳性|皮试\(\+\))`)
 	allergyDrugCueRe        = regexp.MustCompile(`(?i)(?:青霉素|头孢|磺胺|消炎药|阿莫西林|β-内酰胺)`)
 	allergyReactionCueRe    = regexp.MustCompile(`(?:禁用|忌用|慎用|停药|不适|反应|皮疹|红疹|瘙痒|过敏|休克|水肿)`)
-	labNegatedNormalRe      = regexp.MustCompile(`(?i)(?:未见明显异常|无明显异常|未见异常|无异常|无显著异常|未见异常改变|无st-?t改变|无心肌缺血|无缺血表现|未见缺血|无升高|未见升高|无阳性|未见阳性|阴性|正常范围)`)
+	labNegatedNormalRe      = regexp.MustCompile(`(?i)(?:未见(?:明显)?(?:异常改变|异常|升高|阳性|缺血|(?:器质性|异常密度|实变|结节|占位|渗出|病变|积液|肿大)+[灶影]?)|无(?:明显|显著)?(?:异常改变|异常|st-?t改变|心肌缺血|缺血表现|升高|阳性|(?:器质性|异常密度|实变|结节|占位|渗出|病变|积液|肿大)+[灶影]?)|阴性|正常范围)`)
 )
 
 const sanitizeClinicalTextMaxRunes = 400
@@ -1206,7 +1730,11 @@ func classifyLabResultStatus(fields ...string) string {
 	if strings.TrimSpace(affirm) == "" {
 		return "NORMAL"
 	}
-	for _, kw := range []string{"异常", "阳性", "(+)", "升高", "降低", "偏高", "偏低", "st-t", "缺血", "改变", "危急"} {
+	for _, kw := range []string{
+		"异常", "阳性", "(+)", "升高", "降低", "偏高", "偏低", "st-t", "缺血", "改变", "危急",
+		"结节", "磨玻璃", "pggn", "渗出", "病变", "占位", "肿大", "积液", "梗死", "下移",
+		"压低", "倒置", "低平", "增高", "增快", "减慢", "狭窄", "阻塞", "斑块",
+	} {
 		if strings.Contains(affirm, kw) {
 			return "ABNORMAL"
 		}
@@ -1323,7 +1851,7 @@ func (s *AIDiagnosticService) excerptDocumentedHistoricalMedications(authorizedR
 		for _, l := range lines {
 			l = strings.TrimSpace(l)
 			// 仅摘录形如「药品名 + 规格/用法」的记载行，过滤编号前缀与空行
-			if l == "" || seen[l] {
+			if l == "" || seen[l] || isPureBracketHeader(l) {
 				continue
 			}
 			if len([]rune(l)) < 4 {
@@ -1391,13 +1919,39 @@ func (s *AIDiagnosticService) buildDiagnosticPrompt(
 	if len(records) == 0 {
 		sb.WriteString("（该患者在跨机构网络中暂无既往历史病历记录，本次为首诊档案建立）\n\n")
 	} else {
-		for i, r := range timeline {
+		type dedupTimelineEntry struct {
+			item  model.TimelineCorrelationItem
+			count int
+		}
+		var deduped []dedupTimelineEntry
+		seenIdx := make(map[string]int)
+		for _, r := range timeline {
+			key := strings.Join([]string{
+				r.VisitDate,
+				strings.TrimSpace(r.HospitalName),
+				compactDedupKey(r.ChiefComplaint),
+				compactDedupKey(r.Diagnosis),
+				compactDedupKey(r.TreatmentPlan),
+			}, "|")
+			if idx, ok := seenIdx[key]; ok {
+				deduped[idx].count++
+				continue
+			}
+			seenIdx[key] = len(deduped)
+			deduped = append(deduped, dedupTimelineEntry{item: r, count: 1})
+		}
+		for i, entry := range deduped {
+			r := entry.item
+			repeatTag := ""
+			if entry.count > 1 {
+				repeatTag = fmt.Sprintf(" [合并同日重复记录 ×%d]", entry.count)
+			}
 			sb.WriteString(fmt.Sprintf("<authorized_clinical_record id=\"%s\">\n", r.RecordNo))
-			sb.WriteString(fmt.Sprintf("[%d] 就诊时间: %s (距今 %d 天, %s)\n", i+1, r.VisitDate, r.DaysAgo, r.IntervalFromPrev))
+			sb.WriteString(fmt.Sprintf("[%d] 就诊时间: %s (距今 %d 天, %s)%s\n", i+1, r.VisitDate, r.DaysAgo, r.IntervalFromPrev, repeatTag))
 			sb.WriteString(fmt.Sprintf("    就诊医院与科室: %s - %s\n", r.HospitalName, r.DepartmentName))
 			sb.WriteString(fmt.Sprintf("    既往主诉: %s\n", sanitizeClinicalText(r.ChiefComplaint)))
 			sb.WriteString(fmt.Sprintf("    既往确诊: %s\n", sanitizeClinicalText(r.Diagnosis)))
-			sb.WriteString(fmt.Sprintf("    处方用药: %s\n", sanitizeClinicalText(r.TreatmentPlan)))
+			sb.WriteString(fmt.Sprintf("    处方用药: %s\n", sanitizeClinicalText(normalizeRecordText(r.TreatmentPlan))))
 			sb.WriteString(fmt.Sprintf("    检查总结: %s\n", sanitizeClinicalText(r.ExamSummary)))
 			sb.WriteString("</authorized_clinical_record>\n")
 		}
@@ -1418,7 +1972,7 @@ func (s *AIDiagnosticService) buildDiagnosticPrompt(
 	sb.WriteString("【分析与输出要求】\n")
 	sb.WriteString("请严密提炼历次就诊与当前主诉之间的演进关系，输出标准 JSON，包含：\n")
 	sb.WriteString("1. analysis_summary: 综合病程演化分析简述 (仅客观摘录，不下诊断结论)\n")
-	sb.WriteString("2. soap_summary: 结构化 SOAP 摘要 (包含 subjective, objective, assessment, plan 四段；assessment 仅陈述既往已记载诊断，plan 仅描述既往已记载处置)\n")
+	sb.WriteString("2. soap_summary: 结构化 SOAP 摘要 (包含 subjective, objective, assessment, plan 四段；请保持精炼、分条表述，每段建议不超过 150 字；assessment 仅陈述既往已记载诊断，plan 仅描述既往已记载处置)\n")
 	sb.WriteString("3. hidden_allergy_clues: 非结构化隐匿过敏与高危线索 (clue_type, content, source_record_no, source_hospital)\n")
 	sb.WriteString("4. semantic_contradictions: 跨院自述矛盾提示 (contradiction_type, description, involved_records, verification_advice)\n")
 	sb.WriteString("5. clinical_warnings: 急危重症与临床安全防范警示清单\n")

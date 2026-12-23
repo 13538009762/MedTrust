@@ -101,12 +101,61 @@ type DiagnosticAssistRequest struct {
 	DepartmentName  string `json:"department_name"`
 }
 
+// SOAPComplaintItem 单条去重合并后的跨院既往主诉记录
+type SOAPComplaintItem struct {
+	VisitDate    string `json:"visit_date"`
+	HospitalName string `json:"hospital_name"`
+	Department   string `json:"department,omitempty"`
+	Complaint    string `json:"complaint"`
+	RepeatCount  int    `json:"repeat_count,omitempty"`
+}
+
+// SOAPVitalItem 结构化生命体征条目
+type SOAPVitalItem struct {
+	Label  string `json:"label"`
+	Value  string `json:"value"`
+	Status string `json:"status"` // "NORMAL" | "ELEVATED" | "ABNORMAL"
+}
+
+// SOAPExamFinding 结构化异常检验/检查结论条目
+type SOAPExamFinding struct {
+	ItemName   string `json:"item_name"`
+	Conclusion string `json:"conclusion"`
+	Detail     string `json:"detail,omitempty"`
+	Status     string `json:"status"` // "ABNORMAL" | "WARNING" | "NORMAL"
+}
+
+// SOAPDiagnosisItem 结构化去重后的既往确诊条目
+type SOAPDiagnosisItem struct {
+	Diagnosis  string   `json:"diagnosis"`
+	Hospitals  []string `json:"hospitals"`
+	LatestDate string   `json:"latest_date,omitempty"`
+	Count      int      `json:"count,omitempty"`
+	IsCritical bool     `json:"is_critical,omitempty"`
+}
+
+// SOAPPlanGroup 结构化分组后的历史处置/用药/禁忌条目
+type SOAPPlanGroup struct {
+	Category string   `json:"category"`
+	Items    []string `json:"items"`
+}
+
 // SOAPSummaryDTO 跨院病程 SOAP 结构化接诊摘要
 type SOAPSummaryDTO struct {
-	Subjective string `json:"subjective"` // S (患者主诉与既往病史汇总)
-	Objective  string `json:"objective"`  // O (跨院客观检查与生命体征摘要)
-	Assessment string `json:"assessment"` // A (各院既有临床诊断客观汇总，严禁做新诊断)
-	Plan       string `json:"plan"`       // P (历史处置与已用药物记录)
+	Subjective           string              `json:"subjective"` // S (患者主诉与既往病史汇总)
+	Objective            string              `json:"objective"`  // O (跨院客观检查与生命体征摘要)
+	Assessment           string              `json:"assessment"` // A (各院既有临床诊断客观汇总，严禁做新诊断)
+	Plan                 string              `json:"plan"`       // P (历史处置与已用药物记录)
+	CurrentComplaint     string              `json:"current_complaint,omitempty"`
+	PresentIllness       string              `json:"present_illness,omitempty"`
+	SubjectiveItems      []SOAPComplaintItem `json:"subjective_items,omitempty"`
+	TotalRecordCount     int                 `json:"total_record_count,omitempty"`
+	MergedDuplicateCount int                 `json:"merged_duplicate_count,omitempty"`
+	VitalItems           []SOAPVitalItem     `json:"vital_items,omitempty"`
+	ObjectiveFindings    []SOAPExamFinding   `json:"objective_findings,omitempty"`
+	NormalExamCount      int                 `json:"normal_exam_count,omitempty"`
+	AssessmentItems      []SOAPDiagnosisItem `json:"assessment_items,omitempty"`
+	PlanGroups           []SOAPPlanGroup     `json:"plan_groups,omitempty"`
 }
 
 // HiddenClueDTO 非结构化隐匿过敏与高危线索
@@ -161,6 +210,7 @@ type MedicationCorrelationDetail struct {
 type LabIndicatorItem struct {
 	ItemName      string `json:"item_name"`
 	HistoryValue  string `json:"history_value"`
+	Conclusion    string `json:"conclusion,omitempty"`
 	Status        string `json:"status"` // "ABNORMAL", "WARNING", "NORMAL"
 	ClinicalAlert string `json:"clinical_alert"`
 }

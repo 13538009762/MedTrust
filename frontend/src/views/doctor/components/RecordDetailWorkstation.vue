@@ -162,7 +162,7 @@
             </div>
             <div class="ph-item">
               <span class="lbl">接诊医师</span>
-              <span class="val font-semibold text-primary">{{ record.doctor_name || '李建国医生' }}</span>
+              <span class="val font-semibold text-primary">{{ record.doctor_name || '未知医师' }}</span>
             </div>
             <div class="ph-item">
               <span class="lbl">流转状态</span>
@@ -182,7 +182,7 @@
               <span class="crypto-dot" />
               <span>区块链存证与信封加密凭证 (数字证书)</span>
             </div>
-            <el-tag size="small" type="success" effect="light" class="crypto-tag">联盟链共识已上链</el-tag>
+            <el-tag size="small" :type="certChainBadge.tagType" effect="light" class="crypto-tag">{{ certChainBadge.tagLabel }}</el-tag>
           </div>
 
           <div class="crypto-body">
@@ -230,7 +230,7 @@
               </div>
               <div class="stat-pill">
                 <span class="stat-k">共识状态</span>
-                <span class="stat-v">Raft (etcdraft) 已确认</span>
+                <span class="stat-v">{{ certChainBadge.consensusText }}</span>
               </div>
               <div class="stat-pill">
                 <span class="stat-k">存证通道</span>
@@ -489,6 +489,7 @@ import HashCapsule from '@/components/common/HashCapsule.vue'
 import ChainVerifyBadge from '@/components/common/ChainVerifyBadge.vue'
 import MedicalRecordUploadDialog from './MedicalRecordUploadDialog.vue'
 import { formatEncounterType, formatTime } from '@/utils/recordFormatters'
+import { resolveCertChainBadge } from '@/utils/clinicalSafetyHelpers'
 import {
   evaluateTemperature,
   evaluateBloodPressure,
@@ -521,6 +522,8 @@ defineEmits<{
   (e: 'copy-text', text: string, label: string): void
   (e: 'back'): void
 }>()
+
+const certChainBadge = computed(() => resolveCertChainBadge(props.record))
 
 function getRecordCID(rec: MedicalRecordRow | null): string {
   if (!rec) return ''

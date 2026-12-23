@@ -5,6 +5,8 @@ import type {
   LoginReq,
   LoginResp,
   CaptchaResp,
+  AccountChangeRequest,
+  SubmitAccountRequestReq,
 } from '@/types'
 
 export function loginApi(data: LoginReq): Promise<ApiEnvelope<LoginResp>> {
@@ -51,4 +53,16 @@ export function updateProfileApi(data: Record<string, unknown>): Promise<ApiEnve
 export function updateAvatarApi(data: { avatar: string } | string): Promise<ApiEnvelope<User>> {
   const payload = typeof data === 'string' ? { avatar: data } : data
   return client.put('/auth/avatar', payload)
+}
+
+export function listMyAccountRequestsApi(): Promise<ApiEnvelope<AccountChangeRequest[]>> {
+  return client.get('/auth/account-requests')
+}
+
+export function submitAccountRequestApi(data: SubmitAccountRequestReq): Promise<ApiEnvelope<AccountChangeRequest>> {
+  return client.post('/auth/account-requests', data)
+}
+
+export function cancelMyAccountRequestApi(id: number): Promise<ApiEnvelope<null>> {
+  return client.post(`/auth/account-requests/${id}/cancel`)
 }

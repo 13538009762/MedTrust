@@ -1,7 +1,8 @@
 <template>
   <div class="page-container cross-query-page">
+    <transition name="mt-view-rise" mode="out-in">
     <!-- 视图一：跨院病例检索与多维筛选视图 (QUERY) -->
-    <div v-if="currentView === 'QUERY'" class="query-main-wrapper">
+    <div v-if="currentView === 'QUERY'" key="query" :class="['query-main-wrapper', scopeAnimClass]">
       <CrossQueryHeaderBar
         :scope-meta="scopeMeta"
         :is-from-encounter="isFromEncounter"
@@ -32,7 +33,7 @@
     <!-- 该患者做过的所有检查单与医学影像概览专区 -->
     <CrossExamOverviewCard
       :results="results"
-      :search-keyword="searchKeyword"
+      :search-keyword="appliedKeyword"
       :patient-name="routePatientName"
       :user-id="auth.user?.id"
       :user-hospital-id="auth.user?.hospital_id"
@@ -58,7 +59,7 @@
       :is-wide-screen="isWideScreen"
       :user-id="auth.user?.id"
       :user-hospital-id="auth.user?.hospital_id"
-      :search-keyword="searchKeyword"
+      :search-keyword="appliedKeyword"
       :active-filter-count="activeFilterCount"
       :table-columns="tableColumns"
       :visible-columns-count="visibleColumnsCount"
@@ -79,11 +80,11 @@
     />
     </div>
     <!-- 视图二：跨院医疗数据已核准解密放行全景工作台 (DETAIL) -->
-    <div v-else-if="currentView === 'DETAIL'" :class="['inpage-workstation-wrapper', { 'tampered-watermark-overlay': releasedRecord?.is_tampered }]">
+    <div v-else-if="currentView === 'DETAIL'" :key="`detail_${releasedRecord?.id ?? 'none'}`" :class="['inpage-workstation-wrapper', { 'tampered-watermark-overlay': releasedRecord?.is_tampered }]">
       <!-- 顶部工作台粘性控制栏 (轻量纤细版 48px) -->
       <div class="ws-page-header-card sticky-header">
         <div class="ws-header-left">
-          <el-button :icon="ArrowLeft" plain size="small" @click="currentView = 'QUERY'" class="back-btn">返回检索</el-button>
+          <el-button :icon="ArrowLeft" plain size="small" @click="returnToQueryList" class="back-btn">返回检索</el-button>
           <el-button
             v-if="isFromEncounter || hasEncounterDraft"
             type="primary"
@@ -152,9 +153,10 @@
         @download-file="downloadAttachmentFile"
         @download-record="downloadRecordFile"
         @copy-text="copyToClipboard"
-        @back="currentView = 'QUERY'"
+        @back="returnToQueryList"
       />
     </div>
+    </transition>
     <!-- 调阅网关三态弹窗 (知情同意 / 现场密钥解锁 / Break-Glass) -->
     <AccessRequestAndKeyUnlockDialog
       v-if="hasOpenedBreakGlass"
@@ -241,7 +243,7 @@
 
 <script setup lang="ts">
 // WP-16 拆分编排器：模板引用子组件展示，业务逻辑保留在视图层与 composables 中，文案与交互保持原样。
-import { ref, computed, watch, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { WarningFilled, View, Download, ArrowLeft, CopyDocument } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -273,15 +275,23 @@ import { useViewportMetrics } from '@/composables/useViewportMetrics'
 import { useCrossAIDiagnostic } from '@/composables/useCrossAIDiagnostic'
 import type { MedicalRecordRow } from '@/types/clinical'
 
+defineOptions({ name: 'CrossQueryView' })
+
 const currentView = ref<'QUERY' | 'DETAIL'>('QUERY')
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const workspaceTabs = useWorkspaceTabsStore()
-const CROSS_QUERY_ROUTE_KEY = 'doctor-query-scope'
+const CROSS_QUERY_SCOPE_KEYS = [
+  '/doctor/query/authorized',
+  '/doctor/query/local',
+  '/doctor/query/pending',
+  '/doctor/query/all',
+] as const
 const openedCrossSnapshots = new Map<string, { record: MedicalRecordRow; isBreakGlass: boolean }>()
-let unregisterCrossBaseHandler: (() => void) | null = null
+const unregisterCrossBaseHandlers: Array<() => void> = []
+const isViewActive = ref(true)
 
 const isFromEncounter = computed(() => route.query.from === 'encounter_create')
 
@@ -309,23 +319,55 @@ function returnToEncounter() {
 }
 
 onMounted(() => {
-  unregisterCrossBaseHandler = workspaceTabs.registerBaseListHandler(CROSS_QUERY_ROUTE_KEY, () => {
-    currentView.value = 'QUERY'
-  })
+  for (const key of CROSS_QUERY_SCOPE_KEYS) {
+    const unregister = workspaceTabs.registerBaseListHandler(key, () => {
+      if (currentCrossRouteKey.value === key) {
+        currentView.value = 'QUERY'
+      }
+    })
+    unregisterCrossBaseHandlers.push(unregister)
+  }
+})
+
+onActivated(() => {
+  isViewActive.value = true
+  syncViewWithActiveSubTab(currentCrossRouteKey.value)
+})
+
+onDeactivated(() => {
+  isViewActive.value = false
+  scopeAnimPhase.value = 'none'
 })
 
 onBeforeUnmount(() => {
-  unregisterCrossBaseHandler?.()
-  unregisterCrossBaseHandler = null
-  workspaceTabs.clearRouteSubTabs(CROSS_QUERY_ROUTE_KEY)
+  while (unregisterCrossBaseHandlers.length > 0) {
+    unregisterCrossBaseHandlers.pop()?.()
+  }
+  for (const key of CROSS_QUERY_SCOPE_KEYS) {
+    workspaceTabs.clearRouteSubTabs(key)
+  }
   openedCrossSnapshots.clear()
 })
 
 // ── 分支范围元信息与数据获取/筛选/表格列 (composables) ────────────────
 const { currentScope, scopeMeta } = useCrossQueryScope(route, router)
+const currentCrossRouteKey = computed(() => `/doctor/query/${currentScope.value}`)
+
+const scopeAnimPhase = ref<'none' | 'a' | 'b'>('none')
+const scopeAnimClass = computed(() => {
+  if (scopeAnimPhase.value === 'a') return 'mt-scope-rise-a'
+  if (scopeAnimPhase.value === 'b') return 'mt-scope-rise-b'
+  return ''
+})
+
+watch(currentScope, () => {
+  if (isViewActive.value && currentView.value === 'QUERY') {
+    scopeAnimPhase.value = scopeAnimPhase.value === 'a' ? 'b' : 'a'
+  }
+})
 
 const {
-  statsCount, selectedHospital, selectedDataType, searchKeyword, routePatientId, results, loading, hasLoadedOnce,
+  statsCount, selectedHospital, selectedDataType, searchKeyword, appliedKeyword, routePatientId, results, loading, hasLoadedOnce,
   getParsedExam, getExamTableSummary, clearRoutePatient, searchCrossRecords, refreshData,
 } = useCrossRecordQuery(route, currentScope, {
   reuseAcrossScopes: true,
@@ -357,11 +399,32 @@ function handleSearchClear() {
   void searchCrossRecords()
 }
 
-watch(() => route.params.scope, () => {
-  if (currentView.value !== 'QUERY') {
+function syncViewWithActiveSubTab(scopeKey: string) {
+  if (route.query.patient_id || route.query.id_card) {
+    workspaceTabs.deactivateSubTabs(scopeKey)
     currentView.value = 'QUERY'
+    return
   }
-})
+  const activeId = workspaceTabs.getActiveSubTabId(scopeKey)
+  if (activeId) {
+    const snap = openedCrossSnapshots.get(activeId)
+    if (snap) {
+      releasedRecord.value = snap.record
+      isBreakGlassRelease.value = snap.isBreakGlass
+      currentView.value = 'DETAIL'
+      return
+    }
+  }
+  currentView.value = 'QUERY'
+}
+
+watch(
+  () => [route.path, route.query.patient_id, route.query.id_card] as const,
+  ([nextPath]) => {
+    if (!isViewActive.value || !nextPath.startsWith('/doctor/query/')) return
+    syncViewWithActiveSubTab(currentCrossRouteKey.value)
+  }
+)
 
 const {
   quickClassifyMode, filterAuthStatus, filterClinicalStatus, filterTamperStatus, filterTimeRange,
@@ -381,20 +444,21 @@ const currentTarget = ref<MedicalRecordRow | null>(null)
 const releasedRecord = ref<MedicalRecordRow | null>(null)
 const isBreakGlassRelease = ref(false)
 
-watch([currentView, releasedRecord], ([view, rec]) => {
-  if (view !== 'DETAIL' || !rec) {
-    workspaceTabs.deactivateSubTabs(CROSS_QUERY_ROUTE_KEY)
-    return
-  }
-  const tabId = `cq_detail_${rec.id}`
-  openedCrossSnapshots.set(tabId, { record: rec, isBreakGlass: isBreakGlassRelease.value })
-  const pName = formatPatientName(rec)
+function openCrossDetailView(record: MedicalRecordRow, isBreakGlass: boolean) {
+  const scope = currentScope.value
+  const scopeKey = currentCrossRouteKey.value
+  const tabId = `cq_${scope}_detail_${record.id}`
+  openedCrossSnapshots.set(tabId, { record, isBreakGlass })
+  releasedRecord.value = record
+  isBreakGlassRelease.value = isBreakGlass
+  currentView.value = 'DETAIL'
+  const pName = formatPatientName(record)
   workspaceTabs.openSubTab({
     id: tabId,
-    routeKey: CROSS_QUERY_ROUTE_KEY,
+    routeKey: scopeKey,
     kind: 'CROSS_DETAIL',
     title: `跨院病历 · ${pName}`,
-    tooltip: `跨院解密全景病历 · ${pName} (${rec.record_no})`,
+    tooltip: `跨院解密全景病历 · ${pName} (${record.record_no})`,
     onActivate: () => {
       const snap = openedCrossSnapshots.get(tabId)
       if (snap) {
@@ -407,7 +471,12 @@ watch([currentView, releasedRecord], ([view, rec]) => {
       openedCrossSnapshots.delete(tabId)
     },
   })
-})
+}
+
+function returnToQueryList() {
+  currentView.value = 'QUERY'
+  workspaceTabs.deactivateSubTabs(currentCrossRouteKey.value)
+}
 
 const { promptTamperedRecordWarning } = useTamperWarning()
 
@@ -418,17 +487,13 @@ const {
 
 const bgFlow = useBreakGlassFlow(currentTarget, {
   onReleased: (record, via) => {
-    releasedRecord.value = record
-    isBreakGlassRelease.value = via === 'BREAK_GLASS'
-    currentView.value = 'DETAIL'
+    openCrossDetailView(record, via === 'BREAK_GLASS')
     if (record.is_tampered) {
       promptTamperedRecordWarning(record)
     }
   },
   onAllowedDirect: (record, isEmergency) => {
-    releasedRecord.value = record
-    isBreakGlassRelease.value = isEmergency
-    currentView.value = 'DETAIL'
+    openCrossDetailView(record, isEmergency)
     if (record.is_tampered) {
       promptTamperedRecordWarning(record)
     }
@@ -486,10 +551,10 @@ async function enterDetailFromAllowed() {
   try {
     const recRes = await getRecordDetailApi(currentTarget.value.id)
     if (recRes.code === 200) {
-      releasedRecord.value = recRes.data as MedicalRecordRow
-      currentView.value = 'DETAIL'
-      if (releasedRecord.value?.is_tampered) {
-        promptTamperedRecordWarning(releasedRecord.value)
+      const rec = recRes.data as MedicalRecordRow
+      openCrossDetailView(rec, isBreakGlassRelease.value)
+      if (rec?.is_tampered) {
+        promptTamperedRecordWarning(rec)
       }
     }
   } catch (err: unknown) {
@@ -552,7 +617,13 @@ function handleAdoptCrossTreatment(plan: unknown) {
   const text = typeof plan === 'string'
     ? plan.trim()
     : (plan && typeof plan === 'object'
-        ? String((plan as Record<string, unknown>).plan || (plan as Record<string, unknown>).treatment_plan || (plan as Record<string, unknown>).summary || JSON.stringify(plan)).trim()
+        ? String(
+            (plan as Record<string, unknown>).treatment_plan_text ||
+            (plan as Record<string, unknown>).plan ||
+            (plan as Record<string, unknown>).treatment_plan ||
+            (plan as Record<string, unknown>).summary ||
+            JSON.stringify(plan)
+          ).trim()
         : '')
   if (!text) return
   const saved = persistAdoptedAiToDraft({ treatment: text })
@@ -572,11 +643,10 @@ async function handleAccess(row: MedicalRecordRow) {
     try {
       const recRes = await getRecordDetailApi(row.id)
       if (recRes.code === 200) {
-        releasedRecord.value = recRes.data as MedicalRecordRow
-        isBreakGlassRelease.value = (row.access_type === 'BREAK_GLASS')
-        currentView.value = 'DETAIL'
-        if (releasedRecord.value?.is_tampered) {
-          promptTamperedRecordWarning(releasedRecord.value)
+        const rec = recRes.data as MedicalRecordRow
+        openCrossDetailView(rec, row.access_type === 'BREAK_GLASS')
+        if (rec?.is_tampered) {
+          promptTamperedRecordWarning(rec)
         } else {
           ElMessage.success('【调阅放行】已核验权限凭据，解密病历成功')
         }

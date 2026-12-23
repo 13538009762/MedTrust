@@ -517,7 +517,7 @@ body {
 }
 .dialog-fade-enter-active .el-dialog {
   will-change: transform, opacity;
-  animation: mt-dialog-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  animation: mt-dialog-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both !important;
 }
 .dialog-fade-leave-active .el-dialog {
   will-change: transform, opacity;
@@ -535,7 +535,7 @@ body {
 @keyframes mt-dialog-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 8px, 0) scale3d(0.985, 0.985, 1);
+    transform: translate3d(0, 14px, 0) scale3d(0.985, 0.985, 1);
   }
   to {
     opacity: 1;
@@ -852,6 +852,75 @@ body {
 .el-range-input:focus,
 .el-range-input:focus-visible {
   outline: none;
+}
+
+/* --------------------------------------------------------------------------
+   全局零掉帧纯 GPU 合成层自下而上视图切换动效 (enter-only)
+   - 仅动画 transform: translate3d 与 opacity，零 layout / paint 重排
+   - 省略 leave 动画，点击后旧视图第 0 帧即退出，无空窗白闪与输入延迟
+   - fill-mode 使用 backwards，动画结束即释放 transform，不破坏 sticky 定位
+   -------------------------------------------------------------------------- */
+@keyframes mt-view-rise-in {
+  from {
+    opacity: 0.08;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.mt-view-rise-enter-active {
+  will-change: transform, opacity;
+  animation: mt-view-rise-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes mt-panel-rise-in {
+  from {
+    opacity: 0.15;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.mt-panel-rise-enter-active {
+  will-change: transform, opacity;
+  animation: mt-panel-rise-in 0.19s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* 零卸载原地重播动效：用于跨院查询 4 个子菜单原地切换（不重建 el-table） */
+@keyframes mt-scope-rise-a {
+  from {
+    opacity: 0.14;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mt-scope-rise-b {
+  from {
+    opacity: 0.14;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.mt-scope-rise-a {
+  animation: mt-scope-rise-a 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.mt-scope-rise-b {
+  animation: mt-scope-rise-b 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 /* 尊重系统“减弱动态效果”设置 (Apple HIG Accessibility › Cognitive / Motion) */

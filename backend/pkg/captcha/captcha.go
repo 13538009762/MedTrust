@@ -187,9 +187,9 @@ func GenerateCaptcha() (*CaptchaResult, error) {
 }
 
 func generateCaptchaWithAnswer() (*CaptchaResult, string, error) {
-	// 运算数 0~99：单 token 错答即作废（见 VerifyCaptcha），扩大范围以压低猜测命中率
-	num1 := cryptoIntn(100)
-	num2 := cryptoIntn(100)
+	// 运算数 0~9：个位数加减运算（允许生成重复题目/答案；单 token 仍保持一次性消费防重放）
+	num1 := cryptoIntn(10)
+	num2 := cryptoIntn(10)
 
 	op := "+"
 	var answer int
@@ -239,8 +239,9 @@ func generateCaptchaWithAnswer() (*CaptchaResult, string, error) {
 	}
 
 	// 纯矢量路径轮廓渲染每个字符（彻底移除 <text> 标签，阻断 DOM/正则明文提取）
+	// 个位数算式固定为 "a op b = ?"（5 个符号 + 4 个空格，总宽约 89px），居中排布于 148px 画布内
 	var glyphContent strings.Builder
-	cursorX := 8.0
+	cursorX := 28.0
 	for _, ch := range challenge {
 		if ch == ' ' {
 			cursorX += 6.0

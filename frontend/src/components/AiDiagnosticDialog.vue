@@ -92,11 +92,27 @@
         :description="`以下病历因防篡改核验异常未纳入本次 SOAP 摘要与 AI 推理：${(diagnosticResult.excluded_tampered_records || []).join('、')}。请先在病历详情执行防篡改核验与链上恢复。`"
       />
 
-      <!-- 1. 综合诊断简述卡片 -->
+      <!-- 1. 高信号风险提示条（仅存在真实过敏/高危线索或语义矛盾时呈现） -->
+      <div v-if="realCluesCount > 0 || realContradictionsCount > 0" class="risk-signal-strip mb-3">
+        <div class="rss-items">
+          <div v-if="realCluesCount > 0" class="rss-pill danger">
+            <el-icon><WarningFilled /></el-icon>
+            <span>检出 <strong>{{ realCluesCount }}</strong> 条隐匿过敏/高危线索</span>
+            <button type="button" class="rss-link" @click="activeTab = 'clues'">查看线索</button>
+          </div>
+          <div v-if="realContradictionsCount > 0" class="rss-pill warning">
+            <el-icon><WarningFilled /></el-icon>
+            <span>检出 <strong>{{ realContradictionsCount }}</strong> 处跨院陈述矛盾</span>
+            <button type="button" class="rss-link" @click="activeTab = 'contradictions'">查看矛盾</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. 综合诊断简述卡片（精简） -->
       <div class="summary-hero-card">
         <div class="shc-header">
-          <el-icon :size="20" color="#0369a1"><DocumentChecked /></el-icon>
-          <span class="shc-title">跨院病历多维演进分析与 SOAP 结构化提炼</span>
+          <el-icon :size="17" color="#0369a1"><DocumentChecked /></el-icon>
+          <span class="shc-title">跨院病程演进简述</span>
           <el-tag
             size="small"
             :type="(diagnosticResult.excluded_tampered_count || 0) > 0 ? 'danger' : 'success'"
@@ -113,25 +129,25 @@
 
       <!-- 选项卡导航切换各维度分析 (WP-16: 各 tab 内容拆分至 ai-diagnostic/ 子面板) -->
       <el-tabs v-model="activeTab" class="diagnostic-tabs">
-        <el-tab-pane label="SOAP 接诊结构化汇总" name="soap">
+        <el-tab-pane label="SOAP 摘要" name="soap">
           <SoapSummaryPanel :result="diagnosticResult" @adopt-soap="adoptSOAP" />
         </el-tab-pane>
 
         <el-tab-pane
-          :label="`隐匿过敏与高危线索${diagnosticResult.hidden_allergy_clues?.length ? ` (${diagnosticResult.hidden_allergy_clues.length})` : ''}`"
+          :label="`隐匿线索${realCluesCount > 0 ? ` (${realCluesCount})` : ''}`"
           name="clues"
         >
           <HiddenCluesPanel :result="diagnosticResult" />
         </el-tab-pane>
 
         <el-tab-pane
-          :label="`跨院记录语义矛盾提示${diagnosticResult.semantic_contradictions?.length ? ` (${diagnosticResult.semantic_contradictions.length})` : ''}`"
+          :label="`语义矛盾${realContradictionsCount > 0 ? ` (${realContradictionsCount})` : ''}`"
           name="contradictions"
         >
           <ContradictionPanel :result="diagnosticResult" />
         </el-tab-pane>
 
-        <el-tab-pane label="跨期时序演变与发病间隔" name="timeline">
+        <el-tab-pane label="时序演变" name="timeline">
           <TimelineCorrelationPanel
             :result="diagnosticResult"
             :current-symptoms="currentSymptoms"
@@ -139,15 +155,15 @@
           />
         </el-tab-pane>
 
-        <el-tab-pane label="用药史与化验单比对" name="correlation">
+        <el-tab-pane label="用药与化验" name="correlation">
           <MedicationCorrelationPanel :result="diagnosticResult" />
         </el-tab-pane>
 
-        <el-tab-pane label="既往处置追溯与核查线索" name="treatment">
+        <el-tab-pane label="历史处置" name="treatment">
           <TreatmentTracePanel :result="diagnosticResult" @adopt-treatment="adoptTreatment" />
         </el-tab-pane>
 
-        <el-tab-pane label="AI提示词与API配置" name="prompt">
+        <el-tab-pane label="提示词与配置" name="prompt">
           <PromptConfigPanel :result="diagnosticResult" @copy-prompt="copyPrompt" />
         </el-tab-pane>
       </el-tabs>
@@ -230,10 +246,11 @@ import TimelineCorrelationPanel from './ai-diagnostic/TimelineCorrelationPanel.v
 import MedicationCorrelationPanel from './ai-diagnostic/MedicationCorrelationPanel.vue'
 import TreatmentTracePanel from './ai-diagnostic/TreatmentTracePanel.vue'
 import PromptConfigPanel from './ai-diagnostic/PromptConfigPanel.vue'
+import type { DiagnosticAssistResult, SOAPSummaryDTO, RecommendedTreatmentPlan } from '@/types/clinical'
 
 const props = defineProps<{
   modelValue: boolean
-  patient: any
+  patient: Record<string, any> | null | undefined
   currentSymptoms?: string
   presentIllness?: string
   vitalSigns?: string
@@ -242,9 +259,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:modelValue', val: boolean): void
-  (e: 'adopt-diagnosis', item: any): void
-  (e: 'adopt-treatment', plan: any): void
-  (e: 'adopt-soap', soap: any): void
+  (e: 'adopt-diagnosis', item: unknown): void
+  (e: 'adopt-treatment', plan: RecommendedTreatmentPlan): void
+  (e: 'adopt-soap', soap: SOAPSummaryDTO): void
 }>()
 
 const visible = computed({
@@ -255,12 +272,24 @@ const visible = computed({
 const loading = ref(false)
 const pipelineStep = ref(1)
 const activeTab = ref('soap')
-const diagnosticResult = ref<any>(null)
+const diagnosticResult = ref<DiagnosticAssistResult | null>(null)
 const errorMessage = ref('')
 let stepTimer: ReturnType<typeof setInterval> | null = null
 let activeAbortController: AbortController | null = null
 
 const patientInfo = computed(() => props.patient || {})
+
+const realCluesCount = computed(() =>
+  (diagnosticResult.value?.hidden_allergy_clues || []).filter(
+    (c) => !String(c.clue_type || '').includes('正常')
+  ).length
+)
+
+const realContradictionsCount = computed(() =>
+  (diagnosticResult.value?.semantic_contradictions || []).filter(
+    (ct) => !String(ct.contradiction_type || '').includes('正常')
+  ).length
+)
 
 const verificationGuardLabel = computed<string>(() => {
   const raw = diagnosticResult.value?.post_verification_guard
@@ -382,7 +411,7 @@ async function runDiagnosticAnalysis() {
   }
 }
 
-function adoptSOAP(soap: any) {
+function adoptSOAP(soap: SOAPSummaryDTO) {
   emit('adopt-soap', soap)
   if (navigator.clipboard && soap) {
     const text = `【S 主诉与既往病史】\n${soap.subjective || ''}\n\n【O 客观检查体征】\n${soap.objective || ''}\n\n【A 各院确诊归纳】\n${soap.assessment || ''}\n\n【P 历史处方用药】\n${soap.plan || ''}`
@@ -391,7 +420,7 @@ function adoptSOAP(soap: any) {
   ElMessage.success('已采纳跨院 SOAP 摘要至病历草稿并复制到剪贴板')
 }
 
-function adoptTreatment(treatment: any) {
+function adoptTreatment(treatment: RecommendedTreatmentPlan) {
   emit('adopt-treatment', treatment)
   ElMessage.success('已引用既往处置摘要供医师核对参考')
 }
@@ -615,37 +644,82 @@ function copyPrompt() {
   background: #0d9488;
 }
 
+/* 高信号风险提示条 */
+.risk-signal-strip {
+  margin-bottom: 10px;
+}
+
+.rss-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rss-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  border: 1px solid transparent;
+}
+
+.rss-pill.danger {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.rss-pill.warning {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.rss-link {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 12px;
+  font-weight: 700;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* 结论横幅 */
 .summary-hero-card {
   background: #f0f9ff;
   border: 1px solid #bae6fd;
   border-left: 4px solid #0369a1;
   border-radius: 8px;
-  padding: 14px 18px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
 }
 
 .shc-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: 7px;
+  margin-bottom: 4px;
 }
 
 .shc-title {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   color: #0369a1;
 }
 
 .shc-body {
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: #334155;
 }
 
 /* 标签面板通用容器 */
 .diagnostic-tabs :deep(.el-tabs__header) {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 /* 警告框 */
@@ -653,23 +727,23 @@ function copyPrompt() {
   background: #fef2f2;
   border: 1px solid #fecaca;
   border-radius: 8px;
-  padding: 10px 14px;
+  padding: 8px 12px;
 }
 
 .cwb-header {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 4px;
-  font-size: 13px;
+  margin-bottom: 3px;
+  font-size: 12px;
 }
 
 .cwb-list {
   margin: 0;
-  padding-left: 18px;
-  font-size: 12px;
+  padding-left: 16px;
+  font-size: 11.5px;
   color: #991b1b;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 /* 底部栏 */

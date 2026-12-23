@@ -89,21 +89,21 @@
 
     <!-- 顶部四项核心指标卡片 -->
     <el-row :gutter="16" class="metric-row">
-      <el-col :span="6">
+      <el-col :xs="12" :sm="12" :md="6">
         <el-card shadow="hover" class="metric-card">
           <div class="metric-title">全网病历存证总量</div>
           <div class="metric-num text-primary">{{ stats.total_records }}</div>
           <div class="metric-foot">链下 IPFS 密文 + 链上存证</div>
         </el-card>
       </el-col>
-      <el-col :span="6">
+      <el-col :xs="12" :sm="12" :md="6">
         <el-card shadow="hover" class="metric-card">
           <div class="metric-title">Fabric 账本交易总数</div>
           <div class="metric-num text-purple">{{ stats.total_tx }}</div>
           <div class="metric-foot">当前区块高度 {{ stats.block_height ? `#${stats.block_height}` : '待同步' }}</div>
         </el-card>
       </el-col>
-      <el-col :span="6">
+      <el-col :xs="12" :sm="12" :md="6">
         <el-card
           shadow="hover"
           :class="['metric-card', { 'cursor-pointer': canOpenEmergencyAudit }]"
@@ -115,10 +115,10 @@
           <div class="metric-foot">待监管人员审核: <strong>{{ stats.pending_audits }}</strong><span v-if="canOpenEmergencyAudit"> →</span></div>
         </el-card>
       </el-col>
-      <el-col :span="6">
+      <el-col :xs="12" :sm="12" :md="6">
         <el-card shadow="hover" class="metric-card">
           <div class="metric-title">动态验真通过率</div>
-          <div class="metric-num text-success">{{ Number(stats.verification_pass_rate ?? 0).toFixed(1) }}%</div>
+          <div class="metric-num" :class="(stats.tampered_count ?? 0) > 0 ? 'text-danger' : 'text-success'">{{ Number(stats.verification_pass_rate ?? 0).toFixed(1) }}%</div>
           <div class="metric-foot">已核验: {{ stats.verified_count ?? stats.total_records }} | 异常: {{ stats.tampered_count ?? 0 }}</div>
         </el-card>
       </el-col>
@@ -126,7 +126,7 @@
 
     <!-- 第二行：流转趋势与验真率仪表盘 -->
     <el-row :gutter="20" class="mt-4">
-      <el-col :span="16">
+      <el-col :xs="24" :md="16">
         <el-card shadow="hover" class="chart-card">
           <template #header>
             <div class="chart-header-row">
@@ -137,7 +137,7 @@
           <div ref="trendChartRef" class="echart-box"></div>
         </el-card>
       </el-col>
-      <el-col :span="8">
+      <el-col :xs="24" :md="8">
         <el-card shadow="hover" class="chart-card">
           <template #header>
             <div class="chart-header-row">
@@ -154,7 +154,7 @@
 
     <!-- 第三行：机构分布与风险等级分布 -->
     <el-row :gutter="20" class="mt-4">
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card shadow="hover" class="chart-card">
           <template #header>
             <div class="chart-title">各医院医疗数据沉淀分布 (Hospital Nodes)</div>
@@ -162,7 +162,7 @@
           <div ref="hospChartRef" class="echart-box-sm"></div>
         </el-card>
       </el-col>
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card shadow="hover" class="chart-card">
           <template #header>
             <div class="chart-title">跨院调阅动态风险评估分布 (Risk Engine)</div>
@@ -174,7 +174,7 @@
 
     <!-- 新增行 1：跨院调阅行为时空热力分布 & 跨院医疗数据流向桑基图 -->
     <el-row :gutter="20" class="mt-4">
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card shadow="hover" class="chart-card">
           <template #header>
             <div class="chart-header-row">
@@ -185,7 +185,7 @@
           <div ref="heatmapChartRef" class="echart-box"></div>
         </el-card>
       </el-col>
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card shadow="hover" class="chart-card">
           <template #header>
             <div class="chart-header-row">
@@ -200,7 +200,7 @@
 
     <!-- 新增行 2：患者自主知情授权闭环漏斗 & 零信任安全合规效能说明 -->
     <el-row :gutter="20" class="mt-4">
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card shadow="hover" class="chart-card">
           <template #header>
             <div class="chart-header-row">
@@ -211,7 +211,7 @@
           <div ref="funnelChartRef" class="echart-box" style="height: 280px; min-height: 280px;"></div>
         </el-card>
       </el-col>
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card shadow="hover" class="chart-card compliance-card">
           <template #header>
             <div class="chart-header-row">
@@ -274,10 +274,10 @@
           </div>
           <div class="stream-filter-box">
             <el-radio-group v-model="eventFilter" size="small">
-              <el-radio-button label="ALL">全部事件 ({{ securityEvents.length }})</el-radio-button>
-              <el-radio-button label="HIGH">高危事件</el-radio-button>
-              <el-radio-button label="BREAK_GLASS">破窗调阅</el-radio-button>
-              <el-radio-button label="VERIFY">验真审计</el-radio-button>
+              <el-radio-button value="ALL">全部事件 ({{ securityEvents.length }})</el-radio-button>
+              <el-radio-button value="HIGH">高危事件</el-radio-button>
+              <el-radio-button value="BREAK_GLASS">破窗调阅</el-radio-button>
+              <el-radio-button value="VERIFY">验真审计</el-radio-button>
             </el-radio-group>
             <el-button size="small" type="primary" plain :icon="Refresh" :loading="loadingEvents" @click="fetchSecurityEvents">
               刷新流水
@@ -804,14 +804,16 @@ function renderCharts(data: any) {
     const cGauge = getOrInitChart(gaugeChartRef.value)
     const rawRate = Number(data?.verification_pass_rate ?? stats.value.verification_pass_rate ?? 0)
     const passRate = Number((Number.isFinite(rawRate) ? rawRate : 0).toFixed(1))
+    const tamperedCount = Number(data?.tampered_count ?? stats.value.tampered_count ?? 0)
+    const hasTamperAlert = tamperedCount > 0
     cGauge.setOption({
       series: [
         {
           type: 'gauge',
           startAngle: 180,
           endAngle: 0,
-          center: ['50%', '75%'],
-          radius: '100%',
+          center: ['50%', '62%'],
+          radius: '92%',
           min: 0,
           max: 100,
           splitNumber: 5,
@@ -825,18 +827,18 @@ function renderCharts(data: any) {
               ]
             }
           },
-          pointer: { length: '55%', width: 5, itemStyle: { color: '#0284c7' } },
-          title: { offsetCenter: [0, '35%'], fontSize: 13, color: '#64748b' },
+          pointer: { length: '55%', width: 5, itemStyle: { color: hasTamperAlert ? '#e11d48' : '#0284c7' } },
+          title: { offsetCenter: [0, '22%'], fontSize: 12, color: hasTamperAlert ? '#be123c' : '#64748b' },
           detail: {
-            fontSize: 26,
+            fontSize: 24,
             fontWeight: 700,
             fontFamily: 'JetBrains Mono, monospace',
-            offsetCenter: [0, '65%'],
+            offsetCenter: [0, '48%'],
             valueAnimation: true,
             formatter: `${passRate}%`,
-            color: passRate >= 90 ? '#059669' : (passRate >= 70 ? '#d97706' : '#e11d48')
+            color: hasTamperAlert ? '#e11d48' : (passRate >= 90 ? '#059669' : (passRate >= 70 ? '#d97706' : '#e11d48'))
           },
-          data: [{ value: passRate, name: '真实完整率' }]
+          data: [{ value: passRate, name: hasTamperAlert ? `发现 ${tamperedCount} 份异常` : '真实完整率' }]
         }
       ]
     }, true)
@@ -1388,6 +1390,23 @@ function renderFunnelChart(funnelData: any) {
   50% {
     opacity: 0.45;
     transform: scale3d(1.25, 1.25, 1);
+  }
+}
+
+@media (max-width: 768px) {
+  .metric-card,
+  .chart-card {
+    margin-bottom: 12px;
+  }
+  .metric-num {
+    font-size: 22px;
+  }
+  .comp-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stream-filter-box {
+    width: 100%;
+    overflow-x: auto;
   }
 }
 </style>

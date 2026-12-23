@@ -43,13 +43,16 @@
       </svg>
     </div>
 
-    <!-- 左侧清透医疗导航栏 -->
-    <el-aside :width="isCollapse ? '68px' : '236px'" class="medtrust-sidebar">
-      <div class="sidebar-brand" :class="{ 'is-collapsed': isCollapse }" @click="goHome" role="button" tabindex="0" @keydown.enter.prevent="goHome">
+    <!-- 左侧清透医疗导航栏（桌面可折叠 / 移动端抽屉） -->
+    <el-aside
+      :width="isMobile ? '248px' : (effectiveCollapse ? '68px' : '236px')"
+      :class="['medtrust-sidebar', { 'is-mobile-drawer': isMobile, 'is-mobile-open': isMobile && mobileDrawerVisible }]"
+    >
+      <div class="sidebar-brand" :class="{ 'is-collapsed': effectiveCollapse }" @click="goHome" role="button" tabindex="0" @keydown.enter.prevent="goHome">
         <div class="brand-emblem-box">
           <img src="/emblem.png" class="brand-logo" alt="MedTrust Emblem" />
         </div>
-        <div v-if="!isCollapse" class="brand-info">
+        <div v-if="!effectiveCollapse" class="brand-info">
           <span class="brand-title">MedTrust</span>
           <span class="brand-subtitle">医疗文档共享平台</span>
         </div>
@@ -58,7 +61,7 @@
       <el-menu
         :default-active="activeMenu"
         router
-        :collapse="isCollapse"
+        :collapse="effectiveCollapse"
         :collapse-transition="false"
         :default-openeds="['/doctor/query']"
         class="medtrust-menu"
@@ -66,14 +69,14 @@
         <!-- 医生 / 医技菜单 -->
         <template v-if="auth.user?.role === 'doctor' || auth.user?.role === 'technician'">
           <template v-if="isLabTechnician">
-            <div class="menu-category" v-if="!isCollapse">医技检查工作台</div>
+            <div class="menu-category" v-if="!effectiveCollapse">医技检查工作台</div>
             <el-menu-item index="/doctor/lab-center">
               <el-icon><Tickets /></el-icon>
               <span>医技检查中心</span>
             </el-menu-item>
           </template>
           <template v-else>
-            <div class="menu-category" v-if="!isCollapse">医疗文档工作台</div>
+            <div class="menu-category" v-if="!effectiveCollapse">医疗文档工作台</div>
             <el-menu-item index="/doctor/records">
               <el-icon><FolderAdd /></el-icon>
               <span>就诊记录与初诊录入</span>
@@ -115,7 +118,7 @@
 
         <!-- 患者菜单 -->
         <template v-if="auth.user?.role === 'patient'">
-          <div class="menu-category" v-if="!isCollapse">患者健康中心</div>
+          <div class="menu-category" v-if="!effectiveCollapse">患者健康中心</div>
           <el-menu-item index="/patient/records">
             <el-icon><Document /></el-icon>
             <span>我的电子健康档案</span>
@@ -137,7 +140,7 @@
 
         <!-- 监管人员菜单 -->
         <template v-if="auth.user?.role === 'supervisor'">
-          <div class="menu-category" v-if="!isCollapse">医疗监管审计中心</div>
+          <div class="menu-category" v-if="!effectiveCollapse">医疗监管审计中心</div>
           <el-menu-item index="/supervisor/overview">
             <el-icon><DataLine /></el-icon>
             <span>全网存证监控大屏</span>
@@ -158,10 +161,14 @@
 
         <!-- 管理员菜单 -->
         <template v-if="auth.user?.role === 'admin'">
-          <div class="menu-category" v-if="!isCollapse">系统运维控制台</div>
+          <div class="menu-category" v-if="!effectiveCollapse">系统运维控制台</div>
           <el-menu-item index="/admin/users">
             <el-icon><User /></el-icon>
             <span>用户账号与状态惩戒</span>
+          </el-menu-item>
+          <el-menu-item index="/admin/account-requests">
+            <el-icon><Document /></el-icon>
+            <span>实名与离职审批</span>
           </el-menu-item>
           <el-menu-item index="/admin/hospitals">
             <el-icon><OfficeBuilding /></el-icon>
@@ -174,40 +181,37 @@
         </template>
 
         <!-- 通用个人中心 / 我的 -->
-        <div class="menu-category" v-if="!isCollapse">账户与个人中心</div>
+        <div class="menu-category" v-if="!effectiveCollapse">账户与个人中心</div>
         <el-menu-item index="/personal">
           <el-icon><UserFilled /></el-icon>
           <span>我的信息与设置</span>
         </el-menu-item>
       </el-menu>
 
-      <!-- 侧边栏底部建筑柔光插画 + 漂浮医疗十字装饰层（绝对定位锚定底部，永不挤压上方菜单） -->
-      <div v-if="!isCollapse" class="sidebar-bottom-artwork" aria-hidden="true">
-        <div class="sidebar-campus-photo"></div>
-        <svg class="sidebar-crosses-svg" viewBox="0 0 236 220" fill="none">
-          <defs>
-            <linearGradient id="mtCrossSoft" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#9bc7ff" stop-opacity="0.46" />
-              <stop offset="100%" stop-color="#d2e7ff" stop-opacity="0.18" />
-            </linearGradient>
-            <linearGradient id="mtCrossLight" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stop-color="#b7d8ff" stop-opacity="0.52" />
-              <stop offset="100%" stop-color="#e3f0ff" stop-opacity="0.16" />
-            </linearGradient>
-          </defs>
-          <!-- 右上大号半透明医疗十字 -->
-          <path d="M168 20 H182 V38 H200 V52 H182 V70 H168 V52 H150 V38 H168 Z" fill="url(#mtCrossSoft)" />
-          <!-- 右中中号半透明医疗十字 -->
-          <path d="M126 62 H134 V72 H144 V80 H134 V90 H126 V80 H116 V72 H126 Z" fill="url(#mtCrossLight)" />
-          <!-- 左上轻盈小十字点缀 -->
-          <path d="M196 86 H202 V93 H209 V99 H202 V106 H196 V99 H189 V93 H196 Z" fill="url(#mtCrossLight)" opacity="0.85" />
-          <!-- 建筑柔雾高光弧线 -->
-          <path d="M0 120 Q118 84 236 112 L236 220 L0 220 Z" fill="url(#mtCrossLight)" opacity="0.22" />
-        </svg>
+      <!-- 侧边栏受控 AI 检索入口（点击以弹窗方式唤起） -->
+      <div v-if="canUseAiAssistant" class="sidebar-ai-section" :class="{ 'is-collapsed': effectiveCollapse }">
+        <el-tooltip :disabled="!effectiveCollapse" content="受控检索（AI 智能辅助查询）" placement="right">
+          <button
+            type="button"
+            class="sidebar-ai-trigger"
+            :class="{ 'is-collapsed': effectiveCollapse, 'is-active': aiDialogVisible }"
+            :aria-expanded="aiDialogVisible"
+            aria-label="打开 MedTrust 医疗数据受控检索助手"
+            @click="aiDialogVisible = true; mobileDrawerVisible = false"
+          >
+            <span class="sai-icon-wrap" aria-hidden="true">
+              <el-icon :size="16"><Service /></el-icon>
+            </span>
+            <template v-if="!effectiveCollapse">
+              <span class="sai-label">受控检索</span>
+              <span class="sai-badge">AI</span>
+            </template>
+          </button>
+        </el-tooltip>
       </div>
 
-      <!-- 侧边栏底部悬浮毛玻璃可信安全徽章与版本号 -->
-      <div v-if="!isCollapse" class="sidebar-atmosphere-footer">
+      <!-- 侧边栏可信安全徽章（位于底部建筑插画上方，不遮挡插画主体） -->
+      <div v-if="!effectiveCollapse" class="sidebar-trust-section">
         <div class="sidebar-trust-card">
           <div class="stc-shield-badge" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
@@ -226,9 +230,43 @@
             <div class="stc-sub">让医疗数据更有价值 · Fabric</div>
           </div>
         </div>
+      </div>
+
+      <!-- 侧边栏底部建筑柔光插画 + 漂浮医疗十字装饰层与版本号 -->
+      <div v-if="!effectiveCollapse" class="sidebar-atmosphere-footer">
+        <div class="sidebar-bottom-artwork" aria-hidden="true">
+          <div class="sidebar-campus-photo"></div>
+          <svg class="sidebar-crosses-svg" viewBox="0 0 236 220" fill="none">
+            <defs>
+              <linearGradient id="mtCrossSoft" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#9bc7ff" stop-opacity="0.46" />
+                <stop offset="100%" stop-color="#d2e7ff" stop-opacity="0.18" />
+              </linearGradient>
+              <linearGradient id="mtCrossLight" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#b7d8ff" stop-opacity="0.52" />
+                <stop offset="100%" stop-color="#e3f0ff" stop-opacity="0.16" />
+              </linearGradient>
+            </defs>
+            <!-- 右上大号半透明医疗十字 -->
+            <path d="M168 20 H182 V38 H200 V52 H182 V70 H168 V52 H150 V38 H168 Z" fill="url(#mtCrossSoft)" />
+            <!-- 右中中号半透明医疗十字 -->
+            <path d="M126 62 H134 V72 H144 V80 H134 V90 H126 V80 H116 V72 H126 Z" fill="url(#mtCrossLight)" />
+            <!-- 左上轻盈小十字点缀 -->
+            <path d="M196 86 H202 V93 H209 V99 H202 V106 H196 V99 H189 V93 H196 Z" fill="url(#mtCrossLight)" opacity="0.85" />
+            <!-- 建筑柔雾高光弧线 -->
+            <path d="M0 120 Q118 84 236 112 L236 220 L0 220 Z" fill="url(#mtCrossLight)" opacity="0.22" />
+          </svg>
+        </div>
         <div class="sidebar-version-bar">MedTrust v2.0.0</div>
       </div>
     </el-aside>
+
+    <div
+      v-if="isMobile && mobileDrawerVisible"
+      class="mobile-sidebar-backdrop"
+      aria-hidden="true"
+      @click="mobileDrawerVisible = false"
+    ></div>
 
     <el-container class="main-container">
       <!-- 顶部空气感玻璃导航栏 -->
@@ -237,12 +275,12 @@
           <button
             type="button"
             class="header-icon-btn collapse-btn"
-            :aria-label="isCollapse ? '展开侧边导航栏' : '收起侧边导航栏'"
-            :aria-expanded="!isCollapse"
-            :title="isCollapse ? '展开侧边导航栏' : '收起侧边导航栏'"
-            @click="isCollapse = !isCollapse"
+            :aria-label="isMobile ? (mobileDrawerVisible ? '关闭导航菜单' : '打开导航菜单') : (isCollapse ? '展开侧边导航栏' : '收起侧边导航栏')"
+            :aria-expanded="isMobile ? mobileDrawerVisible : !isCollapse"
+            :title="isMobile ? (mobileDrawerVisible ? '关闭导航菜单' : '打开导航菜单') : (isCollapse ? '展开侧边导航栏' : '收起侧边导航栏')"
+            @click="handleSidebarToggle"
           >
-            <el-icon><component :is="isCollapse ? Expand : Fold" /></el-icon>
+            <el-icon><component :is="isMobile ? (mobileDrawerVisible ? Fold : Expand) : (isCollapse ? Expand : Fold)" /></el-icon>
           </button>
 
           <button
@@ -282,9 +320,9 @@
                 v-for="sub in visibleSubTabs"
                 :key="sub.id"
                 class="workspace-tab-item workspace-sub-tab"
-                :class="{ 'is-active': sub.id === workspaceTabs.activeSubTabId }"
+                :class="{ 'is-active': sub.id === currentActiveSubTabId }"
                 role="tab"
-                :aria-selected="sub.id === workspaceTabs.activeSubTabId"
+                :aria-selected="sub.id === currentActiveSubTabId"
                 :title="sub.tooltip || sub.title"
                 tabindex="0"
                 @click="workspaceTabs.activateSubTab(sub.id)"
@@ -325,7 +363,7 @@
               <div class="overflow-tabs-panel">
                 <div class="otp-head">
                   <span class="otp-title">已打开病例视图 ({{ currentRouteSubTabs.length }})</span>
-                  <el-button link type="danger" size="small" @click="workspaceTabs.closeAllSubTabs(routeViewKey)">
+                  <el-button link type="danger" size="small" @click="workspaceTabs.closeAllSubTabs(activeMenu)">
                     全部关闭
                   </el-button>
                 </div>
@@ -334,7 +372,7 @@
                     v-for="tab in currentRouteSubTabs"
                     :key="tab.id"
                     class="otp-row"
-                    :class="{ 'is-active': tab.id === workspaceTabs.activeSubTabId }"
+                    :class="{ 'is-active': tab.id === currentActiveSubTabId }"
                     @click="workspaceTabs.activateSubTab(tab.id)"
                   >
                     <span class="wti-kind-dot" :class="`kind-${tab.kind.toLowerCase()}`"></span>
@@ -492,6 +530,7 @@
                 {{ (auth.user?.real_name || '用').charAt(0) }}
               </el-avatar>
               <span class="user-name">{{ auth.user?.real_name || auth.user?.username }}</span>
+              <span v-if="headerUserTitle" class="user-title-meta">· {{ headerUserTitle }}</span>
               <el-icon class="user-chevron" :size="13"><ArrowDown /></el-icon>
             </button>
 
@@ -535,13 +574,17 @@
             :title="`您所属医疗机构（${auth.user?.hospital_name || '当前机构'}）已被管理员停用，当前仅可查看个人档案，临床接诊、检查回传与病历调阅已暂停`"
           />
           <router-view v-slot="{ Component }">
-            <component :is="Component" :key="routeViewKey" />
+            <transition name="mt-view-rise" mode="out-in">
+              <keep-alive :include="cachedViewNames">
+                <component :is="Component" :key="cachedComponentKey" />
+              </keep-alive>
+            </transition>
           </router-view>
         </div>
       </el-main>
 
-      <!-- 全局受控 AI 助手悬浮窗 -->
-      <AiAssistantDialog v-if="auth.user?.role !== 'technician' && !auth.user?.must_change_pwd" />
+      <!-- 全局受控 AI 助手弹窗（由侧边栏入口触发） -->
+      <AiAssistantDialog v-if="canUseAiAssistant" v-model="aiDialogVisible" />
     </el-container>
   </el-container>
 </template>
@@ -549,11 +592,12 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Expand, Fold, SwitchButton, HomeFilled, Bell, ArrowDown, Close, CircleCheck } from '@element-plus/icons-vue'
+import { Expand, Fold, SwitchButton, HomeFilled, Bell, ArrowDown, Close, CircleCheck, Service } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { useAuthStore } from '../stores/auth'
-import { useWorkspaceTabsStore, type ClinicalSubTab } from '../stores/workspaceTabs'
+import { useAuthStore, onAuthCleared } from '../stores/auth'
+import { useWorkspaceTabsStore, normalizeWorkspaceRouteKey, type ClinicalSubTab } from '../stores/workspaceTabs'
 import AiAssistantDialog from '../components/AiAssistantDialog.vue'
+import { formatNotificationTime } from '../utils/userProfileUtils'
 import { getBlockchainStatusApi, getMeApi, listPendingAccessRequestsApi, listNotificationsApi } from '../api'
 import { useSSE, type SSENotifyEvent } from '../composables/useSSE'
 import type { BlockchainStatus, NotificationItem } from '../types'
@@ -571,12 +615,40 @@ interface HeaderNotificationItem {
 
 const isCollapse = ref(false)
 const viewportWidth = ref(window.innerWidth)
+const isMobile = computed(() => viewportWidth.value <= 768)
+const mobileDrawerVisible = ref(false)
+const effectiveCollapse = computed(() => (isMobile.value ? false : isCollapse.value))
 const mainScrollRef = ref<{ $el?: HTMLElement } | null>(null)
 const route = useRoute()
 const router = useRouter()
+
+function handleSidebarToggle() {
+  if (isMobile.value) {
+    mobileDrawerVisible.value = !mobileDrawerVisible.value
+  } else {
+    isCollapse.value = !isCollapse.value
+  }
+}
+
+watch(() => route.path, () => {
+  mobileDrawerVisible.value = false
+})
+
+watch(isMobile, (mobile) => {
+  if (!mobile) {
+    mobileDrawerVisible.value = false
+  }
+})
 const auth = useAuthStore()
 const workspaceTabs = useWorkspaceTabsStore()
 const pendingCount = ref(0)
+const aiDialogVisible = ref(false)
+const canUseAiAssistant = computed(
+  () => auth.user?.role !== 'technician' && !auth.user?.must_change_pwd,
+)
+watch(canUseAiAssistant, (allowed) => {
+  if (!allowed) aiDialogVisible.value = false
+})
 
 const { isConnected: isSSEConnected, connect: connectSSE, disconnect: disconnectSSE, addEventListener: addSSEListener } = useSSE()
 
@@ -609,15 +681,31 @@ const currentDateFull = computed(() => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${currentClockText.value}`
 })
 
-// ── 顶部临床子视图标签条（仅录入/确诊/查看病历等界面叠加 + 自适应防溢出折叠） ──
+// ── 顶部临床子视图标签条（按左侧侧边栏独立保留记录 + 自适应防溢出折叠） ──
+const cachedViewNames = [
+  'DoctorRecordsView',
+  'CrossQueryView',
+  'PatientEmergencySearchView',
+  'LabCenterView',
+]
+const keepAliveEpoch = ref(0)
+const unregisterKeepAliveAuthCleared = onAuthCleared(() => {
+  keepAliveEpoch.value += 1
+  aiDialogVisible.value = false
+})
+
 const currentRouteSubTabs = computed<ClinicalSubTab[]>(() =>
-  workspaceTabs.getSubTabsForRoute(routeViewKey.value)
+  workspaceTabs.getSubTabsForRoute(activeMenu.value)
+)
+
+const currentActiveSubTabId = computed<string | null>(() =>
+  workspaceTabs.getActiveSubTabId(activeMenu.value)
 )
 
 const hasActiveSubTab = computed(() =>
   Boolean(
-    workspaceTabs.activeSubTabId &&
-      currentRouteSubTabs.value.some((t) => t.id === workspaceTabs.activeSubTabId)
+    currentActiveSubTabId.value &&
+      currentRouteSubTabs.value.some((t) => t.id === currentActiveSubTabId.value)
   )
 )
 
@@ -631,7 +719,7 @@ const visibleSubTabs = computed<ClinicalSubTab[]>(() => {
   const limit = maxVisibleSubTabs.value
   if (all.length <= limit) return all
 
-  const active = all.find((t) => t.id === workspaceTabs.activeSubTabId)
+  const active = all.find((t) => t.id === currentActiveSubTabId.value)
   if (!active) {
     return all.slice(-limit)
   }
@@ -649,7 +737,7 @@ const overflowSubTabs = computed<ClinicalSubTab[]>(() => {
 
 function handleBasePageTabClick() {
   if (hasActiveSubTab.value) {
-    workspaceTabs.returnToBaseList(routeViewKey.value)
+    workspaceTabs.returnToBaseList(activeMenu.value)
   }
 }
 
@@ -708,15 +796,7 @@ function deriveBizKey(type: string, id?: number | string, payload?: any, explici
 }
 
 function formatShortTime(raw?: string): string {
-  if (!raw) {
-    const d = new Date()
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  }
-  const parsed = new Date(raw)
-  if (!Number.isNaN(parsed.getTime())) {
-    return `${String(parsed.getHours()).padStart(2, '0')}:${String(parsed.getMinutes()).padStart(2, '0')}`
-  }
-  return raw.slice(11, 16) || raw.slice(0, 10)
+  return formatNotificationTime(raw)
 }
 
 function targetPathForNotifyType(type: string): string | undefined {
@@ -905,6 +985,7 @@ const routeMetaMap = computed<Record<string, { section: string; title: string }>
   '/supervisor/audits': { section: '医疗监管审计中心', title: '可信审计日志溯源' },
   '/supervisor/verify': { section: '医疗监管审计中心', title: '动态防篡改核验' },
   '/admin/users': { section: '系统运维控制台', title: '用户账号与状态惩戒' },
+  '/admin/account-requests': { section: '系统运维控制台', title: '实名与离职审批' },
   '/admin/hospitals': { section: '系统运维控制台', title: '医院与科室字典' },
   '/personal': { section: '账户与个人中心', title: '我的信息与设置' },
 }))
@@ -927,19 +1008,21 @@ const currentPageLabel = computed(() => {
   return routeMetaMap.value[route.path]?.title || '跨机构医疗数据可信共享平台'
 })
 
-const activeMenu = computed(() => {
-  if (route.path === '/doctor/cross-query' || route.path === '/doctor/query') {
-    return '/doctor/query/all'
-  }
-  if (route.path === '/doctor/query/same') {
-    return '/doctor/query/local'
-  }
-  return route.path
-})
+const activeMenu = computed(() => normalizeWorkspaceRouteKey(route.path))
+
+watch(
+  activeMenu,
+  (nextKey) => {
+    workspaceTabs.setCurrentRouteKey(nextKey)
+  },
+  { immediate: true }
+)
 
 const routeViewKey = computed(() =>
   route.name === 'doctor-query-scope' ? 'doctor-query-scope' : route.path
 )
+
+const cachedComponentKey = computed(() => `${routeViewKey.value}_${keepAliveEpoch.value}`)
 
 function getRoleHomePath(): string {
   const role = auth.user?.role
@@ -1044,6 +1127,7 @@ function scheduleRouteChunksPrefetch() {
       void import('../views/supervisor/AuditLogView.vue').catch(() => {})
       void import('../views/supervisor/VerifyView.vue').catch(() => {})
     } else if (role === 'admin') {
+      void import('../views/admin/AccountApprovalView.vue').catch(() => {})
       void import('../views/admin/HospitalManagementView.vue').catch(() => {})
       void import('../views/supervisor/OverviewView.vue').catch(() => {})
     }
@@ -1132,6 +1216,7 @@ onUnmounted(() => {
     removeSSEListener()
     removeSSEListener = null
   }
+  unregisterKeepAliveAuthCleared()
   disconnectSSE()
 })
 
@@ -1190,6 +1275,12 @@ function getRoleName(role?: string) {
   if (role === 'admin') return '系统管理'
   return '用户'
 }
+
+const headerUserTitle = computed(() => {
+  const u = auth.user
+  if (!u || u.role === 'patient') return ''
+  return (u.title || '').trim()
+})
 
 const userAffiliationDisplay = computed(() => {
   const u = auth.user
@@ -1396,6 +1487,7 @@ async function onLogout() {
   z-index: 2;
   border-right: none;
   flex: 1;
+  min-height: 0;
   padding: 2px 0 8px;
   overflow-y: auto;
   overflow-x: hidden;
@@ -1488,13 +1580,105 @@ async function onLogout() {
   flex-shrink: 0;
 }
 
-/* 侧边栏底部建筑柔光插画 + 漂浮医疗十字装饰（高度充足且自然向上渐隐） */
+/* 侧边栏受控 AI 检索入口 */
+.sidebar-ai-section {
+  position: relative;
+  z-index: 2;
+  padding: 6px 14px 2px;
+  flex-shrink: 0;
+}
+
+.sidebar-ai-section.is-collapsed {
+  padding: 6px 10px 4px;
+}
+
+.sidebar-ai-trigger {
+  width: 100%;
+  height: 40px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: #1677ff;
+  background: linear-gradient(135deg, rgba(22, 119, 255, 0.1) 0%, rgba(59, 147, 255, 0.14) 100%);
+  border: 1px solid rgba(22, 119, 255, 0.24);
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.sidebar-ai-trigger:hover,
+.sidebar-ai-trigger.is-active {
+  background: linear-gradient(135deg, #2f88ff 0%, #1668f3 100%);
+  border-color: rgba(22, 104, 243, 0.9);
+  color: #ffffff;
+  box-shadow: 0 8px 18px -8px rgba(22, 104, 243, 0.48);
+}
+
+.sidebar-ai-trigger.is-collapsed {
+  justify-content: center;
+  padding: 0;
+  height: 42px;
+}
+
+.sai-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sai-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sai-badge {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: rgba(22, 119, 255, 0.14);
+  color: #1677ff;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.sidebar-ai-trigger:hover .sai-badge,
+.sidebar-ai-trigger.is-active .sai-badge {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+/* 可信安全卡片独立区块（置于底部医院插画上方） */
+.sidebar-trust-section {
+  position: relative;
+  z-index: 2;
+  padding: 8px 14px 4px;
+  flex-shrink: 0;
+}
+
+/* 底部建筑柔光插画 + 漂浮医疗十字装饰容器 */
+.sidebar-atmosphere-footer {
+  position: relative;
+  z-index: 1;
+  height: 210px;
+  padding: 0 14px 10px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
 .sidebar-bottom-artwork {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 235px;
+  inset: 0;
   pointer-events: none;
   z-index: 1;
   overflow: hidden;
@@ -1505,8 +1689,8 @@ async function onLogout() {
   position: absolute;
   left: -12px;
   right: -12px;
-  bottom: 22px;
-  height: 185px;
+  bottom: 20px;
+  height: 175px;
   background-image: url('/images/login-campus-bg.jpg');
   background-size: 255% auto;
   background-position: 10% 100%;
@@ -1525,14 +1709,6 @@ async function onLogout() {
   display: block;
 }
 
-/* 底部毛玻璃可信安全卡片 + 版本号 */
-.sidebar-atmosphere-footer {
-  position: relative;
-  z-index: 2;
-  padding: 12px 14px 12px;
-  flex-shrink: 0;
-}
-
 .sidebar-trust-card {
   position: relative;
   display: flex;
@@ -1540,11 +1716,11 @@ async function onLogout() {
   gap: 11px;
   padding: 12px 13px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.94);
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(191, 219, 254, 0.72);
   box-shadow:
-    0 10px 26px -10px rgba(22, 85, 178, 0.18),
-    0 1px 4px rgba(15, 37, 68, 0.04),
+    0 8px 22px -10px rgba(22, 85, 178, 0.16),
+    0 1px 4px rgba(15, 37, 68, 0.05),
     inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 
@@ -1582,12 +1758,22 @@ async function onLogout() {
 .sidebar-version-bar {
   position: relative;
   z-index: 2;
-  margin-top: 10px;
+  margin-top: 0;
   padding-left: 4px;
   font-size: 11.5px;
   font-weight: 500;
   color: #7c93b0;
   letter-spacing: 0.2px;
+}
+
+@media (max-height: 760px) {
+  .sidebar-atmosphere-footer {
+    height: 168px;
+  }
+
+  .sidebar-campus-photo {
+    height: 142px;
+  }
 }
 
 /* ==========================================================================
@@ -1711,6 +1897,21 @@ async function onLogout() {
   flex-shrink: 0;
 }
 
+@keyframes mt-tab-pill-in {
+  from {
+    opacity: 0.15;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.workspace-sub-tab {
+  animation: mt-tab-pill-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
 .workspace-tab-item:hover {
   color: #1677ff;
   background: rgba(255, 255, 255, 0.88);
@@ -1758,6 +1959,18 @@ async function onLogout() {
 
 .wti-kind-dot.kind-cross_detail {
   background: #6366f1;
+}
+
+.wti-kind-dot.kind-emergency_detail {
+  background: #ef4444;
+}
+
+.wti-kind-dot.kind-lab_process {
+  background: #f59e0b;
+}
+
+.wti-kind-dot.kind-lab_view {
+  background: #0ea5e9;
 }
 
 .wti-label {
@@ -2239,6 +2452,17 @@ async function onLogout() {
   font-size: 13px;
   font-weight: 650;
   color: #0f2544;
+  white-space: nowrap;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-title-meta {
+  font-size: 12px;
+  font-weight: 500;
+  color: #526780;
+  white-space: nowrap;
   max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2293,7 +2517,7 @@ async function onLogout() {
   overflow-x: clip;
 }
 
-/* 路由直出切换：避免 opacity:0 首帧白屏及 transform/opacity 破坏毛玻璃 Backdrop Root 引发的闪白 */
+/* 路由切换采用全局 mt-view-rise（enter-only 纯 GPU translate3d + opacity，无空窗白闪与重排） */
 
 @media (max-width: 1440px) {
   .chain-block-num {
@@ -2321,6 +2545,73 @@ async function onLogout() {
   }
   .medtrust-header {
     padding: 0 16px !important;
+  }
+}
+
+.medtrust-sidebar.is-mobile-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 248px !important;
+  z-index: 2100;
+  transform: translateX(-100%);
+  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.medtrust-sidebar.is-mobile-drawer.is-mobile-open {
+  transform: translateX(0);
+}
+
+.mobile-sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2050;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(2px);
+}
+
+@media (max-width: 768px) {
+  .medtrust-header {
+    padding: 0 10px !important;
+    gap: 6px;
+  }
+  .header-left {
+    min-width: 0;
+    flex: 1;
+    gap: 6px;
+  }
+  .header-right {
+    gap: 6px !important;
+    flex-shrink: 0;
+  }
+  .home-btn,
+  .trust-telemetry-capsule,
+  .header-v-sep,
+  .user-title-meta,
+  .user-name,
+  .workspace-sub-tab {
+    display: none !important;
+  }
+  .workspace-tabs-strip {
+    min-width: 0;
+    overflow: hidden;
+  }
+  .workspace-root-tab {
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .workspace-root-tab .wti-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .user-profile-pill {
+    padding: 3px 6px 3px 3px;
+    gap: 4px;
+  }
+  .medtrust-main-inner {
+    padding: 12px 12px 48px 12px;
   }
 }
 </style>

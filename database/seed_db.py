@@ -356,21 +356,21 @@ for d in departments:
 # bcrypt hash for '123456': $2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2
 users = [
     # 医生矩阵 (HOSP_A 第一人民医院)
-    (1, 'DOC_A001', 'doc_a', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '李建国医生', 'doctor', 1, 2, '主任医师', '13800000001', '11010119750315112X', 'NORMAL'),
-    (8, 'DOC_A002', 'doc_a2', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '张伟林医生', 'doctor', 1, 4, '副主任医师', '13800000011', '110101197806123318', 'NORMAL'),
-    (9, 'DOC_A003', 'doc_a3', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '刘晓敏医生', 'doctor', 1, 5, '主治医师', '13800000012', '110101198603244421', 'NORMAL'),
+    (1, 'DOC_A001', 'doc_a', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '李建国', 'doctor', 1, 2, '主任医师', '13800000001', '11010119750315112X', 'NORMAL'),
+    (8, 'DOC_A002', 'doc_a2', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '张伟林', 'doctor', 1, 4, '副主任医师', '13800000011', '110101197806123318', 'NORMAL'),
+    (9, 'DOC_A003', 'doc_a3', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '刘晓敏', 'doctor', 1, 5, '主治医师', '13800000012', '110101198603244421', 'NORMAL'),
     
     # 医生矩阵 (HOSP_B 省立中心医院)
-    (2, 'DOC_B001', 'doc_b', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '王明德医生', 'doctor', 2, 6, '主治医师', '13800000002', '110101198207183341', 'NORMAL'),
-    (10, 'DOC_B002', 'doc_b2', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '赵国良医生', 'doctor', 2, 7, '主任医师', '13800000021', '110101197411082215', 'NORMAL'),
-    (11, 'DOC_B003', 'doc_b3', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '孙雅琴医生', 'doctor', 2, 9, '副主任医师', '13800000022', '110101198309196627', 'NORMAL'),
-    (12, 'DOC_B004', 'doc_b4', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '马建军医生', 'doctor', 2, 8, '主任医师', '13800000023', '110101197108147719', 'NORMAL'),
+    (2, 'DOC_B001', 'doc_b', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '王明德', 'doctor', 2, 6, '主治医师', '13800000002', '110101198207183341', 'NORMAL'),
+    (10, 'DOC_B002', 'doc_b2', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '赵国良', 'doctor', 2, 7, '主任医师', '13800000021', '110101197411082215', 'NORMAL'),
+    (11, 'DOC_B003', 'doc_b3', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '孙雅琴', 'doctor', 2, 9, '副主任医师', '13800000022', '110101198309196627', 'NORMAL'),
+    (12, 'DOC_B004', 'doc_b4', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '马建军', 'doctor', 2, 8, '主任医师', '13800000023', '110101197108147719', 'NORMAL'),
 
     # 医生矩阵 (HOSP_C 协和医学中心)
-    (3, 'DOC_C001', 'doc_c', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '陈晓华医生', 'doctor', 3, 11, '副主任医师', '13800000003', '110101198511252267', 'NORMAL'),
-    (13, 'DOC_C002', 'doc_c2', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '周德成医生', 'doctor', 3, 14, '主任医师', '13800000031', '110101197212015519', 'NORMAL'),
-    (14, 'DOC_C003', 'doc_c3', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '吴秀兰医生', 'doctor', 3, 13, '副主任医师', '13800000032', '110101198105157723', 'NORMAL'),
-    (15, 'DOC_C004', 'doc_c4', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '郑天明医生', 'doctor', 3, 12, '主治医师', '13800000033', '110101198908288812', 'NORMAL'),
+    (3, 'DOC_C001', 'doc_c', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '陈晓华', 'doctor', 3, 11, '副主任医师', '13800000003', '110101198511252267', 'NORMAL'),
+    (13, 'DOC_C002', 'doc_c2', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '周德成', 'doctor', 3, 14, '主任医师', '13800000031', '110101197212015519', 'NORMAL'),
+    (14, 'DOC_C003', 'doc_c3', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '吴秀兰', 'doctor', 3, 13, '副主任医师', '13800000032', '110101198105157723', 'NORMAL'),
+    (15, 'DOC_C004', 'doc_c4', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '郑天明', 'doctor', 3, 12, '主治医师', '13800000033', '110101198908288812', 'NORMAL'),
 
     # 8 名患者画像 (涵盖不同年龄、性别、病种)
     (4, 'PAT_0001', 'pat_zhang', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '张三', 'patient', 0, 0, '患者', '13900000001', '110101198805122315', 'NORMAL'),
@@ -385,12 +385,12 @@ users = [
     (27, 'PAT_0010', 'pat_linxz', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '林秀芝', 'patient', 0, 0, '患者(活动性肺结核)', '13900000010', '310101197911053321', 'NORMAL'),
 
     # 医技检验与影像中心账户 (独立角色 technician)
-    (28, 'USR_H1_LAB', 'tech_lab_a', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '李主管 (第一医院·检验科)', 'technician', 1, 3, '主管检验技师', '13800100011', '310101198501011011', 'NORMAL'),
-    (29, 'USR_H1_PACS', 'tech_pacs_a', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '王医生 (第一医院·影像中心)', 'technician', 1, 16, '主治放射医师', '13800100012', '310101198602021012', 'NORMAL'),
-    (30, 'USR_H2_LAB', 'tech_lab_b', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '刘主管 (省立二院·检验科)', 'technician', 2, 17, '主管检验技师', '13800200021', '320102198703032021', 'NORMAL'),
-    (31, 'USR_H2_PACS', 'tech_pacs_b', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '赵医生 (省立二院·影像中心)', 'technician', 2, 18, '副主任放射技师', '13800200022', '320102198804042022', 'NORMAL'),
-    (32, 'USR_H3_LAB', 'tech_lab_c', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '孙主管 (协和三院·检验科)', 'technician', 3, 19, '主管检验技师', '13800300031', '330103198905053031', 'NORMAL'),
-    (33, 'USR_H3_PACS', 'tech_pacs_c', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '钱医生 (协和三院·影像中心)', 'technician', 3, 20, '主治放射医师', '13800300032', '330103199006063032', 'NORMAL'),
+    (28, 'USR_H1_LAB', 'tech_lab_a', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '李志强', 'technician', 1, 3, '主管检验技师', '13800100011', '310101198501011011', 'NORMAL'),
+    (29, 'USR_H1_PACS', 'tech_pacs_a', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '王志明', 'technician', 1, 16, '主治放射医师', '13800100012', '310101198602021012', 'NORMAL'),
+    (30, 'USR_H2_LAB', 'tech_lab_b', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '刘海峰', 'technician', 2, 17, '主管检验技师', '13800200021', '320102198703032021', 'NORMAL'),
+    (31, 'USR_H2_PACS', 'tech_pacs_b', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '赵文博', 'technician', 2, 18, '副主任放射技师', '13800200022', '320102198804042022', 'NORMAL'),
+    (32, 'USR_H3_LAB', 'tech_lab_c', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '孙晓东', 'technician', 3, 19, '主管检验技师', '13800300031', '330103198905053031', 'NORMAL'),
+    (33, 'USR_H3_PACS', 'tech_pacs_c', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '钱思远', 'technician', 3, 20, '主治放射医师', '13800300032', '330103199006063032', 'NORMAL'),
 
     # 管理与监管账户
     (6, 'ADM_0001', 'admin', '$2a$10$wTfq7L2N4e0p/92hC9k/5e3bA/bYv18L/v4mUvPsm71uLw74m9bF2', '系统管理员', 'admin', 0, 0, '技术主管', '13700000001', '110101199001010011', 'NORMAL'),

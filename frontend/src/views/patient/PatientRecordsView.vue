@@ -87,8 +87,33 @@
       <el-select v-model="hospitalFilter" clearable placeholder="按就诊医院筛选" style="width: 180px;">
         <el-option v-for="h in hospitalsList" :key="h.id" :label="h.name" :value="h.name" />
       </el-select>
+      <el-date-picker
+        v-model="dateFilter"
+        type="date"
+        placeholder="按就诊日期筛选"
+        format="YYYY-MM-DD"
+        value-format="YYYY-MM-DD"
+        clearable
+        :editable="false"
+        popper-class="patient-record-date-popper"
+        style="width: 175px;"
+      >
+        <template #default="cell">
+          <div
+            class="el-date-table-cell patient-cal-cell"
+            :class="{
+              'has-records': getDateRecordCount(cell) > 0,
+              'is-selected-cell': cell.isCurrent,
+            }"
+            :title="getDateRecordCount(cell) > 0 ? `该日有 ${getDateRecordCount(cell)} 条病历记录` : undefined"
+          >
+            <span class="el-date-table-cell__text">{{ cell.renderText ?? cell.text }}</span>
+            <span v-if="getDateRecordCount(cell) > 0" class="patient-cal-dot" aria-hidden="true"></span>
+          </div>
+        </template>
+      </el-date-picker>
       <el-button
-        v-if="searchKeyword || scopeFilter !== 'ALL' || hospitalFilter"
+        v-if="hasActiveFilters"
         link
         type="primary"
         @click="resetFilters"
@@ -129,7 +154,7 @@
                 <span class="h-sep">·</span>
                 <div class="doc-pill">
                   <el-icon class="mr-1 text-slate-500"><User /></el-icon>
-                  <span>{{ formatDoctorTitle(rec.doctor_name) }}</span>
+                  <span>接诊医师：{{ formatDoctorName(rec.doctor_name) }}</span>
                 </div>
                 <el-tag size="small" effect="plain" type="info" class="encounter-type-tag">
                   {{ formatEncounterType(rec.encounter_type) }}
@@ -236,7 +261,13 @@
             <!-- 诊断结论高亮栏 -->
             <div class="diagnosis-callout">
               <span class="diag-label">病历诊断小结：</span>
-              <el-tag size="small" type="primary" effect="light" class="icd-badge font-mono mr-2">
+              <el-tag
+                v-if="hasRealIcdCode(rec.icd_code || getIcdCode(rec.diagnosis))"
+                size="small"
+                type="primary"
+                effect="light"
+                class="icd-badge font-mono mr-2"
+              >
                 ICD-10: {{ rec.icd_code || getIcdCode(rec.diagnosis) }}
               </el-tag>
               <span class="diag-value font-bold">{{ rec.diagnosis || '记录中' }}</span>
@@ -362,7 +393,7 @@
           <tbody>
             <tr>
               <th width="140">就诊医疗机构</th>
-              <td>{{ selectedRec.hospital_name }}（主治医生：{{ formatDoctorTitle(selectedRec.doctor_name) }}）</td>
+              <td>{{ selectedRec.hospital_name }}（主治医生：{{ formatDoctorName(selectedRec.doctor_name) }}）</td>
             </tr>
             <tr>
               <th>病历编号与时间</th>
@@ -862,6 +893,7 @@ import {
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import ChainVerifyBadge from '@/components/common/ChainVerifyBadge.vue'
 import { getIcdCode } from '@/utils/clinicalTemplates'
+import { hasRealIcdCode } from '@/utils/tableDisplayHelpers'
 import {
   listHospitalsApi,
   listDoctorsApi,
@@ -882,11 +914,18 @@ const loadError = ref('')
 const searchKeyword = ref('')
 const scopeFilter = ref<'ALL' | 'PUBLIC' | 'TARGETED' | 'PRIVATE'>('ALL')
 const hospitalFilter = ref('')
+const dateFilter = ref('')
 const downloadingPdf = ref(false)
 const detailVisible = ref(false)
 const selectedRec = ref<any>(null)
 
-const filteredRecords = computed(() => {
+function extractRecordDateKey(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return ''
+  const head = raw.trim().slice(0, 10)
+  return /^\d{4}-\d{2}-\d{2}$/.test(head) ? head : ''
+}
+
+const recordsMatchingOtherFilters = computed(() => {
   return records.value.filter(rec => {
     if (scopeFilter.value === 'PUBLIC' && rec.sharing_scope !== 'ALL_DOCTORS') return false
     if (scopeFilter.value === 'TARGETED' && !['HOSPITAL', 'DOCTOR', 'AUTHORIZED'].includes(rec.sharing_scope)) return false
@@ -901,10 +940,44 @@ const filteredRecords = computed(() => {
   })
 })
 
+const recordDateCountMap = computed<Map<string, number>>(() => {
+  const map = new Map<string, number>()
+  for (const rec of recordsMatchingOtherFilters.value) {
+    const key = extractRecordDateKey(rec.created_at)
+    if (!key) continue
+    map.set(key, (map.get(key) ?? 0) + 1)
+  }
+  return map
+})
+
+interface DatePickerCellSlot {
+  dayjs?: { format: (fmt: string) => string }
+  text?: number | string
+  renderText?: number | string
+  type?: string
+  isCurrent?: boolean
+}
+
+function getDateRecordCount(cell: DatePickerCellSlot): number {
+  const key = cell.dayjs?.format('YYYY-MM-DD')
+  if (!key) return 0
+  return recordDateCountMap.value.get(key) ?? 0
+}
+
+const filteredRecords = computed(() => {
+  if (!dateFilter.value) return recordsMatchingOtherFilters.value
+  return recordsMatchingOtherFilters.value.filter(rec => extractRecordDateKey(rec.created_at) === dateFilter.value)
+})
+
+const hasActiveFilters = computed(() =>
+  Boolean(searchKeyword.value || scopeFilter.value !== 'ALL' || hospitalFilter.value || dateFilter.value)
+)
+
 function resetFilters() {
   searchKeyword.value = ''
   scopeFilter.value = 'ALL'
   hospitalFilter.value = ''
+  dateFilter.value = ''
 }
 
 function formatDataTypeLabel(dt?: string): string {
@@ -1320,10 +1393,9 @@ async function submitBatchPolicy() {
   }
 }
 
-// 格式化医生职称称谓（防止"李建国医生 医生"重复）
-function formatDoctorTitle(name?: string) {
-  if (!name) return '执业医生'
-  return name.endsWith('医生') || name.endsWith('医师') ? name : `${name} 医生`
+// 格式化接诊医师姓名（直接展示纯姓名，不重复拼接职业/称谓后缀）
+function formatDoctorName(name?: string) {
+  return (name || '').trim() || '未知医师'
 }
 
 // 格式化 TxID 缩略展示（确保清除 0x 前缀，展示纯净 Fabric 交易哈希）
@@ -1347,3 +1419,47 @@ function copyTxId(txId?: string) {
 </script>
 
 <style scoped src="./PatientRecordsView.css"></style>
+
+<style>
+.patient-record-date-popper .el-date-table td {
+  height: 38px;
+  padding: 2px 0;
+}
+
+.patient-record-date-popper .patient-cal-cell {
+  position: relative;
+  height: 34px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 2px;
+  box-sizing: border-box;
+}
+
+.patient-record-date-popper .patient-cal-dot {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: #1677ff;
+  pointer-events: none;
+}
+
+.patient-record-date-popper td.prev-month .patient-cal-dot,
+.patient-record-date-popper td.next-month .patient-cal-dot {
+  opacity: 0.4;
+}
+
+.patient-record-date-popper td.current .patient-cal-dot,
+.patient-record-date-popper .patient-cal-cell.is-selected-cell .patient-cal-dot {
+  background-color: #1677ff;
+  box-shadow: 0 0 0 1px #ffffff;
+}
+
+.patient-record-date-popper .patient-cal-cell.has-records .el-date-table-cell__text {
+  font-weight: 650;
+}
+</style>

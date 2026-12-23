@@ -377,3 +377,172 @@ func TestAIDiagnostic_Task8_ThreeLayerDefenseAndClinicalFixes(t *testing.T) {
 		t.Fatalf("【Task 8 越权漏洞】0 授权且无本院在途接诊未返回 ErrAIDiagnosticForbidden: err=%v", aiErr)
 	}
 }
+
+func TestAIDiagnostic_StructuredSOAPOptimizationAndDedup(t *testing.T) {
+	s := GetAIDiagnosticService()
+	day1 := time.Date(2026, 9, 13, 11, 20, 0, 0, time.Local)
+	day2 := time.Date(2026, 10, 14, 11, 20, 0, 0, time.Local)
+
+	records := []model.MedicalRecord{
+		{
+			RecordNo:       "REC_DUP_1",
+			HospitalName:   "第一人民医院",
+			DepartmentName: "心血管内科",
+			ChiefComplaint: "突发劳累后胸痛胸闷3天",
+			Diagnosis:      "不稳定型心绞痛 (CCS II级)",
+			TreatmentPlan:  `【处方用药】\n1. 阿司匹林肠溶片 100mg qd\n2. 阿托伐他汀钙片 20mg qn`,
+			CreatedAt:      day1,
+		},
+		{
+			RecordNo:       "REC_DUP_2",
+			HospitalName:   "第一人民医院",
+			DepartmentName: "心血管内科",
+			ChiefComplaint: "突发劳累后胸痛胸闷3天",
+			Diagnosis:      "不稳定型心绞痛 (CCS II级)",
+			TreatmentPlan:  "【处方用药】\n1. 阿司匹林肠溶片 100mg qd\n2. 严格低盐低脂饮食",
+			CreatedAt:      day1.Add(2 * time.Minute),
+		},
+		{
+			RecordNo:       "REC_BLOB_1",
+			HospitalName:   "第一人民医院",
+			DepartmentName: "综合门诊",
+			Symptoms:       "胸骨后压榨样闷痛",
+			Diagnosis:      "【主诉】患者张三，联系电话: 13900000001，身份证: 110101198805122315。\n【初步诊断】高血压病II级（中危）；严重过敏体质。\n【处置建议】严禁使用β-内酰胺类药物。",
+			TreatmentPlan:  "1. 严禁使用β-内酰胺类药物；\n2. 完善12导联心电图复查；\n3. 医护人员严格落实防刺伤职业暴露防护规程",
+			CreatedAt:      day1.Add(-10 * 24 * time.Hour),
+		},
+		{
+			RecordNo:       "REC_MILD",
+			HospitalName:   "省立中心医院",
+			DepartmentName: "普外科",
+			ChiefComplaint: "右下腹隐痛2天",
+			Diagnosis:      "慢性阑尾炎伴轻度充血",
+			TreatmentPlan:  "1. 规律作息，清淡饮食",
+			CreatedAt:      day2,
+		},
+	}
+
+	labs := []model.LabIndicatorItem{
+		{
+			ItemName:     "胸部高分辨率 CT 平扫",
+			HistoryValue: "右肺中叶外侧段见结节状磨玻璃密度影 8.5mm × 7.2mm，其余肺野未见明显实变灶",
+			Conclusion:   "右肺中叶局灶性磨玻璃结节 (pGGN)，建议3个月后随访",
+			Status:       classifyLabResultStatus("右肺中叶外侧段见结节状磨玻璃密度影 8.5mm × 7.2mm", "右肺中叶局灶性磨玻璃结节 (pGGN)"),
+		},
+		{
+			ItemName:     "常规全血细胞分析 (血常规)",
+			HistoryValue: "各项指标处于正常生理范围",
+			Conclusion:   "未见明显器质性病变",
+			Status:       classifyLabResultStatus("各项指标处于正常生理范围", "未见明显器质性病变"),
+		},
+	}
+
+	// 3. 验证 CT 结节分类为 ABNORMAL，而正常/否定短语保持 NORMAL
+	if labs[0].Status != "ABNORMAL" {
+		t.Fatalf("预期右肺中叶磨玻璃结节为 ABNORMAL，实际=%s", labs[0].Status)
+	}
+	if labs[1].Status != "NORMAL" {
+		t.Fatalf("预期未见明显器质性病变为 NORMAL，实际=%s", labs[1].Status)
+	}
+	if st := classifyLabResultStatus("其余肺野未见明显实变结节，纵隔清晰"); st != "NORMAL" {
+		t.Fatalf("预期未见明显实变结节为 NORMAL，实际=%s", st)
+	}
+
+	req := model.DiagnosticAssistRequest{
+		PatientID:       4,
+		CurrentSymptoms: "活动后胸闷",
+		VitalSigns:      "血压 122/80; 心率 74 bpm; 体温 36.5 ℃; 血氧 99 %",
+	}
+	soap := s.generateSOAPSummary(req, model.User{RealName: "张三"}, records, labs)
+
+	// 1. 验证同日重复合并与确定性排序（危重优先）
+	if soap.MergedDuplicateCount != 1 {
+		t.Fatalf("预期合并重复主诉数=1，实际=%d", soap.MergedDuplicateCount)
+	}
+	foundDup := false
+	for _, si := range soap.SubjectiveItems {
+		if si.Complaint == "突发劳累后胸痛胸闷3天" && si.RepeatCount == 2 {
+			foundDup = true
+		}
+	}
+	if !foundDup {
+		t.Fatalf("未找到合并后 RepeatCount=2 的重复主诉项: %+v", soap.SubjectiveItems)
+	}
+	if len(soap.AssessmentItems) == 0 || !soap.AssessmentItems[0].IsCritical {
+		t.Fatalf("预期 AssessmentItems 首项为危重/高危诊断，实际=%+v", soap.AssessmentItems)
+	}
+
+	// 2. 验证旧式多段 blob 仅提取【初步诊断】且无主诉/手机号/身份证泄露
+	for _, forbidden := range []string{"【主诉】", "13900000001", "110101198805122315", "【处置建议】"} {
+		if strings.Contains(soap.Assessment, forbidden) {
+			t.Fatalf("Assessment 泄露了非诊断字段或明文 PII %q: %s", forbidden, soap.Assessment)
+		}
+	}
+	for _, d := range soap.AssessmentItems {
+		if strings.Contains(d.Diagnosis, "13900000001") || strings.Contains(d.Diagnosis, "【主诉】") {
+			t.Fatalf("AssessmentItems 清洗失败: %+v", d)
+		}
+	}
+
+	// 3b. 验证生命体征结构化与异常检查项
+	if len(soap.VitalItems) != 4 {
+		t.Fatalf("预期解析出 4 项生命体征，实际=%d (%+v)", len(soap.VitalItems), soap.VitalItems)
+	}
+	if len(soap.ObjectiveFindings) != 1 || soap.NormalExamCount != 1 {
+		t.Fatalf("预期异常检查=1、正常检查=1，实际=%d/%d", len(soap.ObjectiveFindings), soap.NormalExamCount)
+	}
+
+	// 4. 验证 PlanGroups 分类、\\n 归一化及去除【处方用药】标题
+	if len(soap.PlanGroups) == 0 || soap.PlanGroups[0].Category != "禁忌与安全警示" {
+		t.Fatalf("预期 PlanGroups 首组为禁忌与安全警示，实际=%+v", soap.PlanGroups)
+	}
+	for _, g := range soap.PlanGroups {
+		for _, item := range g.Items {
+			if strings.Contains(item, "【处方用药】") || strings.Contains(item, `\n`) {
+				t.Fatalf("PlanGroups 未清洗标题或字面量换行: %q", item)
+			}
+		}
+	}
+	if violatesNonDiagnosticGuard(soap.Assessment) || violatesNonDiagnosticGuard(soap.Plan) {
+		t.Fatalf("生成的 SOAP 文本不应触发非诊疗护栏: A=%q P=%q", soap.Assessment, soap.Plan)
+	}
+
+	// 5. 验证外部 LLM 合并辅助函数保留非空 LLM SOAP 文本、保留结构化数组且执行非诊疗后置护栏
+	base := &model.DiagnosticAssistResult{
+		AnalysisSummary: "内置分析",
+		SOAPSummary:     soap,
+		HiddenAllergyClues: []model.HiddenClueDTO{
+			{ClueType: "过敏与高危线索排查正常", Content: "正常", SourceRecordNo: "GLOBAL"},
+		},
+		EngineMode: "BUILTIN_KNOWLEDGE_ENGINE",
+		ModelName:  "MedTrust-SOAP-Extractor-V2",
+	}
+	llm := &model.DiagnosticAssistResult{
+		AnalysisSummary: "外部模型精炼摘要",
+		SOAPSummary: model.SOAPSummaryDTO{
+			Subjective: "LLM 精炼主诉轨迹",
+			Assessment: "最终诊断结论为：急性前壁心肌梗死",
+		},
+		HiddenAllergyClues: []model.HiddenClueDTO{
+			{ClueType: "疑似药物过敏史", Content: "既往禁用青霉素", SourceRecordNo: "REC_BLOB_1"},
+		},
+	}
+	mergeExternalLLMResult(base, llm, "deepseek-chat")
+	s.enforceNonDiagnosticOutputGuard(base, records)
+
+	if base.EngineMode != "EXTERNAL_API" || base.ModelName != "deepseek-chat" {
+		t.Fatalf("LLM 合并未更新引擎标识: mode=%s model=%s", base.EngineMode, base.ModelName)
+	}
+	if base.SOAPSummary.Subjective != "LLM 精炼主诉轨迹" {
+		t.Fatalf("LLM 合并丢弃了非空 Subjective: %s", base.SOAPSummary.Subjective)
+	}
+	if len(base.SOAPSummary.SubjectiveItems) == 0 || len(base.SOAPSummary.PlanGroups) == 0 {
+		t.Fatalf("LLM 合并破坏了确定性结构化数组")
+	}
+	if strings.Contains(base.SOAPSummary.Assessment, "急性前壁心肌梗死") {
+		t.Fatalf("LLM 越权诊断未被后置护栏拦截: %s", base.SOAPSummary.Assessment)
+	}
+	if len(base.HiddenAllergyClues) != 1 || base.HiddenAllergyClues[0].ClueType != "疑似药物过敏史" {
+		t.Fatalf("LLM 合并后未移除正常占位线索: %+v", base.HiddenAllergyClues)
+	}
+}

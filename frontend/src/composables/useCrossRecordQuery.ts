@@ -161,19 +161,30 @@ export function useCrossRecordQuery(
   const selectedHospital = ref(0)
   const selectedDataType = ref('ALL')
   const searchKeyword = ref('')
+  const appliedKeyword = ref('')
   const routePatientId = ref<number | undefined>(undefined)
   const results = ref<MedicalRecordRow[]>([])
   const loading = ref(false)
   const hasLoadedOnce = ref(false)
 
+  const KEYWORD_DEBOUNCE_MS = 300
   let isUnmounted = false
   let searchSeq = 0
+  let lastRequestedKeyword = ''
   let loadingDelayTimer: ReturnType<typeof setTimeout> | null = null
+  let keywordDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
   function clearLoadingDelayTimer() {
     if (loadingDelayTimer !== null) {
       clearTimeout(loadingDelayTimer)
       loadingDelayTimer = null
+    }
+  }
+
+  function clearKeywordDebounceTimer() {
+    if (keywordDebounceTimer !== null) {
+      clearTimeout(keywordDebounceTimer)
+      keywordDebounceTimer = null
     }
   }
 
@@ -242,6 +253,7 @@ export function useCrossRecordQuery(
     } else if (route.query.keyword) {
       searchKeyword.value = String(route.query.keyword)
     }
+    lastRequestedKeyword = searchKeyword.value.trim()
   }
 
   function clearRoutePatient(refetch = true) {
@@ -318,8 +330,11 @@ export function useCrossRecordQuery(
   async function searchCrossRecords(gatePromise?: Promise<void>) {
     const seq = ++searchSeq
     clearLoadingDelayTimer()
+    clearKeywordDebounceTimer()
 
     const scope = currentScope.value
+    const requestedKeyword = searchKeyword.value.trim()
+    lastRequestedKeyword = requestedKeyword
     const currentHospId = auth.user?.hospital_id || 1
     const currentDocId = auth.user?.id || 0
     const key = `${currentDocId}_${currentHospId}`
@@ -327,7 +342,7 @@ export function useCrossRecordQuery(
       !routePatientId.value &&
       selectedHospital.value === 0 &&
       selectedDataType.value === 'ALL' &&
-      !searchKeyword.value.trim()
+      !requestedKeyword
 
     // Stale-While-Revalidate：命中最近快照时立即同步呈现目标目录行，后台静默向后端核验更新，彻底消除切换时的白幕遮罩闪烁
     const cachedRows =
@@ -340,6 +355,7 @@ export function useCrossRecordQuery(
       if (!areRecordListsEquivalent(results.value, cachedRows)) {
         results.value = cachedRows
       }
+      appliedKeyword.value = requestedKeyword
       hasLoadedOnce.value = true
       loading.value = false
     } else {
@@ -365,7 +381,7 @@ export function useCrossRecordQuery(
 
     try {
       const params: Record<string, unknown> = {
-        keyword: searchKeyword.value,
+        keyword: requestedKeyword,
         data_type: selectedDataType.value
       }
       if (routePatientId.value && routePatientId.value > 0) {
@@ -409,6 +425,7 @@ export function useCrossRecordQuery(
         if (!hasLoadedOnce.value || !areRecordListsEquivalent(results.value, filtered)) {
           results.value = filtered
         }
+        appliedKeyword.value = requestedKeyword
       }
     } catch (err: unknown) {
       requestFinished = true
@@ -480,6 +497,23 @@ export function useCrossRecordQuery(
     }
   )
 
+  // 输入关键词时自动防抖检索（同步覆盖直接删空输入框的场景），防止列表停留在旧数据却展示新关键词标题
+  watch(searchKeyword, (nextVal) => {
+    if (isUnmounted || !isActiveRoute()) return
+    const trimmed = nextVal.trim()
+    if (trimmed === lastRequestedKeyword) {
+      clearKeywordDebounceTimer()
+      return
+    }
+    clearKeywordDebounceTimer()
+    keywordDebounceTimer = setTimeout(() => {
+      keywordDebounceTimer = null
+      if (!isUnmounted && isActiveRoute()) {
+        void searchCrossRecords()
+      }
+    }, KEYWORD_DEBOUNCE_MS)
+  })
+
   initFromRouteQuery()
 
   // 首帧同步注水：无入场过渡门控且为无筛选状态时直接命中热缓存，彻底消除跨页面重新进入时的空表格白屏闪烁
@@ -517,6 +551,7 @@ export function useCrossRecordQuery(
     isUnmounted = true
     searchSeq++
     clearLoadingDelayTimer()
+    clearKeywordDebounceTimer()
     parsedExamCache.clear()
   })
 
@@ -525,6 +560,7 @@ export function useCrossRecordQuery(
     selectedHospital,
     selectedDataType,
     searchKeyword,
+    appliedKeyword,
     routePatientId,
     results,
     loading,

@@ -1,10 +1,24 @@
 <template>
-  <!-- 跨期病历时序演变与时间间隔分析 — WP-16 从 AiDiagnosticDialog 抽取 -->
+  <!-- 跨期病历时序演变与时间间隔分析 -->
   <div class="tab-pane-box">
     <div class="timeline-evolution-card mb-3">
-      <div class="tec-title">
-        <el-icon><Timer /></el-icon>
-        <span>发病时间间隔规律与动态特征</span>
+      <div class="tec-header">
+        <div class="tec-title">
+          <el-icon><Timer /></el-icon>
+          <span>发病时间间隔规律与动态特征</span>
+        </div>
+        <div class="tec-controls">
+          <span v-if="collapsedCount > 0 && mergeDuplicates" class="collapsed-pill">
+            已折叠 {{ collapsedCount }} 条重复记录
+          </span>
+          <el-switch
+            v-model="mergeDuplicates"
+            size="small"
+            inline-prompt
+            active-text="合并重复"
+            inactive-text="展开全部"
+          />
+        </div>
       </div>
       <div class="tec-desc">
         {{ result.symptom_correlation?.progression_pattern || '就诊档案记录了完整的病程发展时空链条。' }}
@@ -14,21 +28,22 @@
     <!-- 垂直时序演变链 -->
     <div class="encounter-timeline-wrapper">
       <div
-        v-for="(t, idx) in result.timeline_correlation"
+        v-for="(t, idx) in displayTimeline"
         :key="t.record_id || idx"
         class="timeline-node-card"
       >
         <div class="tnc-left">
-          <div class="tnc-dot" :class="t.evolutionStatus === '频发加剧' ? 'danger' : 'normal'"></div>
-          <div v-if="idx < result.timeline_correlation.length - 1" class="tnc-line"></div>
+          <div class="tnc-dot" :class="t.evolution_status === '频发加剧' || t.evolution_status === '急性恶化' ? 'danger' : 'normal'"></div>
+          <div v-if="idx < displayTimeline.length - 1" class="tnc-line"></div>
         </div>
         <div class="tnc-right">
           <div class="tnc-header-row">
             <span class="tnc-date font-mono">{{ t.visit_date }}</span>
             <span class="tnc-days-ago text-muted">({{ t.days_ago }}天前)</span>
-            <el-tag size="small" :type="getEvolutionTagType(t.evolutionStatus)" effect="plain">
-              {{ t.evolutionStatus || '就诊记录' }}
+            <el-tag size="small" :type="getEvolutionTagType(t.evolution_status)" effect="plain">
+              {{ t.evolution_status || '就诊记录' }}
             </el-tag>
+            <span v-if="t.repeat_count > 1" class="tnc-repeat-badge">×{{ t.repeat_count }}</span>
             <span class="tnc-interval-chip font-bold">{{ t.interval_from_prev }}</span>
             <span class="tnc-hosp ml-auto text-muted">{{ t.hospital_name }} · {{ t.department_name }}</span>
           </div>
@@ -44,7 +59,7 @@
             </div>
             <div class="t-cell full-width" v-if="t.treatment_plan">
               <span class="t-label">使用处方:</span>
-              <span class="t-val font-mono text-muted">{{ t.treatment_plan }}</span>
+              <span class="t-val font-mono text-muted pre-line">{{ normalizePlanText(t.treatment_plan) }}</span>
             </div>
             <div class="t-cell full-width" v-if="t.exam_summary">
               <span class="t-label">检验/检查:</span>
@@ -83,15 +98,57 @@
 </template>
 
 <script setup lang="ts">
+import { ref, computed } from 'vue'
 import { Timer } from '@element-plus/icons-vue'
+import type { DiagnosticAssistResult, TimelineCorrelationItem } from '@/types/clinical'
 
-defineProps<{
-  result: any
+interface MergedTimelineItem extends TimelineCorrelationItem {
+  repeat_count: number
+}
+
+const props = defineProps<{
+  result: DiagnosticAssistResult
   currentSymptoms?: string
   presentIllness?: string
 }>()
 
-function getEvolutionTagType(status?: string) {
+const mergeDuplicates = ref(true)
+
+const rawTimeline = computed<TimelineCorrelationItem[]>(() => props.result.timeline_correlation ?? [])
+
+const mergedTimeline = computed<MergedTimelineItem[]>(() => {
+  const out: MergedTimelineItem[] = []
+  for (const item of rawTimeline.value) {
+    const prev = out[out.length - 1]
+    const sameKey =
+      prev &&
+      prev.visit_date === item.visit_date &&
+      (prev.hospital_name || '').trim() === (item.hospital_name || '').trim() &&
+      (prev.chief_complaint || '').trim() === (item.chief_complaint || '').trim() &&
+      (prev.diagnosis || '').trim() === (item.diagnosis || '').trim()
+    if (sameKey) {
+      prev.repeat_count += 1
+    } else {
+      out.push({ ...item, repeat_count: 1 })
+    }
+  }
+  return out
+})
+
+const collapsedCount = computed(() => Math.max(0, rawTimeline.value.length - mergedTimeline.value.length))
+
+const displayTimeline = computed<MergedTimelineItem[]>(() =>
+  mergeDuplicates.value
+    ? mergedTimeline.value
+    : rawTimeline.value.map((item) => ({ ...item, repeat_count: 1 }))
+)
+
+function normalizePlanText(raw?: string): string {
+  if (!raw) return ''
+  return raw.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').trim()
+}
+
+function getEvolutionTagType(status?: string): 'danger' | 'warning' | 'success' | 'info' {
   if (status === '频发加剧' || status === '急性恶化') return 'danger'
   if (status === '间歇复发') return 'warning'
   if (status === '平稳代偿') return 'success'
@@ -103,7 +160,7 @@ function getEvolutionTagType(status?: string) {
 .tab-pane-box {
   background: #ffffff;
   border-radius: 10px;
-  padding: 16px;
+  padding: 14px;
   border: 1px solid #e2e8f0;
 }
 
@@ -114,6 +171,15 @@ function getEvolutionTagType(status?: string) {
   padding: 10px 14px;
 }
 
+.tec-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
 .tec-title {
   display: flex;
   align-items: center;
@@ -121,7 +187,22 @@ function getEvolutionTagType(status?: string) {
   font-size: 13px;
   font-weight: 700;
   color: #0284c7;
-  margin-bottom: 4px;
+}
+
+.tec-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.collapsed-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: #047857;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 999px;
+  padding: 2px 8px;
 }
 
 .tec-desc {
@@ -182,6 +263,7 @@ function getEvolutionTagType(status?: string) {
   border-radius: 8px;
   padding: 10px 14px;
   margin-bottom: 12px;
+  min-width: 0;
 }
 
 .timeline-node-card.current-encounter .tnc-right {
@@ -195,6 +277,15 @@ function getEvolutionTagType(status?: string) {
   gap: 8px;
   margin-bottom: 8px;
   flex-wrap: wrap;
+}
+
+.tnc-repeat-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #0369a1;
+  background: #e0f2fe;
+  border-radius: 999px;
+  padding: 1px 7px;
 }
 
 .tnc-interval-chip {
@@ -225,5 +316,9 @@ function getEvolutionTagType(status?: string) {
   color: #64748b;
   font-weight: 600;
   margin-right: 6px;
+}
+
+.pre-line {
+  white-space: pre-line;
 }
 </style>

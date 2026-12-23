@@ -1,6 +1,6 @@
 <template>
   <!-- 该患者做过的所有检查单与医学影像概览专区 (WP-16: 从 CrossQueryView 迁入, 支持跨机构调阅与统一安全评估) -->
-  <el-card v-if="patientExamRecords.length > 0 && searchKeyword.trim()" shadow="hover" class="box-card mb-4 patient-exams-card">
+  <el-card v-if="patientExamRecords.length > 0 && (searchKeyword.trim() || Boolean(patientName))" shadow="hover" class="box-card mb-4 patient-exams-card">
     <template #header>
       <div class="pec-header">
         <div class="pec-title">

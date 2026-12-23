@@ -7,7 +7,7 @@
       </div>
       <div class="th-meta" v-if="record">
         <span class="th-tag">病历单号: <strong>{{ record.record_no || '—' }}</strong></span>
-        <span class="th-tag">患者: <strong>{{ record.patient_name || '—' }}</strong></span>
+        <span class="th-tag">患者: <strong>{{ isRealClinicalValue(record.patient_name) ? record.patient_name : '已脱敏档案' }}</strong></span>
         <span class="th-tag">机构: <strong>{{ record.hospital_name || '—' }}</strong></span>
       </div>
     </div>
@@ -58,6 +58,11 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import {
+  isRealClinicalValue,
+  isMaskedClinicalValue,
+  formatTimelineAad,
+} from '@/utils/clinicalSafetyHelpers'
 
 const props = defineProps<{
   record?: any
@@ -69,13 +74,25 @@ const steps = computed(() => {
   const r = props.record || {}
   const hasRecord = Boolean(r && r.record_no)
   const isTampered = Boolean(props.tampered || r.is_tampered)
+  const hasDoctor = isRealClinicalValue(r.doctor_name)
+  const hasVitalsOrComplaint =
+    isRealClinicalValue(r.vital_signs) ||
+    isRealClinicalValue(r.chief_complaint) ||
+    isRealClinicalValue(r.symptoms)
+  const isStep3Masked =
+    !hasVitalsOrComplaint &&
+    (isMaskedClinicalValue(r.vital_signs) ||
+      isMaskedClinicalValue(r.chief_complaint) ||
+      isMaskedClinicalValue(r.symptoms))
   const hasExam = Boolean(r.need_exam || r.exam_items)
-  const hasExamResult = Boolean(r.exam_result)
-  const hasDiagnosis = Boolean(r.diagnosis)
+  const hasExamResult = isRealClinicalValue(r.exam_result)
+  const hasDiagnosis = isRealClinicalValue(r.diagnosis)
+  const isDiagnosisMasked = !hasDiagnosis && isMaskedClinicalValue(r.diagnosis)
   const ipfsCid = (r.files && r.files[0]?.ipfs_cid) || r.ipfs_cid || ''
   const fileHash = (r.files && r.files[0]?.file_hash) || r.file_hash || ''
   const clinicalHash = r.chain_hash || r.current_hash || ''
   const txId = r.fabric_tx_id ? String(r.fabric_tx_id).replace(/^0x/i, '') : ''
+  const hasPdfArtifact = Boolean(ipfsCid || fileHash || txId)
   const hasVerifyDone = Boolean(props.verified || r.verified || isTampered)
 
   return [
@@ -96,8 +113,8 @@ const steps = computed(() => {
       index: 2,
       title: '责任医师接诊',
       role: '经治门诊医生',
-      status: r.doctor_name ? 'COMPLETED' : 'PENDING',
-      statusText: r.doctor_name ? '已接诊' : '待接诊',
+      status: hasDoctor ? 'COMPLETED' : 'PENDING',
+      statusText: hasDoctor ? '已接诊' : '待接诊',
       desc: '专科医生调阅既往档案，核实临床主诉症状与发病病程。',
       techSpec: 'RBAC 角色认证 + JWT 会话令牌',
       details: [
@@ -109,8 +126,8 @@ const steps = computed(() => {
       index: 3,
       title: 'SOAP 病历采集与体征',
       role: '责任医生/护士',
-      status: (r.vital_signs || r.chief_complaint || r.symptoms) ? 'COMPLETED' : 'PENDING',
-      statusText: (r.vital_signs || r.chief_complaint || r.symptoms) ? '已采集' : '待采集',
+      status: hasVitalsOrComplaint ? 'COMPLETED' : 'PENDING',
+      statusText: hasVitalsOrComplaint ? '已采集' : (isStep3Masked ? '受控脱敏' : '待采集'),
       desc: '规范采集主观病史 (S)、客观查体 (O) 与生命体征指标。',
       techSpec: '结构化医学标准字段校验',
       details: [
@@ -160,8 +177,8 @@ const steps = computed(() => {
       index: 7,
       title: '最终确诊与处置方案',
       role: '经治医生',
-      status: hasDiagnosis ? 'COMPLETED' : (hasRecord ? 'ACTIVE' : 'PENDING'),
-      statusText: hasDiagnosis ? '已确诊' : '待确诊',
+      status: hasDiagnosis ? 'COMPLETED' : (isDiagnosisMasked ? 'PENDING' : (hasRecord ? 'ACTIVE' : 'PENDING')),
+      statusText: hasDiagnosis ? '已确诊' : (isDiagnosisMasked ? '受控脱敏' : '待确诊'),
       desc: '责任医师结合检查结论做出明确评估 (A) 与处置医嘱 (P)。',
       techSpec: '电子病历归档闭环',
       details: [
@@ -173,8 +190,8 @@ const steps = computed(() => {
       index: 8,
       title: '规范 PDF 1.4 文档生成',
       role: '服务端引擎',
-      status: hasDiagnosis ? 'COMPLETED' : 'PENDING',
-      statusText: hasDiagnosis ? '已生成' : '待生成',
+      status: hasPdfArtifact ? 'COMPLETED' : 'PENDING',
+      statusText: hasPdfArtifact ? '已生成' : '待生成',
       desc: '自动化编译生成符合国家标准的合法二进制 PDF 1.4 凭证。',
       techSpec: '标准 PDF 1.4 + UniGB-UTF16-H 矢量字体',
       details: [
@@ -192,7 +209,7 @@ const steps = computed(() => {
       techSpec: '国密/国际双密算法 (AES-GCM / SM4-GCM)',
       details: [
         { label: '加密模式', val: 'AES-256-GCM (认证加密流)' },
-        { label: '附加认证', val: `patient:${r.patient_id ?? '—'}|record:${r.record_no || '—'}` },
+        { label: '附加认证', val: formatTimelineAad(r) },
       ]
     },
     {
@@ -411,6 +428,8 @@ const steps = computed(() => {
   background: #e2e8f0;
   padding: 1px 5px;
   border-radius: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .step-desc {

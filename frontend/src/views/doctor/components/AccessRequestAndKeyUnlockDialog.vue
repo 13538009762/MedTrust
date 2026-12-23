@@ -126,20 +126,23 @@
 
     <!-- 状态 2: PENDING_CONFIRM 或状态 3: REJECTED -->
     <div v-else class="state-panel-flow">
-      <!-- 通道选项卡 -->
+      <!-- 通道选项卡 (三选项独立切换) -->
       <div class="channel-selector-wrapper mb-3">
-        <el-radio-group v-model="channelModel" size="large" class="channel-tabs" style="width: 100%; display: flex;">
-          <el-radio-button value="CONSENT" style="flex: 1;">
-            <span>选项一：正常诊疗·现场密钥解锁 / 知情同意申请 (推荐)</span>
+        <el-radio-group v-model="channelModel" size="large" class="channel-tabs">
+          <el-radio-button value="PATIENT_KEY" class="channel-tab-item">
+            <span>选项一：现场密钥解锁 (推荐)</span>
           </el-radio-button>
-          <el-radio-button value="BREAK_GLASS" style="flex: 1;">
-            <span class="text-danger font-bold">选项二：危重急救·Break-Glass 破窗</span>
+          <el-radio-button value="CONSENT" class="channel-tab-item">
+            <span>选项二：知情同意申请</span>
+          </el-radio-button>
+          <el-radio-button value="BREAK_GLASS" class="channel-tab-item is-danger-tab">
+            <span class="tab-danger-label">选项三：危重急救·破窗</span>
           </el-radio-button>
         </el-radio-group>
       </div>
 
-      <!-- 选项一：正常诊疗知情同意与现场患者密钥解锁通道 -->
-      <div v-if="channelModel === 'CONSENT'" class="channel-panel">
+      <!-- 选项一：现场患者密钥即时解锁 -->
+      <div v-if="channelModel === 'PATIENT_KEY'" class="channel-panel">
         <div class="target-record-banner mb-3">
           <span class="lbl">目标调阅病历：</span>
           <span v-if="currentTarget" class="val">
@@ -148,11 +151,10 @@
           </span>
         </div>
 
-        <!-- 方式一：现场密码解锁专区（优先推荐） -->
-        <div class="patient-key-box mb-3">
+        <div class="patient-key-box">
           <div class="pk-header">
             <div class="pk-title-wrap">
-              <span class="pk-title">方式一：患者现场输入专属密钥即时解锁（推荐）</span>
+              <span class="pk-title">患者现场输入专属密钥即时解锁（推荐）</span>
             </div>
             <el-tag size="small" type="success" effect="dark">现场协同</el-tag>
           </div>
@@ -195,32 +197,27 @@
                   <span v-else class="pk-captcha-loading">加载中...</span>
                 </div>
               </div>
-              <el-button
-                type="success"
-                size="large"
-                :icon="Key"
-                :loading="unlockingByKey"
-                :disabled="!patientKey || !captchaAnswer"
-                @click="$emit('unlock-by-key')"
-                class="pk-btn"
-              >
-                验证密钥并即时解密调阅
-              </el-button>
             </div>
           </div>
           <div class="pk-tip">
             <span>提示：患者登录个人端可在【授权策略管理】或【个人中心】自主设置或修改专属调阅密钥。</span>
           </div>
         </div>
+      </div>
 
-        <el-divider content-position="center">
-          <span style="color: #94a3b8; font-size: 12px;">或患者未在现场时使用在线知情推送审批</span>
-        </el-divider>
+      <!-- 选项二：在线知情同意申请推送 -->
+      <div v-else-if="channelModel === 'CONSENT'" class="channel-panel">
+        <div class="target-record-banner mb-3">
+          <span class="lbl">目标调阅病历：</span>
+          <span v-if="currentTarget" class="val">
+            <strong style="color: #4338ca;">{{ currentTarget.record_no }}</strong>
+            （患者：<strong>{{ currentTarget.patient_name }}</strong> · 机构：<strong>{{ currentTarget.hospital_name || formatHospName(currentTarget.hospital_id) }}</strong> · 科室：{{ currentTarget.department_name }}）
+          </span>
+        </div>
 
-        <!-- 方式二：在线知情申请推送 -->
         <div class="online-consent-box">
           <div class="oc-header mb-2">
-            <strong style="color: #334155; font-size: 14px;">方式二：向患者手机/个人端发起知情同意申请 (离线推送审批)</strong>
+            <strong style="color: #334155; font-size: 14px;">向患者手机/个人端发起知情同意申请 (离线推送审批)</strong>
           </div>
           <p class="oc-desc mb-2" style="font-size: 12px; color: #64748b; line-height: 1.5;">
             医生填写临床调阅目的后向患者推送在线申请，系统将即时通知患者。患者在个人端点击同意后，系统将自动为医生释放调阅权限并存证上链。
@@ -252,7 +249,7 @@
         </div>
       </div>
 
-      <!-- 选项二：急诊危重破窗通道 (Break-Glass) -->
+      <!-- 选项三：急诊危重破窗通道 (Break-Glass) -->
       <div v-else class="channel-panel">
         <!-- 若医生处于受限状态，显示醒目 403 阻断警示 -->
         <el-alert
@@ -307,6 +304,17 @@
       <template v-if="riskDecisionState === 'ALLOWED'">
         <el-button type="success" @click="$emit('enter-detail')">
           立即解密查阅完整病历
+        </el-button>
+      </template>
+      <template v-else-if="channelModel === 'PATIENT_KEY'">
+        <el-button
+          type="success"
+          :icon="Key"
+          :loading="unlockingByKey"
+          :disabled="!patientKey || !captchaAnswer"
+          @click="$emit('unlock-by-key')"
+        >
+          验证密钥并即时解密调阅
         </el-button>
       </template>
       <template v-else-if="channelModel === 'CONSENT'">

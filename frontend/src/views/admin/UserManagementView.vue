@@ -25,6 +25,17 @@
         </div>
       </div>
       <div
+        class="stat-card teal is-clickable"
+        :class="{ 'is-active-stat': activeRoleTab === 'technician' }"
+        @click="activeRoleTab = activeRoleTab === 'technician' ? 'ALL' : 'technician'"
+      >
+        <div class="stat-icon"><el-icon><Tickets /></el-icon></div>
+        <div class="stat-info">
+          <div class="stat-value">{{ technicianCount }}</div>
+          <div class="stat-label">医技中心</div>
+        </div>
+      </div>
+      <div
         class="stat-card green is-clickable"
         :class="{ 'is-active-stat': activeRoleTab === 'patient' }"
         @click="activeRoleTab = activeRoleTab === 'patient' ? 'ALL' : 'patient'"
@@ -99,13 +110,13 @@
 
       <!-- 用户主表格 -->
       <el-table :data="users" v-loading="loading" stripe style="width: 100%" class="user-table">
-        <el-table-column prop="user_no" label="业务编号/卡号" width="150">
+        <el-table-column prop="user_no" label="业务编号" width="115" show-overflow-tooltip>
           <template #default="{ row }">
-            <span class="mono font-semibold">{{ row.user_no }}</span>
+            <span class="mono font-semibold text-xs">{{ row.user_no }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="用户身份" width="170">
+        <el-table-column label="用户身份" width="150">
           <template #default="{ row }">
             <div class="user-cell">
               <div class="user-avatar-tag" :class="row.role">
@@ -119,7 +130,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="role" label="系统角色" width="130">
+        <el-table-column prop="role" label="系统角色" width="102">
           <template #default="{ row }">
             <el-tag size="small" :type="getRoleTag(row.role)" effect="plain">
               {{ formatRoleLabel(row.role) }}
@@ -127,33 +138,26 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="phone" label="联系手机号" width="130">
+        <el-table-column label="手机 / 身份证" width="156">
           <template #default="{ row }">
-            <span class="mono">{{ maskPhone(row.phone) }}</span>
+            <div class="mono text-xs text-slate-800">{{ maskPhone(row.phone) }}</div>
+            <div class="mono text-xs text-gray-500">{{ maskIdCard(row.id_card) }}</div>
           </template>
         </el-table-column>
 
-        <el-table-column prop="id_card" label="居民身份证号" width="185">
-          <template #default="{ row }">
-            <span class="mono">{{ maskIdCard(row.id_card) }}</span>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="机构 / 科室 / 职权定位" min-width="220">
+        <el-table-column label="机构 / 科室 / 职权" min-width="190">
           <template #default="{ row }">
             <div v-if="row.role === 'doctor' || row.role === 'technician'">
-              <span class="text-sm font-medium text-slate-800">{{ row.hospital_name || formatHospName(row.hospital_id) }}</span>
+              <span class="text-xs font-medium text-slate-800">{{ row.hospital_name || formatHospName(row.hospital_id) }}</span>
               <div class="text-xs text-blue-600 mt-0.5">
                 {{ row.department_name || (row.role === 'technician' ? '医技科室' : '临床科室') }} · {{ row.title || (row.role === 'technician' ? '检验/影像技师' : '主治医师') }}
               </div>
             </div>
             <div v-else-if="row.role === 'patient'">
               <el-tag size="small" type="success" effect="plain">平台实名就诊人</el-tag>
-              <span class="text-xs text-gray-500 ml-2">具有全量健康档案与跨院调阅知情授权权利</span>
             </div>
             <div v-else-if="row.role === 'supervisor'">
-              <el-tag size="small" type="warning" effect="plain">卫健委联合监管委派</el-tag>
-              <span class="text-xs text-gray-500 ml-2">跨机构急救破窗与合规穿透审计权限</span>
+              <el-tag size="small" type="warning" effect="plain">卫健委联合监管</el-tag>
             </div>
             <div v-else>
               <el-tag size="small" type="danger" effect="plain">平台超级管理员</el-tag>
@@ -161,21 +165,21 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="status" label="账号状态" width="140" align="center">
+        <el-table-column prop="status" label="账号状态" width="106" align="center">
           <template #default="{ row }">
-            <div style="display: flex; flex-direction: column; align-items: center; gap: 4px;">
-              <el-tag v-if="row.status === 'NORMAL'" type="success" size="small">正常 (NORMAL)</el-tag>
-              <el-tag v-else-if="row.status === 'RESTRICTED'" type="warning" size="small">已限制 (RESTRICTED)</el-tag>
-              <el-tag v-else type="danger" size="small">已禁用 (DISABLED)</el-tag>
-              <el-tag v-if="isUserLocked(row)" type="danger" effect="plain" size="small">登录锁定中</el-tag>
+            <div style="display: flex; flex-direction: column; align-items: center; gap: 3px;">
+              <el-tag v-if="row.status === 'NORMAL'" type="success" size="small">正常</el-tag>
+              <el-tag v-else-if="row.status === 'RESTRICTED'" type="warning" size="small">已限制</el-tag>
+              <el-tag v-else-if="row.deactivated_reason === 'RESIGNED'" type="info" size="small" effect="dark">已离职注销</el-tag>
+              <el-tag v-else type="danger" size="small">已禁用</el-tag>
+              <el-tag v-if="isUserLocked(row)" type="danger" effect="plain" size="small">锁定中</el-tag>
             </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="管理与处置操作" width="320" fixed="right">
+        <el-table-column label="管理操作" width="162" fixed="right" align="center">
           <template #default="{ row }">
-            <!-- 1. 临床医生 (doctor): 资质档案 | 限制跨院/恢复正常 | 停用账号 -->
-            <template v-if="row.role === 'doctor'">
+            <div class="flex items-center justify-center gap-2" style="white-space: nowrap;">
               <el-button
                 size="small"
                 type="primary"
@@ -183,128 +187,65 @@
                 :icon="View"
                 @click="openUserDrawer(row)"
               >
-                资质档案
+                查看详情
               </el-button>
-              <el-button
-                v-if="row.status === 'RESTRICTED'"
-                size="small"
-                type="success"
-                link
-                @click="changeStatus(row.id, 'NORMAL')"
-              >
-                恢复正常
-              </el-button>
-              <el-button
-                v-else
-                size="small"
-                type="warning"
-                link
-                :disabled="row.status === 'DISABLED'"
-                @click="changeStatus(row.id, 'RESTRICTED')"
-              >
-                限制跨院
-              </el-button>
-              <el-button
-                v-if="row.status !== 'DISABLED'"
-                size="small"
-                type="danger"
-                link
-                @click="changeStatus(row.id, 'DISABLED')"
-              >
-                停用账号
-              </el-button>
-              <el-button
-                v-else
-                size="small"
-                type="success"
-                link
-                @click="changeStatus(row.id, 'NORMAL')"
-              >
-                启用账号
-              </el-button>
-            </template>
 
-            <!-- 2. 就诊患者 (patient): 严格禁止查看病历档案与限制跨院，仅脱敏核验与启停用 -->
-            <template v-else-if="row.role === 'patient'">
-              <el-button
-                size="small"
-                type="info"
-                link
-                :icon="User"
-                @click="openUserDrawer(row)"
-              >
-                脱敏身份核验
-              </el-button>
-              <el-button
-                v-if="row.status !== 'DISABLED'"
-                size="small"
-                type="danger"
-                link
-                @click="changeStatus(row.id, 'DISABLED')"
-              >
-                停用账号
-              </el-button>
-              <el-button
+              <el-tag v-if="row.id === auth.user?.id" size="small" type="info" effect="plain">
+                当前登录
+              </el-tag>
+              <el-tag v-else-if="row.deactivated_reason === 'RESIGNED'" size="small" type="info" effect="plain">
+                已归档
+              </el-tag>
+              <el-dropdown
                 v-else
-                size="small"
-                type="success"
-                link
-                @click="changeStatus(row.id, 'NORMAL')"
+                trigger="click"
+                placement="bottom-end"
+                @command="(cmd: string) => handleUserRowCommand(cmd, row)"
               >
-                恢复账号
-              </el-button>
-            </template>
-
-            <!-- 3. 管理员 / 监管员 (admin / supervisor): 权限审计详情，主管理员账号受保护禁止停用 -->
-            <template v-else>
-              <el-button
-                size="small"
-                type="primary"
-                link
-                :icon="View"
-                @click="openUserDrawer(row)"
-              >
-                权限审计详情
-              </el-button>
-              <el-button
-                size="small"
-                type="danger"
-                link
-                :disabled="row.username === 'admin' || row.id === auth.user?.id"
-                :title="row.username === 'admin' ? '主管理员账号受核心保护，禁止停用' : ''"
-                @click="changeStatus(row.id, row.status === 'DISABLED' ? 'NORMAL' : 'DISABLED')"
-              >
-                {{ row.status === 'DISABLED' ? '启用账号' : '停用账号' }}
-              </el-button>
-            </template>
-
-            <el-button
-              size="small"
-              type="primary"
-              link
-              @click="openEditDialog(row)"
-            >
-              编辑资料
-            </el-button>
-            <el-button
-              v-if="isUserLocked(row)"
-              size="small"
-              type="success"
-              link
-              @click="handleUnlockUser(row)"
-            >
-              解除锁定
-            </el-button>
-            <el-button
-              size="small"
-              type="warning"
-              link
-              :disabled="row.id === auth.user?.id"
-              :title="row.id === auth.user?.id ? '禁止重置当前登录自身密码，请前往个人中心修改' : '重置密码并生成一次性随机临时密码'"
-              @click="handleResetPassword(row)"
-            >
-              重置密码
-            </el-button>
+                <el-button size="small" type="primary" link>
+                  更多<el-icon class="el-icon--right" :size="11"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="edit">编辑资料</el-dropdown-item>
+                    <template v-if="row.role === 'doctor'">
+                      <el-dropdown-item v-if="row.status === 'RESTRICTED'" command="normal">
+                        恢复正常
+                      </el-dropdown-item>
+                      <el-dropdown-item v-else command="restrict" :disabled="row.status === 'DISABLED'">
+                        限制跨院
+                      </el-dropdown-item>
+                    </template>
+                    <el-dropdown-item
+                      v-if="row.status === 'DISABLED'"
+                      command="enable"
+                      :disabled="row.username === 'admin'"
+                    >
+                      启用账号
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      v-else
+                      command="disable"
+                      :disabled="row.username === 'admin'"
+                    >
+                      停用账号
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="isUserLocked(row)" command="unlock">
+                      解除登录锁定
+                    </el-dropdown-item>
+                    <el-dropdown-item command="reset_pwd" divided>
+                      <span style="color: #b45309; font-weight: 600;">重置密码</span>
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="row.role === 'doctor' || row.role === 'technician' || row.role === 'supervisor'"
+                      command="resign"
+                    >
+                      <span style="color: #dc2626;">离职注销</span>
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -489,8 +430,24 @@
           </div>
         </div>
 
+        <el-alert
+          v-if="selectedUser.deactivated_reason === 'RESIGNED'"
+          type="info"
+          show-icon
+          :closable="false"
+          class="mt-3"
+          title="该账号已办理离职注销归档（不可直接恢复启用），历史医疗病历与链上存证已依法永久保留"
+        >
+          <template #default>
+            <div class="text-xs text-slate-600 mt-1">
+              <div v-if="selectedUser.deactivated_at">注销时间：{{ formatTime(selectedUser.deactivated_at) }}</div>
+              <div v-if="selectedUser.deactivation_note">注销与交接说明：{{ selectedUser.deactivation_note }}</div>
+            </div>
+          </template>
+        </el-alert>
+
         <!-- 底部快捷处置操作按钮 -->
-        <div class="drawer-actions mt-4">
+        <div v-if="selectedUser.deactivated_reason !== 'RESIGNED'" class="drawer-actions mt-4">
           <el-button
             type="primary"
             plain
@@ -527,6 +484,14 @@
             @click="changeStatus(selectedUser.id, 'DISABLED')"
           >
             停用此账号 (DISABLED)
+          </el-button>
+          <el-button
+            v-if="['doctor', 'technician', 'supervisor'].includes(selectedUser.role) && selectedUser.id !== auth.user?.id"
+            type="danger"
+            plain
+            @click="openResignDialog(selectedUser)"
+          >
+            办理离职注销
           </el-button>
           <el-button
             type="warning"
@@ -570,7 +535,7 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="真实姓名" required>
-              <el-input v-model="form.real_name" placeholder="如：陈晓华" />
+              <el-input v-model="form.real_name" placeholder="如：陈晓华（不含职业/职称）" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -666,7 +631,7 @@
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="真实姓名" required>
-              <el-input v-model="editForm.real_name" placeholder="请输入真实姓名" />
+              <el-input v-model="editForm.real_name" placeholder="请输入真实姓名（不含职业/职称）" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -729,14 +694,94 @@
         <el-button type="primary" :loading="updatingUser" @click="submitEditUser">保存修改</el-button>
       </template>
     </el-dialog>
+
+    <!-- 办理执业/监管人员离职注销归档弹窗 -->
+    <el-dialog
+      v-model="resignDialogVisible"
+      title="办理执业人员离职注销归档"
+      width="560px"
+      :lock-scroll="false"
+      :close-on-click-modal="false"
+    >
+      <div v-if="resignTarget" v-loading="loadingOffboardingSummary">
+        <el-alert
+          type="error"
+          show-icon
+          :closable="false"
+          title="离职注销后该账号将永久归档停用且不可直接恢复启用；在途会话立即失效，指向该医生的患者授权自动吊销，历史病历与链上存证永久保留。"
+        />
+
+        <div class="mt-3 p-3 rounded" style="background: #f8fafc; border: 1px solid #e2e8f0; font-size: 13px;">
+          <div><strong>目标账号：</strong>{{ resignTarget.real_name }}（@{{ resignTarget.username }} · {{ formatRoleLabel(resignTarget.role) }}）</div>
+          <div v-if="resignTarget.hospital_name" class="mt-1"><strong>所属机构：</strong>{{ resignTarget.hospital_name }} {{ resignTarget.department_name ? `· ${resignTarget.department_name}` : '' }}</div>
+        </div>
+
+        <div v-if="offboardingSummary" class="mt-3" style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;">
+          <div style="padding: 10px 6px; border-radius: 10px; border: 1px solid #e2e8f0; text-align: center;" :style="offboardingSummary.pending_encounters > 0 ? 'background:#fef2f2;border-color:#fca5a5;' : 'background:#f8fafc;'">
+            <div style="font-size: 18px; font-weight: 700;" :style="offboardingSummary.pending_encounters > 0 ? 'color:#dc2626;' : 'color:#0f172a;'">{{ offboardingSummary.pending_encounters }}</div>
+            <div style="font-size: 11px; color: #64748b;">未完结接诊</div>
+          </div>
+          <div style="padding: 10px 6px; border-radius: 10px; border: 1px solid #e2e8f0; text-align: center;" :style="resignTarget.role === 'technician' && offboardingSummary.pending_exam_orders > 0 ? 'background:#fef2f2;border-color:#fca5a5;' : 'background:#f8fafc;'">
+            <div style="font-size: 18px; font-weight: 700;" :style="resignTarget.role === 'technician' && offboardingSummary.pending_exam_orders > 0 ? 'color:#dc2626;' : 'color:#0f172a;'">{{ offboardingSummary.pending_exam_orders }}</div>
+            <div style="font-size: 11px; color: #64748b;">待办检查单</div>
+          </div>
+          <div style="padding: 10px 6px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; text-align: center;">
+            <div style="font-size: 18px; font-weight: 700; color: #0f172a;">{{ offboardingSummary.active_authorizations }}</div>
+            <div style="font-size: 11px; color: #64748b;">在途授权</div>
+          </div>
+          <div style="padding: 10px 6px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; text-align: center;">
+            <div style="font-size: 18px; font-weight: 700; color: #0f172a;">{{ offboardingSummary.pending_access_requests }}</div>
+            <div style="font-size: 11px; color: #64748b;">待审调阅申请</div>
+          </div>
+          <div style="padding: 10px 6px; border-radius: 10px; background: #f0fdf4; border: 1px solid #bbf7d0; text-align: center;">
+            <div style="font-size: 18px; font-weight: 700; color: #15803d;">{{ offboardingSummary.historical_records }}</div>
+            <div style="font-size: 11px; color: #166534;">历史留存病历</div>
+          </div>
+        </div>
+
+        <el-alert
+          v-if="resignNeedsForceConfirm"
+          type="warning"
+          show-icon
+          :closable="false"
+          class="mt-3"
+          title="检测到未完结的临床接诊或待办医技检查单，请确认科室交接完成后勾选下方选项方可继续注销。"
+        />
+        <el-checkbox v-if="resignNeedsForceConfirm" v-model="resignForceConfirm" class="mt-2">
+          已确认临床/检验交接完毕，强制执行离职注销归档
+        </el-checkbox>
+
+        <el-form label-position="top" class="mt-3">
+          <el-form-item label="离职注销原因" required>
+            <el-input v-model="resignReason" type="textarea" :rows="2" maxlength="255" show-word-limit placeholder="如：医生离职、退休、执业注册变更等" />
+          </el-form-item>
+          <el-form-item label="工作交接说明（选填）">
+            <el-input v-model="resignHandoverNote" type="textarea" :rows="2" maxlength="255" show-word-limit placeholder="如：待复诊患者已交接至同科室主任" />
+          </el-form-item>
+        </el-form>
+      </div>
+      <template #footer>
+        <el-button @click="resignDialogVisible = false">取消</el-button>
+        <el-button
+          type="danger"
+          :loading="submittingResign"
+          :disabled="resignNeedsForceConfirm && !resignForceConfirm"
+          @click="submitAdminResign"
+        >
+          确认办理离职注销
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, h } from 'vue'
-import { Plus, User, Search, Refresh, View, FirstAidKit, UserFilled, Management } from '@element-plus/icons-vue'
+import { Plus, User, Search, Refresh, View, FirstAidKit, UserFilled, Management, Tickets, ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElButton } from 'element-plus'
-import { listUsersApi, updateUserStatusApi, createUserApi, updateUserApi, unlockUserApi, resetUserPasswordApi, listHospitalsApi, listDepartmentsApi } from '../../api'
+import axios from 'axios'
+import { listUsersApi, updateUserStatusApi, createUserApi, updateUserApi, unlockUserApi, resetUserPasswordApi, listHospitalsApi, listDepartmentsApi, getUserOffboardingSummaryApi, resignUserApi } from '../../api'
+import type { OffboardingWorkloadSummary } from '@/types'
 import { useAuthStore } from '../../stores/auth'
 import { validatePasswordStrength, isErrorToastShown, extractApiErrorMessage } from '@/utils/passwordPolicy'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
@@ -761,6 +806,7 @@ const pageSize = ref(20)
 const total = ref(0)
 const roleCounts = ref<Record<string, number>>({})
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let loadSeq = 0
 
 const form = ref({
   username: '',
@@ -899,6 +945,7 @@ function handlePageSizeChange() {
 }
 
 async function loadUsers() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const params = {
@@ -909,6 +956,7 @@ async function loadUsers() {
       keyword: searchKeyword.value.trim() || undefined,
     }
     const res: any = await listUsersApi(params)
+    if (seq !== loadSeq) return
     if (res.code === 200) {
       if (Array.isArray(res.data)) {
         users.value = res.data
@@ -925,11 +973,14 @@ async function loadUsers() {
       }
     }
   } catch (err: unknown) {
+    if (seq !== loadSeq) return
     if (!isErrorToastShown(err)) {
       ElMessage.error(extractApiErrorMessage(err, '获取用户列表失败'))
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -1060,6 +1111,85 @@ async function submitEditUser() {
   }
 }
 
+// ── 离职注销归档弹窗逻辑 ───────────────────────────
+const resignDialogVisible = ref(false)
+const resignTarget = ref<any>(null)
+const offboardingSummary = ref<OffboardingWorkloadSummary | null>(null)
+const loadingOffboardingSummary = ref(false)
+const resignReason = ref('')
+const resignHandoverNote = ref('')
+const resignForceConfirm = ref(false)
+const submittingResign = ref(false)
+
+const resignNeedsForceConfirm = computed(() => {
+  if (!resignTarget.value || !offboardingSummary.value) return false
+  if (offboardingSummary.value.pending_encounters > 0) return true
+  if (resignTarget.value.role === 'technician' && offboardingSummary.value.pending_exam_orders > 0) return true
+  return false
+})
+
+async function openResignDialog(user: any) {
+  if (!user || !user.id) return
+  resignTarget.value = user
+  resignReason.value = ''
+  resignHandoverNote.value = ''
+  resignForceConfirm.value = false
+  offboardingSummary.value = null
+  resignDialogVisible.value = true
+  loadingOffboardingSummary.value = true
+  try {
+    const res = await getUserOffboardingSummaryApi(user.id)
+    if (res.code === 200 && res.data) {
+      offboardingSummary.value = res.data
+    }
+  } catch (err: unknown) {
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(extractApiErrorMessage(err, '获取待交接工作量失败'))
+    }
+  } finally {
+    loadingOffboardingSummary.value = false
+  }
+}
+
+async function submitAdminResign() {
+  if (!resignTarget.value) return
+  const reason = resignReason.value.trim()
+  if (reason.length < 2) {
+    ElMessage.warning('请填写离职注销原因（至少 2 个字）')
+    return
+  }
+  submittingResign.value = true
+  try {
+    const res = await resignUserApi(resignTarget.value.id, {
+      reason,
+      handover_note: resignHandoverNote.value.trim(),
+      force_confirm: resignForceConfirm.value,
+    })
+    if (res.code === 200) {
+      ElMessage.success(res.message || '已办理离职注销归档')
+      resignDialogVisible.value = false
+      drawerVisible.value = false
+      loadUsers()
+    } else {
+      ElMessage.error(res.message || '办理离职注销失败')
+    }
+  } catch (err: unknown) {
+    if (axios.isAxiosError(err) && err.response?.status === 409) {
+      const payload = err.response.data as { data?: { require_handover_confirm?: boolean; summary?: OffboardingWorkloadSummary }; message?: string }
+      if (payload?.data?.require_handover_confirm && payload.data.summary) {
+        offboardingSummary.value = payload.data.summary
+        ElMessage.warning(payload.message || '存在未完结工作量，请勾选确认交接后再继续')
+        return
+      }
+    }
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(extractApiErrorMessage(err, '办理离职注销失败'))
+    }
+  } finally {
+    submittingResign.value = false
+  }
+}
+
 async function handleUnlockUser(user: any) {
   if (!user || !user.id) return
   try {
@@ -1147,6 +1277,33 @@ async function changeStatus(id: number, status: string) {
     if (!isErrorToastShown(err)) {
       ElMessage.error(extractApiErrorMessage(err, '变更失败'))
     }
+  }
+}
+
+function handleUserRowCommand(cmd: string, row: any) {
+  switch (cmd) {
+    case 'edit':
+      openEditDialog(row)
+      break
+    case 'restrict':
+      changeStatus(row.id, 'RESTRICTED')
+      break
+    case 'normal':
+    case 'enable':
+      changeStatus(row.id, 'NORMAL')
+      break
+    case 'disable':
+      changeStatus(row.id, 'DISABLED')
+      break
+    case 'unlock':
+      handleUnlockUser(row)
+      break
+    case 'reset_pwd':
+      handleResetPassword(row)
+      break
+    case 'resign':
+      openResignDialog(row)
+      break
   }
 }
 
@@ -1334,8 +1491,51 @@ async function submitAddUser() {
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1080px) {
+  .stats-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .hero-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .toolbar-wrapper {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .role-tabs-group {
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .filter-controls {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .filter-controls :deep(.el-select),
+  .filter-controls :deep(.el-input) {
+    width: 100% !important;
+  }
+}
+
+.stat-card.teal {
+  --stat-accent: #0d9488;
+}
+.stat-card.teal .stat-icon {
+  background: #f0fdfa;
+  color: #0d9488;
 }
 
 .stat-card.is-clickable {

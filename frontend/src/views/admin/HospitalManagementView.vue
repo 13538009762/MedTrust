@@ -7,184 +7,173 @@
       </div>
     </div>
 
-    <el-row :gutter="20">
-      <el-col :span="12">
-        <!-- 联盟医疗机构卡片 -->
-        <el-card shadow="hover" class="box-card">
-          <template #header>
-            <div class="card-header flex justify-between items-center">
-              <div class="flex items-center gap-2">
-                <span>联盟成员医疗机构 (Organizations)</span>
-                <el-tag size="small" type="primary" effect="plain">共 {{ hospitals.length }} 家接入机构</el-tag>
-              </div>
-              <el-button type="primary" size="small" :icon="Plus" @click="openCreateHospitalDialog">
-                接入新医疗机构
-              </el-button>
-            </div>
-          </template>
-          <el-table :data="hospitals" stripe style="width: 100%" v-loading="hospitalsLoading">
-            <el-table-column prop="hospital_no" label="机构代码" width="95">
-              <template #default="{ row }">
-                <code class="mono font-semibold">{{ row.hospital_no }}</code>
-              </template>
-            </el-table-column>
-            <el-table-column prop="name" label="医院机构全称" min-width="130" />
-            <el-table-column label="MSP 标识" width="95">
-              <template #default="{ row, $index }">
-                <el-tag size="small" type="primary" effect="plain" class="mono font-bold">
-                  {{ getHospitalMsp(row, $index) }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="level" label="等级" width="65" align="center" />
-            <el-table-column prop="status" label="状态" width="85" align="center">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.status === 1 ? 'success' : 'danger'">
-                  {{ row.status === 1 ? '接入在线' : '已暂停接入' }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="135" align="center">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openEditHospitalDialog(row)">
-                  编辑
-                </el-button>
-                <el-button
-                  link
-                  :type="row.status === 1 ? 'warning' : 'success'"
-                  size="small"
-                  @click="toggleHospitalStatus(row)"
-                >
-                  {{ row.status === 1 ? '暂停' : '恢复' }}
-                </el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
-
-        <!-- 联盟链多组织节点拓扑与证书健康状态 -->
-        <el-card shadow="never" class="box-card mt-4 topology-card">
-          <template #header>
-            <div class="card-header flex justify-between items-center">
-              <div class="flex items-center gap-2">
-                <el-icon class="text-sky-600"><Connection /></el-icon>
-                <span class="font-bold">联盟链多组织节点拓扑与证书健康状态</span>
-              </div>
-              <el-tag size="small" :type="blockchainStatus.connected ? 'success' : (blockchainStatus.mode === 'mock' ? 'info' : 'warning')" effect="light">
-                {{ blockchainStatus.mode === 'fabric' ? (blockchainStatus.connected ? 'Fabric 2.5 官方网关在线' : 'Fabric 节点离线') : '本地模拟账本 (离线容灾模式)' }}
+    <el-tabs v-model="activeMgmtTab" type="border-card" class="mgmt-tabs">
+      <el-tab-pane name="hospitals" :label="`联盟成员机构 (${hospitals.length})`">
+        <div class="flex justify-between items-center mb-3 flex-wrap gap-2">
+          <div class="flex items-center gap-2">
+            <span class="font-bold text-slate-800">联盟成员医疗机构 (Organizations)</span>
+            <el-tag size="small" type="primary" effect="plain">共 {{ hospitals.length }} 家接入机构</el-tag>
+          </div>
+          <el-button type="primary" size="small" :icon="Plus" @click="openCreateHospitalDialog">
+            接入新医疗机构
+          </el-button>
+        </div>
+        <el-table :data="hospitals" stripe style="width: 100%" v-loading="hospitalsLoading">
+          <el-table-column prop="hospital_no" label="机构代码" width="115">
+            <template #default="{ row }">
+              <code class="mono font-semibold">{{ row.hospital_no }}</code>
+            </template>
+          </el-table-column>
+          <el-table-column prop="name" label="医院机构全称" min-width="200" />
+          <el-table-column label="MSP 标识" width="120">
+            <template #default="{ row, $index }">
+              <el-tag size="small" type="primary" effect="plain" class="mono font-bold">
+                {{ getHospitalMsp(row, $index) }}
               </el-tag>
-            </div>
-          </template>
+            </template>
+          </el-table-column>
+          <el-table-column prop="level" label="等级" width="85" align="center" />
+          <el-table-column prop="address" label="机构地址" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="status" label="状态" width="105" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 1 ? 'success' : 'danger'">
+                {{ row.status === 1 ? '接入在线' : '已暂停接入' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="140" align="center" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="openEditHospitalDialog(row)">
+                编辑
+              </el-button>
+              <el-button
+                link
+                :type="row.status === 1 ? 'warning' : 'success'"
+                size="small"
+                @click="toggleHospitalStatus(row)"
+              >
+                {{ row.status === 1 ? '暂停' : '恢复' }}
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
 
-          <div class="topology-grid">
-            <div v-for="node in topologyNodes" :key="node.msp" class="topo-node-box">
-              <div class="tn-top">
-                <div class="tn-name-row">
-                  <span class="mini-pulse-dot mr-1" :class="nodeDotClass"></span>
-                  <strong class="tn-name">{{ node.name }}</strong>
-                  <el-tag size="small" type="primary" effect="plain" class="mono ml-auto">{{ node.msp }}</el-tag>
-                </div>
-                <div class="tn-peer mono text-xs mt-1 text-slate-500">
-                  <el-icon class="mr-1"><Platform /></el-icon>{{ node.peer }}
-                </div>
+      <el-tab-pane name="departments" :label="`临床科室字典 (${filteredDepartments.length})`">
+        <div class="flex justify-between items-center mb-3 flex-wrap gap-2">
+          <div class="flex items-center gap-2">
+            <span class="font-bold text-slate-800">临床科室字典 (Departments)</span>
+            <el-tag size="small" type="info">共 {{ filteredDepartments.length }} 个科室</el-tag>
+          </div>
+          <div class="flex items-center gap-2">
+            <el-select
+              v-model="selectedHospitalId"
+              placeholder="筛选所属医院"
+              clearable
+              size="small"
+              style="width: 180px"
+              @change="fetchDepartments"
+            >
+              <el-option
+                v-for="h in hospitals"
+                :key="h.id"
+                :label="h.name"
+                :value="h.id"
+              />
+            </el-select>
+            <el-button type="primary" size="small" :icon="Plus" @click="openCreateDeptDialog">
+              添加科室
+            </el-button>
+          </div>
+        </div>
+        <el-table :data="filteredDepartments" stripe style="width: 100%" max-height="620" v-loading="departmentsLoading">
+          <el-table-column prop="dept_no" label="科室代码" width="120">
+            <template #default="{ row }">
+              <code class="mono font-semibold">{{ row.dept_no }}</code>
+            </template>
+          </el-table-column>
+          <el-table-column label="所属医院" width="200">
+            <template #default="{ row }">
+              <span class="text-xs text-slate-600">{{ getHospitalNameById(row.hospital_id) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="name" label="科室名称" width="150">
+            <template #default="{ row }">
+              <strong>{{ row.name }}</strong>
+            </template>
+          </el-table-column>
+          <el-table-column prop="description" label="职责范围与指征" min-width="220" show-overflow-tooltip />
+          <el-table-column label="操作" width="130" align="center" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="openEditDeptDialog(row)">
+                编辑
+              </el-button>
+              <el-popconfirm
+                title="确认删除该临床科室？若有关联医生或病历将安全拦截"
+                confirm-button-text="确认删除"
+                cancel-button-text="取消"
+                confirm-button-type="danger"
+                @confirm="handleDeleteDepartment(row)"
+              >
+                <template #reference>
+                  <el-button link type="danger" size="small">
+                    删除
+                  </el-button>
+                </template>
+              </el-popconfirm>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
+      <el-tab-pane name="topology" label="联盟链节点拓扑">
+        <div class="flex justify-between items-center mb-3 flex-wrap gap-2">
+          <div class="flex items-center gap-2">
+            <el-icon class="text-sky-600"><Connection /></el-icon>
+            <span class="font-bold text-slate-800">联盟链多组织节点拓扑与证书健康状态</span>
+          </div>
+          <el-tag size="small" :type="blockchainStatus.connected ? 'success' : (blockchainStatus.mode === 'mock' ? 'info' : 'warning')" effect="light">
+            {{ blockchainStatus.mode === 'fabric' ? (blockchainStatus.connected ? 'Fabric 2.5 官方网关在线' : 'Fabric 节点离线') : '本地模拟账本 (离线容灾模式)' }}
+          </el-tag>
+        </div>
+
+        <div class="topology-grid">
+          <div v-for="node in topologyNodes" :key="node.msp" class="topo-node-box">
+            <div class="tn-top">
+              <div class="tn-name-row">
+                <span class="mini-pulse-dot mr-1" :class="node.dotClass"></span>
+                <strong class="tn-name">{{ node.name }}</strong>
+                <el-tag size="small" type="primary" effect="plain" class="mono ml-auto">{{ node.msp }}</el-tag>
               </div>
-              <div class="tn-divider"></div>
-              <div class="tn-bottom">
-                <div class="tn-info-row">
-                  <span class="k">节点运行状态：</span>
-                  <span class="v font-semibold" :class="nodeStatusTextClass">{{ nodeStatusLabel }}</span>
-                </div>
-                <div class="tn-info-row">
-                  <span class="k">TLS 传输加密：</span>
-                  <span class="v text-sky-700 mono">{{ node.tlsVersion }} (双向 mTLS)</span>
-                </div>
-                <div class="tn-info-row">
-                  <span class="k">共识区块高度：</span>
-                  <span class="v mono font-bold text-amber-700">
-                    {{ blockchainStatus.latest_block ? `#${blockchainStatus.latest_block}` : '待同步' }}
-                  </span>
-                </div>
+              <div class="tn-peer mono text-xs mt-1 text-slate-500">
+                <el-icon class="mr-1"><Platform /></el-icon>{{ node.peer }}
+              </div>
+            </div>
+            <div class="tn-divider"></div>
+            <div class="tn-bottom">
+              <div class="tn-info-row">
+                <span class="k">节点运行状态：</span>
+                <span class="v font-semibold" :class="node.statusTextClass">{{ node.statusLabel }}</span>
+              </div>
+              <div class="tn-info-row">
+                <span class="k">TLS 传输加密：</span>
+                <span class="v text-sky-700 mono">{{ node.tlsVersion }}</span>
+              </div>
+              <div class="tn-info-row">
+                <span class="k">共识区块高度：</span>
+                <span class="v mono font-bold text-amber-700">
+                  {{ blockchainStatus.latest_block ? `#${blockchainStatus.latest_block}` : '待同步' }}
+                </span>
               </div>
             </div>
           </div>
-          <div class="topology-footer-bar mt-3">
-            <span><el-icon class="mr-1"><InfoFilled /></el-icon>底层引擎状态: <strong>{{ blockchainStatus.mode === 'fabric' ? (blockchainStatus.connected ? '真实 Fabric 2.5 网关' : 'Fabric 连接未就绪') : 'MockLedger 模拟账本' }}</strong></span>
-            <span class="mono text-emerald-700 font-semibold">通道: {{ blockchainStatus.network || 'medicalchannel' }}</span>
-          </div>
-        </el-card>
-      </el-col>
-
-      <el-col :span="12">
-        <el-card shadow="hover" class="box-card h-full">
-          <template #header>
-            <div class="card-header flex justify-between items-center">
-              <div class="flex items-center gap-2">
-                <span>临床科室字典 (Departments)</span>
-                <el-tag size="small" type="info">共 {{ filteredDepartments.length }} 个科室</el-tag>
-              </div>
-              <div class="flex items-center gap-2">
-                <el-select
-                  v-model="selectedHospitalId"
-                  placeholder="筛选所属医院"
-                  clearable
-                  size="small"
-                  style="width: 140px"
-                  @change="fetchDepartments"
-                >
-                  <el-option
-                    v-for="h in hospitals"
-                    :key="h.id"
-                    :label="h.name"
-                    :value="h.id"
-                  />
-                </el-select>
-                <el-button type="primary" size="small" :icon="Plus" @click="openCreateDeptDialog">
-                  添加科室
-                </el-button>
-              </div>
-            </div>
-          </template>
-          <el-table :data="filteredDepartments" stripe style="width: 100%" max-height="620" v-loading="departmentsLoading">
-            <el-table-column prop="dept_no" label="科室代码" width="95">
-              <template #default="{ row }">
-                <code class="mono font-semibold">{{ row.dept_no }}</code>
-              </template>
-            </el-table-column>
-            <el-table-column label="所属医院" width="130">
-              <template #default="{ row }">
-                <span class="text-xs text-slate-600">{{ getHospitalNameById(row.hospital_id) }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="name" label="科室名称" width="120">
-              <template #default="{ row }">
-                <strong>{{ row.name }}</strong>
-              </template>
-            </el-table-column>
-            <el-table-column prop="description" label="职责范围与指征" min-width="120" show-overflow-tooltip />
-            <el-table-column label="操作" width="110" align="center">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openEditDeptDialog(row)">
-                  编辑
-                </el-button>
-                <el-popconfirm
-                  title="确认删除该临床科室？若有关联医生或病历将安全拦截"
-                  confirm-button-text="确认删除"
-                  cancel-button-text="取消"
-                  confirm-button-type="danger"
-                  @confirm="handleDeleteDepartment(row)"
-                >
-                  <template #reference>
-                    <el-button link type="danger" size="small">
-                      删除
-                    </el-button>
-                  </template>
-                </el-popconfirm>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
-      </el-col>
-    </el-row>
+        </div>
+        <div class="topology-footer-bar mt-3">
+          <span><el-icon class="mr-1"><InfoFilled /></el-icon>联盟链网关共享状态（非逐节点探活）: <strong>{{ blockchainStatus.mode === 'fabric' ? (blockchainStatus.connected ? '真实 Fabric 2.5 网关' : 'Fabric 连接未就绪') : 'MockLedger 模拟账本' }}</strong></span>
+          <span class="mono text-emerald-700 font-semibold">通道: {{ blockchainStatus.network || 'medicalchannel' }}</span>
+        </div>
+      </el-tab-pane>
+    </el-tabs>
 
     <!-- 医院新增/编辑弹窗 -->
     <el-dialog
@@ -376,31 +365,12 @@ async function fetchBlockchainStatus() {
   }
 }
 
+import { resolveTopologyNodeInfo } from '@/utils/clinicalSafetyHelpers'
+
+const activeMgmtTab = ref<'hospitals' | 'departments' | 'topology'>('hospitals')
+
 const topologyNodes = computed(() => {
-  return hospitals.value.map((h, idx) => ({
-    name: `${h.name}背书节点`,
-    msp: getHospitalMsp(h, idx),
-    peer: `peer0.org${h.id || idx + 1}.example.com:7051`,
-    tlsVersion: 'TLSv1.3',
-  }))
-})
-
-const nodeDotClass = computed(() => {
-  if (blockchainStatus.value.mode === 'fabric' && blockchainStatus.value.connected) return 'dot-green'
-  if (blockchainStatus.value.mode === 'mock') return 'dot-amber'
-  return 'dot-red'
-})
-
-const nodeStatusLabel = computed(() => {
-  if (blockchainStatus.value.mode === 'fabric' && blockchainStatus.value.connected) return '背书节点在线 · 已同步'
-  if (blockchainStatus.value.mode === 'mock') return '模拟账本模式（非真实共识）'
-  return '节点未连接（离线）'
-})
-
-const nodeStatusTextClass = computed(() => {
-  if (blockchainStatus.value.mode === 'fabric' && blockchainStatus.value.connected) return 'text-emerald-700'
-  if (blockchainStatus.value.mode === 'mock') return 'text-amber-700'
-  return 'text-red-600'
+  return hospitals.value.map((h, idx) => resolveTopologyNodeInfo(h, idx, blockchainStatus.value))
 })
 
 function getHospitalMsp(row: Hospital, index: number): string {
@@ -665,10 +635,15 @@ onMounted(async () => {
   border-bottom: 1px solid #e2e8f0 !important;
 }
 
+.mgmt-tabs {
+  border-radius: var(--mt-radius-md, 10px);
+  overflow: hidden;
+}
+
 .topology-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
 }
 
 .topo-node-box {

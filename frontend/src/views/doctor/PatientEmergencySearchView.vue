@@ -1,5 +1,7 @@
 <template>
   <div class="patient-emergency-container">
+    <transition name="mt-view-rise" mode="out-in">
+    <div v-if="currentView === 'SEARCH'" key="search" class="emergency-search-view">
     <!-- 顶部检索区与快速定位 -->
     <div class="search-header-card">
       <div class="header-content">
@@ -220,13 +222,13 @@
                 {{ normalizeClinicalValue(selectedPatient.emergency_contact) || '家属 (未登记)' }}
               </div>
               <div class="contact-phone-row">
-                <span class="contact-phone-num">{{ normalizeClinicalValue(selectedPatient.emergency_phone) || selectedPatient.phone || '未登记' }}</span>
+                <span class="contact-phone-num">{{ normalizeClinicalValue(selectedPatient.emergency_phone) || '未登记' }}</span>
                 <el-button
-                  v-if="normalizeClinicalValue(selectedPatient.emergency_phone) || selectedPatient.phone"
+                  v-if="normalizeClinicalValue(selectedPatient.emergency_phone)"
                   size="small"
                   type="primary"
                   plain
-                  @click="copyText(normalizeClinicalValue(selectedPatient.emergency_phone) || selectedPatient.phone, '紧急电话')"
+                  @click="copyText(normalizeClinicalValue(selectedPatient.emergency_phone), '紧急电话')"
                 >
                   复制直拨
                 </el-button>
@@ -253,6 +255,9 @@
                   {{ vt.text }}
                 </span>
               </div>
+              <p v-if="selectedPatient.latest_vital_signs" class="bento-note">
+                采集时间：{{ latestVitalTimestamp }}
+              </p>
               <p v-else class="bento-note">以急诊床旁监护仪实时读数为准</p>
             </div>
           </div>
@@ -362,11 +367,12 @@
                 class="deck-btn btn-success-gradient"
                 :icon="DocumentCopy"
                 :disabled="selectedUnauthorizedRows.length === 0"
+                :title="selectedUnauthorizedRows.length === 0 ? '请先在下方列表勾选未授权病历' : '批量向患者发起所选病历授权申请'"
                 @click="openBatchConsentDialog"
               >
                 分批申请已选病历
-                <span v-if="selectedUnauthorizedRows.length > 0" class="btn-count-hint">
-                  ({{ selectedUnauthorizedRows.length }}份)
+                <span class="btn-count-hint">
+                  ({{ selectedUnauthorizedRows.length }})
                 </span>
               </el-button>
             </el-badge>
@@ -426,23 +432,23 @@
               <!-- 筛选器与视图切换 -->
               <div class="rh-filters">
                 <el-radio-group v-model="recordsViewMode" size="small" class="view-mode-switch" aria-label="病历展示视图切换">
-                  <el-radio-button label="TIMELINE">
+                  <el-radio-button value="TIMELINE">
                     <span class="vm-btn-inner"><el-icon><Clock /></el-icon>病例时间线视图</span>
                   </el-radio-button>
-                  <el-radio-button label="TABLE">
+                  <el-radio-button value="TABLE">
                     <span class="vm-btn-inner"><el-icon><Tickets /></el-icon>表格视图</span>
                   </el-radio-button>
                 </el-radio-group>
 
                 <el-radio-group v-model="recordFilter" size="small">
-                  <el-radio-button label="ALL">全部 ({{ patientRecords.length }})</el-radio-button>
-                  <el-radio-button label="AUTHORIZED">
+                  <el-radio-button value="ALL">全部 ({{ patientRecords.length }})</el-radio-button>
+                  <el-radio-button value="AUTHORIZED">
                     已授权免审 ({{ authorizedCount }})
                   </el-radio-button>
-                  <el-radio-button label="UNAUTHORIZED">
+                  <el-radio-button value="UNAUTHORIZED">
                     未授权受控 ({{ unauthorizedCount }})
                   </el-radio-button>
-                  <el-radio-button label="LOCAL">本院档案 ({{ localCount }})</el-radio-button>
+                  <el-radio-button value="LOCAL">本院档案 ({{ localCount }})</el-radio-button>
                 </el-radio-group>
 
                 <el-input
@@ -458,7 +464,8 @@
           </template>
 
           <!-- ===== 视图模式一：患者纵向病例时间线视图 ===== -->
-          <div v-if="recordsViewMode === 'TIMELINE'" class="emergency-timeline-wrap">
+          <transition name="mt-panel-rise" mode="out-in">
+          <div v-if="recordsViewMode === 'TIMELINE'" key="timeline" class="emergency-timeline-wrap">
             <PatientClinicalTimeline
               :records="filteredPatientRecords"
               :loading="loadingRecords"
@@ -489,7 +496,7 @@
           </div>
 
           <!-- ===== 视图模式二：病历档案清单表格视图 ===== -->
-          <template v-else>
+          <div v-else key="table" class="emergency-table-wrap">
           <!-- 批量操作指引条 (当用户勾选了记录时高亮展示) -->
           <div v-if="selectedRecordRows.length > 0" class="selection-notice-bar">
             <div class="sn-left">
@@ -703,10 +710,159 @@
               </el-button>
             </div>
           </div>
-          </template>
+          </div>
+          </transition>
         </el-card>
       </div>
     </div>
+    </div>
+
+    <!-- 居中简洁病历详情视图 (替代原右侧抽屉弹窗) -->
+    <div v-else-if="currentView === 'DETAIL'" :key="`detail_${activeRecord?.id ?? 'none'}`" v-loading="loadingDetail" class="emergency-detail-page">
+      <div class="emergency-detail-card">
+        <div class="emergency-detail-topbar">
+          <div class="edt-left">
+            <el-button :icon="ArrowLeft" plain size="small" @click="returnToSearchView">返回患者检索</el-button>
+            <h3 class="edt-title">就诊病历详情</h3>
+            <el-tag v-if="activeRecord?.patient_name || selectedPatient?.real_name" size="small" type="info" effect="plain">
+              {{ activeRecord?.patient_name || selectedPatient?.real_name }}
+            </el-tag>
+            <el-tag v-if="activeRecord" size="small" type="primary" effect="light">
+              {{ formatEncounterType(activeRecord.encounter_type) }}
+            </el-tag>
+          </div>
+          <div v-if="activeRecord" class="edt-right">
+            <div class="edt-record-chip">
+              <span class="edt-chip-val mono">{{ activeRecord.record_no }}</span>
+              <el-tooltip content="复制就诊编号" placement="top">
+                <el-icon
+                  class="edt-copy-icon"
+                  role="button"
+                  tabindex="0"
+                  aria-label="复制就诊编号"
+                  @click.stop="copyText(activeRecord.record_no, '就诊编号')"
+                  @keydown.enter.stop.prevent="copyText(activeRecord.record_no, '就诊编号')"
+                  @keydown.space.stop.prevent="copyText(activeRecord.record_no, '就诊编号')"
+                ><CopyDocument /></el-icon>
+              </el-tooltip>
+            </div>
+            <el-tag
+              v-if="activeRecord.access_type === 'BREAK_GLASS'"
+              type="danger"
+              effect="dark"
+              size="small"
+            >
+              急救绿色通道破窗放行
+            </el-tag>
+            <el-tag v-else type="success" effect="dark" size="small">
+              已获授权合法放行
+            </el-tag>
+          </div>
+        </div>
+
+        <template v-if="activeRecord">
+          <el-alert
+            v-if="activeRecord.is_tampered"
+            title="高危警示：该份病历链上完整性核验失败，疑似已被非法篡改，禁止作为临床急救依据！"
+            type="error"
+            show-icon
+            :closable="false"
+            class="mb-3"
+          />
+
+          <!-- 紧凑 4 列元数据条 -->
+          <div class="detail-meta-strip">
+            <div class="dms-cell">
+              <span class="dms-label">就诊机构</span>
+              <span class="dms-value">{{ activeRecord.hospital_name || getHospitalName(activeRecord.hospital_id) }}</span>
+            </div>
+            <div class="dms-cell">
+              <span class="dms-label">就诊科室</span>
+              <span class="dms-value">{{ activeRecord.department_name || getDepartmentName(activeRecord.department_id) }}</span>
+            </div>
+            <div class="dms-cell">
+              <span class="dms-label">接诊医师</span>
+              <span class="dms-value">{{ activeRecord.doctor_name || '执业医师' }}</span>
+            </div>
+            <div class="dms-cell">
+              <span class="dms-label">就诊时间</span>
+              <span class="dms-value mono">{{ formatDate(activeRecord.created_at) }}</span>
+            </div>
+          </div>
+
+          <!-- 临床核心内容 -->
+          <div class="detail-section-card">
+            <div class="section-title">
+              <el-icon color="#2563eb"><Document /></el-icon>
+              <span>临床主诉与现病史</span>
+            </div>
+            <div class="section-body content-text">
+              {{ activeRecord.symptoms || '未详述主诉' }}
+            </div>
+          </div>
+
+          <div class="detail-section-card">
+            <div class="section-title">
+              <el-icon color="#059669"><CircleCheckFilled /></el-icon>
+              <span>临床明确诊断</span>
+            </div>
+            <div class="section-body content-text font-bold text-primary">
+              {{ activeRecord.diagnosis || '待查或未明确诊断' }}
+            </div>
+          </div>
+
+          <div class="detail-section-card" v-if="activeRecord.treatment_plan">
+            <div class="section-title">
+              <el-icon color="#d97706"><EditPen /></el-icon>
+              <span>处置方案与医嘱处方</span>
+            </div>
+            <div class="section-body content-text">
+              {{ activeRecord.treatment_plan }}
+            </div>
+          </div>
+
+          <div class="detail-section-card" v-if="activeRecord.exam_items || activeRecord.exam_result">
+            <div class="section-title">
+              <el-icon color="#0284c7"><Tickets /></el-icon>
+              <span>医技检查与化验报告</span>
+            </div>
+            <div class="section-body">
+              <div class="exam-status-row mb-2">
+                <span class="label">检查项目：</span>
+                <span class="font-bold">{{ activeRecord.exam_items }}</span>
+                <el-tag size="small" type="success" class="ml-2">{{ activeRecordMeta.examStatusLabel }}</el-tag>
+              </div>
+              <div class="exam-result-box" v-if="activeRecord.exam_result">
+                <pre class="raw-pre">{{ activeRecord.exam_result }}</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- 紧凑 3 列区块链与 IPFS 可信存证栏 -->
+          <div class="detail-section-card chain-card mb-0">
+            <div class="section-title">
+              <el-icon color="#0284c7"><Compass /></el-icon>
+              <span>Fabric 联盟链不可篡改存证与 IPFS 锚定</span>
+            </div>
+            <div class="section-body chain-meta-grid">
+              <div class="cm-item">
+                <span class="cm-label">联盟链交易哈希 (TxID)</span>
+                <HashCapsule :value="activeRecord.fabric_tx_id" :prefix-len="10" :suffix-len="8" label="联盟链 TxID" empty-text="待同步" />
+              </div>
+              <div class="cm-item">
+                <span class="cm-label">账本区块高度 (Block Height)</span>
+                <code class="cm-code">{{ activeRecordMeta.blockHeightText }}</code>
+              </div>
+              <div class="cm-item">
+                <span class="cm-label">IPFS 密文 CID 存储哈希</span>
+                <HashCapsule :value="activeRecordMeta.ipfsCid" :prefix-len="10" :suffix-len="8" label="IPFS CID" empty-text="—" />
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+    </transition>
 
     <!-- ================= 弹窗组件区 ================= -->
 
@@ -934,10 +1090,10 @@
 
           <el-form-item label="急危重症抢救原因分类" required>
             <el-radio-group v-model="emergencyForm.emergencyReason" class="emergency-reason-group">
-              <el-radio-button label="COMA">深度昏迷 / 意识障碍</el-radio-button>
-              <el-radio-button label="CRITICAL">多发严重创伤 / 创伤休克</el-radio-button>
-              <el-radio-button label="RESCUE">突发急性心梗 / 心脏骤停抢救</el-radio-button>
-              <el-radio-button label="POISONING">急性中毒 / 呼吸衰竭抢救</el-radio-button>
+              <el-radio-button value="COMA">深度昏迷 / 意识障碍</el-radio-button>
+              <el-radio-button value="CRITICAL">多发严重创伤 / 创伤休克</el-radio-button>
+              <el-radio-button value="RESCUE">突发急性心梗 / 心脏骤停抢救</el-radio-button>
+              <el-radio-button value="POISONING">急性中毒 / 呼吸衰竭抢救</el-radio-button>
             </el-radio-group>
           </el-form-item>
 
@@ -953,7 +1109,7 @@
           <div class="legal-disclaimer-box">
             <el-checkbox v-model="emergencyForm.doctorConfirmed" class="disclaimer-checkbox">
               <span class="disclaimer-text">
-                本人作为主管执业医师已充分了解《医师法》及医疗数据安全规范，承诺所填写抢救原由完全属实，自愿承担法律责任，知晓本次调阅事件将同步广播上链并通知医保监管中心。
+                本人作为主管执业医师已充分了解《医师法》及医疗数据安全规范，承诺所填写抢救原由完全属实，自愿承担法律责任，知晓本次调阅事件将同步广播上链并通知卫健监管中心。
               </span>
             </el-checkbox>
           </div>
@@ -964,7 +1120,7 @@
           <el-button @click="emergencyDialogVisible = false">取消放弃</el-button>
           <el-button
             type="danger"
-            :disabled="!emergencyForm.doctorConfirmed || emergencyForm.description.trim().length < 15"
+            :disabled="!emergencyForm.emergencyReason || !emergencyForm.doctorConfirmed || emergencyForm.description.trim().length < 15"
             :loading="submittingEmergency"
             @click="submitEmergencyAccess"
           >
@@ -973,133 +1129,6 @@
         </div>
       </template>
     </el-dialog>
-
-    <!-- 抽屉：完整就诊病历详情 (Record Detail Drawer) -->
-    <el-drawer
-      v-model="detailDrawerVisible"
-      title="就诊病历与跨院医疗档案详细视图"
-      size="min(720px, 94vw)"
-      append-to-body
-      :lock-scroll="false"
-    >
-      <div v-if="activeRecord" v-loading="loadingDetail" class="record-detail-container">
-        <el-alert
-          v-if="activeRecord.is_tampered"
-          title="高危警示：该份病历链上完整性核验失败，疑似已被非法篡改，禁止作为临床急救依据！"
-          type="error"
-          show-icon
-          :closable="false"
-          class="mb-3"
-        />
-        <!-- 头部状态徽章 -->
-        <div class="detail-header-pill">
-          <div class="dh-left">
-            <span class="dh-no">{{ activeRecord.record_no }}</span>
-            <el-tag size="small" type="primary">{{ activeRecord.encounter_type || '初诊' }}</el-tag>
-          </div>
-          <div class="dh-right">
-            <el-tag
-              v-if="activeRecord.access_type === 'BREAK_GLASS'"
-              type="danger"
-              effect="dark"
-              size="small"
-            >
-              急救绿色通道破窗放行
-            </el-tag>
-            <el-tag v-else type="success" effect="dark" size="small">
-              已获授权合法放行
-            </el-tag>
-          </div>
-        </div>
-
-        <!-- 基础元数据 -->
-        <el-descriptions :column="2" border label-width="104px" class="mb-4 mt-3">
-          <el-descriptions-item label="就诊机构">
-            <strong>{{ activeRecord.hospital_name || getHospitalName(activeRecord.hospital_id) }}</strong>
-          </el-descriptions-item>
-          <el-descriptions-item label="就诊科室">
-            {{ activeRecord.department_name || getDepartmentName(activeRecord.department_id) }}
-          </el-descriptions-item>
-          <el-descriptions-item label="接诊医师">
-            {{ activeRecord.doctor_name || '执业医师' }}
-          </el-descriptions-item>
-          <el-descriptions-item label="就诊时间">
-            {{ formatDate(activeRecord.created_at) }}
-          </el-descriptions-item>
-        </el-descriptions>
-
-        <!-- 临床诊疗部分 -->
-        <div class="detail-section-card">
-          <div class="section-title">
-            <el-icon color="#2563eb"><Document /></el-icon>
-            <span>临床主诉与现病史</span>
-          </div>
-          <div class="section-body content-text">
-            {{ activeRecord.symptoms || '未详述主诉' }}
-          </div>
-        </div>
-
-        <div class="detail-section-card">
-          <div class="section-title">
-            <el-icon color="#059669"><CircleCheckFilled /></el-icon>
-            <span>临床明确诊断 (Diagnosis)</span>
-          </div>
-          <div class="section-body content-text font-bold text-primary">
-            {{ activeRecord.diagnosis || '待查或未明确诊断' }}
-          </div>
-        </div>
-
-        <div class="detail-section-card" v-if="activeRecord.treatment_plan">
-          <div class="section-title">
-            <el-icon color="#d97706"><EditPen /></el-icon>
-            <span>处置方案与医嘱处方 (Treatment)</span>
-          </div>
-          <div class="section-body content-text">
-            {{ activeRecord.treatment_plan }}
-          </div>
-        </div>
-
-        <!-- 医技检查与检验结果 (若有) -->
-        <div class="detail-section-card" v-if="activeRecord.exam_items || activeRecord.exam_result">
-          <div class="section-title">
-            <el-icon color="#0284c7"><Tickets /></el-icon>
-            <span>医技检查与化验报告 (Lab & PACS)</span>
-          </div>
-          <div class="section-body">
-            <div class="exam-status-row mb-2">
-              <span class="label">检查项目：</span>
-              <span class="font-bold">{{ activeRecord.exam_items }}</span>
-              <el-tag size="small" type="success" class="ml-2">{{ activeRecordMeta.examStatusLabel }}</el-tag>
-            </div>
-            <div class="exam-result-box" v-if="activeRecord.exam_result">
-              <pre class="raw-pre">{{ activeRecord.exam_result }}</pre>
-            </div>
-          </div>
-        </div>
-
-        <!-- 区块链与 IPFS 可信存证信息 -->
-        <div class="detail-section-card chain-card">
-          <div class="section-title">
-            <el-icon color="#0284c7"><Compass /></el-icon>
-            <span>Fabric 联盟链不可篡改存证与 IPFS 锚定</span>
-          </div>
-          <div class="section-body chain-meta-grid">
-            <div class="cm-item">
-              <span class="cm-label">联盟链交易哈希 (TxID):</span>
-              <HashCapsule :value="activeRecord.fabric_tx_id" :prefix-len="10" :suffix-len="8" label="联盟链 TxID" empty-text="待同步" />
-            </div>
-            <div class="cm-item">
-              <span class="cm-label">账本区块高度 (Block Height):</span>
-              <code class="cm-code">{{ activeRecordMeta.blockHeightText }}</code>
-            </div>
-            <div class="cm-item">
-              <span class="cm-label">IPFS 密文 CID 存储哈希:</span>
-              <HashCapsule :value="activeRecordMeta.ipfsCid" :prefix-len="10" :suffix-len="8" label="IPFS CID" empty-text="—" />
-            </div>
-          </div>
-        </div>
-      </div>
-    </el-drawer>
 
     <!-- AI 跨期全景病历关联辅助推演工作台弹窗 -->
     <AiDiagnosticDialog
@@ -1116,7 +1145,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
@@ -1151,8 +1180,11 @@ import {
   Compass,
   DocumentChecked,
   Clock,
+  ArrowLeft,
+  CopyDocument,
 } from '@element-plus/icons-vue'
 import HashCapsule from '@/components/common/HashCapsule.vue'
+import { formatEncounterType } from '@/utils/recordFormatters'
 import PatientClinicalTimeline from '@/components/clinical/PatientClinicalTimeline.vue'
 import { unwrapTimelineRecordsResponse, type TimelineRecordApiResponse } from '@/composables/usePatientTimeline'
 import {
@@ -1176,14 +1208,22 @@ import {
   breakGlassEmergencyBatchApi
 } from '../../api'
 import { useAuthStore } from '../../stores/auth'
+import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import AiDiagnosticDialog from '../../components/AiDiagnosticDialog.vue'
 import axios from 'axios'
 import { evaluateVitalSummaryTags } from '@/utils/vitalSignsEvaluator'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
 
+defineOptions({ name: 'PatientEmergencySearchView' })
+
 const auth = useAuthStore()
 const route = useRoute()
+const workspaceTabs = useWorkspaceTabsStore()
+const PATIENT_SEARCH_ROUTE_KEY = '/doctor/patient-search'
+const isViewActive = ref(true)
+const openedRecordSnapshots = new Map<string, any>()
+let unregisterBaseHandler: (() => void) | null = null
 
 // 检索与患者状态
 const searchKeyword = ref('')
@@ -1193,6 +1233,16 @@ const matchedCandidates = ref<any[]>([])
 const selectedPatient = ref<any | null>(null)
 
 const emergencyVitalTags = computed(() => evaluateVitalSummaryTags(selectedPatient.value?.latest_vital_signs))
+const latestVitalTimestamp = computed(() => {
+  const patient = selectedPatient.value
+  const explicitTime = patient?.latest_vital_time || patient?.latest_visit_time
+  if (explicitTime) return String(explicitTime).replace('T', ' ').slice(0, 16)
+  const withVitals = patientRecords.value.find((r) => Boolean(r?.has_access && r?.vital_signs && String(r.vital_signs).trim()))
+  if (withVitals?.created_at) {
+    return `${String(withVitals.created_at).replace('T', ' ').slice(0, 16)}（最近历史记录，请结合床旁实测核对）`
+  }
+  return '来源于最近历史记录，请结合床旁实测核对'
+})
 const infectionAlertLoading = ref(false)
 const infectionAlertError = ref(false)
 let infectionReqSeq = 0
@@ -1234,7 +1284,7 @@ const allConsentDialogVisible = ref(false)
 const batchConsentDialogVisible = ref(false)
 const keyUnlockDialogVisible = ref(false)
 const emergencyDialogVisible = ref(false)
-const detailDrawerVisible = ref(false)
+const currentView = ref<'SEARCH' | 'DETAIL'>('SEARCH')
 const activeRecord = ref<any | null>(null)
 
 // 提交状态
@@ -1279,7 +1329,7 @@ async function fetchKeyUnlockCaptcha() {
 }
 
 const emergencyForm = ref({
-  emergencyReason: 'CRITICAL',
+  emergencyReason: '',
   description: '',
   doctorConfirmed: false,
 })
@@ -1309,7 +1359,7 @@ function resetKeyUnlockForm() {
 
 function resetEmergencyForm() {
   emergencyForm.value = {
-    emergencyReason: 'CRITICAL',
+    emergencyReason: '',
     description: '',
     doctorConfirmed: false,
   }
@@ -1615,29 +1665,56 @@ function refreshPatientRecords() {
   }
 }
 
+function returnToSearchView() {
+  currentView.value = 'SEARCH'
+  workspaceTabs.deactivateSubTabs(PATIENT_SEARCH_ROUTE_KEY)
+}
+
 // 查看病历详情：强制走 GET /api/v1/medical-records/:id 实时链上防篡改验真、补全 files 并触发 ACCESS_EVALUATE 审计
 async function viewRecordDetail(record: any) {
   if (!record?.id) return
   const seq = ++detailReqSeq
   activeRecord.value = record
-  detailDrawerVisible.value = true
+  currentView.value = 'DETAIL'
   loadingDetail.value = true
   try {
     const res: any = await getRecordDetailApi(record.id)
     if (seq !== detailReqSeq || isUnmounted) return
     if (res?.code === 200 && res?.data) {
-      activeRecord.value = {
+      const merged = {
         ...record,
         ...res.data,
         access_type: res.data.access_type || record.access_type,
       }
+      activeRecord.value = merged
+      const tabId = `ps_detail_${record.id}`
+      openedRecordSnapshots.set(tabId, merged)
+      const pName = selectedPatient.value?.real_name || merged.patient_name || `患者#${merged.patient_id || ''}`
+      workspaceTabs.openSubTab({
+        id: tabId,
+        routeKey: PATIENT_SEARCH_ROUTE_KEY,
+        kind: 'EMERGENCY_DETAIL',
+        title: `急救病历 · ${pName}`,
+        tooltip: `急救全景病历 · ${pName} (${merged.record_no || ''})`,
+        onActivate: () => {
+          const snap = openedRecordSnapshots.get(tabId)
+          if (snap) activeRecord.value = snap
+          currentView.value = 'DETAIL'
+        },
+        onClose: () => {
+          openedRecordSnapshots.delete(tabId)
+          if (activeRecord.value?.id === record.id) {
+            currentView.value = 'SEARCH'
+          }
+        },
+      })
     } else {
-      detailDrawerVisible.value = false
+      currentView.value = 'SEARCH'
       ElMessage.error(res?.message || '获取实时核验病历详情失败')
     }
   } catch (err: any) {
     if (seq !== detailReqSeq || isUnmounted) return
-    detailDrawerVisible.value = false
+    currentView.value = 'SEARCH'
     if (!isErrorToastShown(err)) {
       ElMessage.error(err?.message || '病历详情权限核验失败，无法展示')
     }
@@ -1830,6 +1907,10 @@ function handleAdoptEmergencyTreatment(plan: unknown) {
 // 提交急救破窗绿色通道
 async function submitEmergencyAccess() {
   if (!selectedPatient.value) return
+  if (!emergencyForm.value.emergencyReason) {
+    ElMessage.warning('请先选择急危重症抢救原因分类')
+    return
+  }
   if (emergencyForm.value.description.trim().length < 15) {
     ElMessage.warning('请详细填写至少 15 个字的抢救指征与调阅依据')
     return
@@ -1862,8 +1943,53 @@ async function submitEmergencyAccess() {
 onMounted(() => {
   handleResize()
   window.addEventListener('resize', handleResize)
+  unregisterBaseHandler = workspaceTabs.registerBaseListHandler(PATIENT_SEARCH_ROUTE_KEY, () => {
+    currentView.value = 'SEARCH'
+  })
   void loadOrgDictionaries()
   fetchCandidatePatients()
+})
+
+onActivated(() => {
+  isViewActive.value = true
+  const qPatId = route.query.patient_id ? Number(route.query.patient_id) : 0
+  const qIdCard = route.query.id_card as string | undefined
+  if (qPatId && selectedPatient.value?.id !== qPatId) {
+    workspaceTabs.deactivateSubTabs(PATIENT_SEARCH_ROUTE_KEY)
+    currentView.value = 'SEARCH'
+    const match = candidatePatients.value.find((p: any) => p.id === qPatId)
+    if (match) {
+      void selectPatient(match)
+      return
+    }
+    void fetchCandidatePatients()
+    return
+  }
+  if (qIdCard && selectedPatient.value?.id_card !== qIdCard) {
+    workspaceTabs.deactivateSubTabs(PATIENT_SEARCH_ROUTE_KEY)
+    currentView.value = 'SEARCH'
+    const match = candidatePatients.value.find((p: any) => p.id_card === qIdCard)
+    if (match) {
+      void selectPatient(match)
+      return
+    }
+    void fetchCandidatePatients()
+    return
+  }
+  const activeId = workspaceTabs.getActiveSubTabId(PATIENT_SEARCH_ROUTE_KEY)
+  if (activeId) {
+    const snap = openedRecordSnapshots.get(activeId)
+    if (snap) {
+      activeRecord.value = snap
+      currentView.value = 'DETAIL'
+      return
+    }
+  }
+  currentView.value = 'SEARCH'
+})
+
+onDeactivated(() => {
+  isViewActive.value = false
 })
 
 onUnmounted(() => {
@@ -1874,6 +2000,10 @@ onUnmounted(() => {
     recordsAbortController.abort()
     recordsAbortController = null
   }
+  unregisterBaseHandler?.()
+  unregisterBaseHandler = null
+  workspaceTabs.clearRouteSubTabs(PATIENT_SEARCH_ROUTE_KEY)
+  openedRecordSnapshots.clear()
   window.removeEventListener('resize', handleResize)
 })
 </script>
@@ -1949,6 +2079,11 @@ onUnmounted(() => {
 .break-glass-dialog .legal-disclaimer-box .el-checkbox__input {
   margin-top: 3px !important;
   flex-shrink: 0 !important;
+}
+
+.break-glass-dialog .legal-disclaimer-box .el-checkbox__inner {
+  border-color: #64748b !important;
+  border-width: 1.5px !important;
 }
 
 .break-glass-dialog .legal-disclaimer-box .el-checkbox__label {

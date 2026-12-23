@@ -3,6 +3,7 @@ DELETE  /api/v1/authorizations/revoke-all
 DELETE  /api/v1/system/departments/:id
 GET     /api/v1/access/requests/pending
 GET     /api/v1/audit-logs
+GET     /api/v1/auth/account-requests
 GET     /api/v1/auth/captcha
 GET     /api/v1/auth/profile
 GET     /api/v1/authorizations
@@ -26,11 +27,13 @@ GET     /api/v1/supervisor/dashboard-stats
 GET     /api/v1/supervisor/emergency-events
 GET     /api/v1/supervisor/hospital-flow
 GET     /api/v1/supervisor/overview
+GET     /api/v1/system/account-requests
 GET     /api/v1/system/blockchain/status
 GET     /api/v1/system/departments
 GET     /api/v1/system/doctors
 GET     /api/v1/system/hospitals
 GET     /api/v1/system/users
+GET     /api/v1/system/users/:id/offboarding-summary
 GET     /api/v1/users
 GET     /api/v1/verification/:record_id
 PATCH   /api/v1/system/users/:id/status
@@ -50,6 +53,8 @@ POST    /api/v1/access/requests/batch-reject
 POST    /api/v1/access/requests/unlock-by-key
 POST    /api/v1/access/unlock-patient-key
 POST    /api/v1/ai/diagnostic-assist
+POST    /api/v1/auth/account-requests
+POST    /api/v1/auth/account-requests/:id/cancel
 POST    /api/v1/auth/avatar/upload
 POST    /api/v1/auth/login
 POST    /api/v1/auth/logout
@@ -71,10 +76,12 @@ POST    /api/v1/medical-records/upload
 POST    /api/v1/supervisor/emergency-events/:event_no/audit
 POST    /api/v1/supervisor/lift-doctor-restriction
 POST    /api/v1/supervisor/simulate-tamper/:record_id
+POST    /api/v1/system/account-requests/:id/review
 POST    /api/v1/system/departments
 POST    /api/v1/system/hospitals
 POST    /api/v1/system/users
 POST    /api/v1/system/users/:id/reset-password
+POST    /api/v1/system/users/:id/resign
 POST    /api/v1/system/users/:id/unlock
 POST    /api/v1/verification/:record_id
 POST    /api/v1/verification/restore/:record_id

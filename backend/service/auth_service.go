@@ -158,6 +158,12 @@ func (s *AuthService) LoginWithContext(username, password, clientIP, userAgent s
 	}
 
 	if user.Status == "DISABLED" {
+		blockReason := "停用账号尝试登录拦截"
+		errMsg := "该账号已被系统停用，请联系管理员"
+		if user.DeactivatedReason == "RESIGNED" {
+			blockReason = "离职注销账号尝试登录拦截"
+			errMsg = "该账号已办理离职注销，无法继续登录系统；历史医疗档案与链上存证已依法永久归档保留"
+		}
 		DefaultAuditService.LogDetailed(AuditEntry{
 			UserID:        user.ID,
 			OperationType: "LOGIN_BLOCKED",
@@ -168,11 +174,11 @@ func (s *AuthService) LoginWithContext(username, password, clientIP, userAgent s
 			RiskLevel:     "HIGH",
 			RiskScore:     80,
 			Source:        "WEB",
-			Reason:        "停用账号尝试登录拦截",
+			Reason:        blockReason,
 			IPAddress:     clientIP,
 			UserAgent:     userAgent,
 		})
-		return "", nil, errors.New("该账号已被系统停用，请联系管理员")
+		return "", nil, errors.New(errMsg)
 	}
 
 	// 检查账号防爆破临时锁定
@@ -441,12 +447,23 @@ func (s *AuthService) UpdateProfileWithContext(userID uint64, realName, phone, i
 		"updated_at": time.Now(),
 	}
 
-	if realName != "" {
-		updates["real_name"] = realName
-		u.RealName = realName
-	}
+	trimmedRealName := strings.TrimSpace(realName)
 	phone = strings.TrimSpace(phone)
 	idCard = strings.TrimSpace(idCard)
+
+	// 受控执业/监管角色禁止在个人中心直接篡改真实姓名或身份证号，必须走「实名信息变更工单」审批流
+	if isGovernedStaffRole(u.Role) {
+		if trimmedRealName != "" && trimmedRealName != strings.TrimSpace(u.RealName) {
+			return nil, errors.New("安全拦截：执业/监管账号修改真实姓名须提交「实名信息变更工单」，经管理员审核通过后生效")
+		}
+		if idCard != "" && idCard != strings.TrimSpace(u.IDCard) {
+			return nil, errors.New("安全拦截：执业/监管账号修改身份证号须提交「实名信息变更工单」，经管理员审核通过后生效")
+		}
+	} else if trimmedRealName != "" {
+		updates["real_name"] = trimmedRealName
+		u.RealName = trimmedRealName
+	}
+
 	if phone != "" {
 		if !reCNPhone.MatchString(phone) {
 			return nil, errors.New("手机号格式不正确，请输入合法的 11 位中国大陆手机号")

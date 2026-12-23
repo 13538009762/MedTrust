@@ -150,8 +150,8 @@ export interface RiskEvaluation {
 /** 风控终审三态 */
 export type RiskDecisionState = 'ALLOWED' | 'PENDING_CONFIRM' | 'REJECTED'
 
-/** 调阅通道：知情同意/现场密钥 或 危重急救破窗 */
-export type AccessChannel = 'CONSENT' | 'BREAK_GLASS'
+/** 调阅通道：现场密钥解锁 / 在线知情同意申请 / 危重急救破窗 */
+export type AccessChannel = 'PATIENT_KEY' | 'CONSENT' | 'BREAK_GLASS'
 
 /** 知情同意申请表单 */
 export interface ConsentFormState {
@@ -297,4 +297,152 @@ export interface AIDiagnosticReportMeta {
   analysis_summary?: string
   authorized_record_count?: number
   [key: string]: unknown
+}
+
+// ==================== 跨院 SOAP 辅助诊断结构化 DTO ====================
+
+export interface SOAPComplaintItem {
+  visit_date: string
+  hospital_name: string
+  department?: string
+  complaint: string
+  repeat_count?: number
+}
+
+export interface SOAPVitalItem {
+  label: string
+  value: string
+  status: 'NORMAL' | 'ELEVATED' | 'ABNORMAL' | string
+}
+
+export interface SOAPExamFinding {
+  item_name: string
+  conclusion: string
+  detail?: string
+  status: 'ABNORMAL' | 'WARNING' | 'NORMAL' | string
+}
+
+export interface SOAPDiagnosisItem {
+  diagnosis: string
+  hospitals: string[]
+  latest_date?: string
+  count?: number
+  is_critical?: boolean
+}
+
+export interface SOAPPlanGroup {
+  category: string
+  items: string[]
+}
+
+export interface SOAPSummaryDTO {
+  subjective: string
+  objective: string
+  assessment: string
+  plan: string
+  current_complaint?: string
+  present_illness?: string
+  subjective_items?: SOAPComplaintItem[]
+  total_record_count?: number
+  merged_duplicate_count?: number
+  vital_items?: SOAPVitalItem[]
+  objective_findings?: SOAPExamFinding[]
+  normal_exam_count?: number
+  assessment_items?: SOAPDiagnosisItem[]
+  plan_groups?: SOAPPlanGroup[]
+}
+
+export interface HiddenClueDTO {
+  clue_type: string
+  content: string
+  source_record_no: string
+  source_hospital: string
+}
+
+export interface SemanticContradictionDTO {
+  contradiction_type: string
+  description: string
+  involved_records: string[]
+  verification_advice: string
+}
+
+export interface TimelineCorrelationItem {
+  record_id: number
+  record_no: string
+  visit_date: string
+  days_ago: number
+  interval_from_prev: string
+  interval_days: number
+  hospital_name: string
+  department_name: string
+  chief_complaint: string
+  diagnosis: string
+  treatment_plan: string
+  exam_summary: string
+  evolution_status: string
+}
+
+export interface SymptomCorrelationDetail {
+  current_analysis: string
+  historical_linkage: string
+  progression_pattern: string
+  key_symptoms_track: string[]
+}
+
+export interface MedicationCorrelationDetail {
+  past_medications: string[]
+  drug_response_analysis: string
+  interactions_and_risks: string
+}
+
+export interface LabIndicatorItem {
+  item_name: string
+  history_value: string
+  conclusion?: string
+  status: 'ABNORMAL' | 'WARNING' | 'NORMAL' | string
+  clinical_alert: string
+}
+
+export interface LabCorrelationDetail {
+  abnormal_indicators: LabIndicatorItem[]
+  summary: string
+}
+
+export interface PrescriptionSuggestionItem {
+  category: string
+  drug_name: string
+  usage: string
+}
+
+export interface RecommendedTreatmentPlan {
+  prescriptions: PrescriptionSuggestionItem[]
+  treatment_plan_text: string
+  suggested_orders: string[]
+}
+
+export interface DiagnosticAssistResult {
+  patient_id: number
+  patient_name: string
+  patient_gender?: string
+  patient_age?: number
+  patient_no?: string
+  authorized_record_count: number
+  total_exam_order_count: number
+  analysis_summary: string
+  soap_summary?: SOAPSummaryDTO
+  hidden_allergy_clues?: HiddenClueDTO[]
+  semantic_contradictions?: SemanticContradictionDTO[]
+  post_verification_guard?: string
+  excluded_tampered_count?: number
+  excluded_tampered_records?: string[]
+  timeline_correlation?: TimelineCorrelationItem[]
+  symptom_correlation?: SymptomCorrelationDetail
+  medication_correlation?: MedicationCorrelationDetail
+  lab_correlation?: LabCorrelationDetail
+  predicted_diseases?: Array<Record<string, unknown>>
+  recommended_treatment?: RecommendedTreatmentPlan
+  clinical_warnings?: string[]
+  raw_prompt?: string
+  engine_mode?: 'EXTERNAL_API' | 'BUILTIN_KNOWLEDGE_ENGINE' | string
+  model_name?: string
 }

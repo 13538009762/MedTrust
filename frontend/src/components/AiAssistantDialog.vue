@@ -1,21 +1,6 @@
 <template>
   <div v-if="auth.user?.role !== 'technician'" class="ai-assistant-wrapper">
-    <!-- 悬浮触发微标按钮 -->
-    <button
-      type="button"
-      class="ai-float-badge"
-      :aria-expanded="visible"
-      aria-label="唤起 MedTrust 医疗数据受控检索助手"
-      title="MedTrust 受控 AI 智能检索助手"
-      @click="visible = !visible"
-    >
-      <span class="ai-float-icon-wrap" aria-hidden="true">
-        <el-icon :size="19" class="sparkle-icon"><Service /></el-icon>
-      </span>
-      <span class="badge-text">受控检索</span>
-    </button>
-
-    <!-- 弹窗式对话抽屉 / 面板 -->
+    <!-- 弹窗式对话抽屉 / 面板（由侧边栏「受控检索」按钮控制开关） -->
     <el-dialog
       v-model="visible"
       title="MedTrust 受控 AI 智能辅助查询"
@@ -165,11 +150,24 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import axios from 'axios'
-import { Service, CircleCheck, Loading, Connection } from '@element-plus/icons-vue'
+import { CircleCheck, Loading, Connection } from '@element-plus/icons-vue'
 import { aiChatApi } from '../api'
 import { useAuthStore } from '../stores/auth'
 
-const visible = ref(false)
+const props = withDefaults(defineProps<{
+  modelValue?: boolean
+}>(), {
+  modelValue: false,
+})
+
+const emit = defineEmits<{
+  (e: 'update:modelValue', value: boolean): void
+}>()
+
+const visible = computed({
+  get: () => props.modelValue,
+  set: (val: boolean) => emit('update:modelValue', val),
+})
 const inputMsg = ref('')
 const loading = ref(false)
 const msgContainer = ref<HTMLDivElement | null>(null)
@@ -207,7 +205,7 @@ const quickPrompts = computed<string[]>(() => {
     return [
       '今天有哪些高风险调阅事件？',
       '查看待审核的紧急访问事件',
-      '核验病历1的防篡改状态',
+      '核验最近一次归档病历的防篡改状态',
     ]
   }
   if (role === 'admin') {
@@ -218,7 +216,7 @@ const quickPrompts = computed<string[]>(() => {
   }
   return [
     '查询张三最近的检查记录',
-    '核验病历1的防篡改状态',
+    '核验最近一次门诊病历的防篡改状态',
     '查询本院近期接诊记录',
   ]
 })
@@ -375,50 +373,6 @@ function scrollToBottom() {
 </script>
 
 <style scoped>
-.ai-float-badge {
-  position: fixed;
-  right: 20px;
-  bottom: 18px;
-  z-index: 1999;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 15px 8px 10px;
-  font: inherit;
-  background: linear-gradient(135deg, #2f88ff 0%, #1668f3 100%);
-  color: #ffffff;
-  border-radius: 9999px;
-  box-shadow:
-    0 10px 26px -6px rgba(22, 104, 243, 0.52),
-    0 0 0 3px rgba(255, 255, 255, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.32);
-  cursor: pointer;
-  will-change: transform;
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
-}
-.ai-float-badge:hover {
-  transform: translate3d(0, -2px, 0);
-  box-shadow:
-    0 14px 30px -6px rgba(22, 104, 243, 0.62),
-    0 0 0 4px rgba(255, 255, 255, 0.9);
-}
-.ai-float-badge:active {
-  transform: translate3d(0, 0, 0) scale3d(0.97, 0.97, 1);
-}
-.ai-float-icon-wrap {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.18);
-}
-.badge-text {
-  font-weight: 650;
-  font-size: 13px;
-  letter-spacing: 0.2px;
-}
 .ai-safety-notice {
   display: flex;
   align-items: center;

@@ -28,6 +28,8 @@ export interface EncounterWorkflowCallbacks {
   setView: (view: 'LIST' | 'CREATE' | 'FINAL' | 'DETAIL') => void
   /** 提交成功后刷新列表 */
   refreshRecords: () => void
+  /** 初诊/直接确诊提交成功后回调，便于宿主视图关闭创建子标签 */
+  onCreateSubmitted?: () => void
   /** 终诊提交成功后回调，便于宿主视图关闭对应子标签与清理快照 */
   onFinalSubmitted?: (recordId: number) => void
 }
@@ -493,7 +495,7 @@ ${directForm.value.treatment_plan || '遵临床常规医嘱治疗'}
 ● 发病时间：${rec.onset_time || '近期'} | 持续时间：${rec.duration || '发作性'}
 
 【O - Objective 客观检查与测量】
-● 查体生命体征：${rec.vital_signs || '生命体征平稳'}
+● 查体生命体征：${rec.vital_signs || '未录入'}
 ● 辅助检查说明：${rec.need_exam ? `开立检查项目：${rec.exam_items}。医技回传报告：${rec.exam_result || '已核实'}` : '体征典型明确，经医师研判无需开展侵入性辅助检查。'}
 
 【A - Assessment 综合评估与确诊】
@@ -666,6 +668,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
           }
         ).catch(() => {})
         clearEncounterDraft()
+        callbacks.onCreateSubmitted?.()
         callbacks.setView('LIST')
         callbacks.refreshRecords()
       } else {
@@ -724,6 +727,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
           ElMessage.success('初诊就诊记录已建立完成！')
         }
         clearEncounterDraft()
+        callbacks.onCreateSubmitted?.()
         callbacks.setView('LIST')
         callbacks.refreshRecords()
       } else {

@@ -3,7 +3,7 @@
   <div>
     <div class="page-header">
       <div class="header-main-row">
-        <div>
+        <div class="header-title-block">
           <div class="header-badge-row">
             <el-button
               v-if="isFromEncounter || hasEncounterDraft"
@@ -28,15 +28,26 @@
             <el-tag :type="scopeMeta.tagType" effect="light" disable-transitions class="scope-header-tag">
               {{ scopeMeta.tag }}
             </el-tag>
+            <el-popover placement="bottom-start" :width="380" trigger="hover">
+              <template #reference>
+                <el-button size="small" link type="info" :icon="QuestionFilled" class="ml-1">
+                  规则说明
+                </el-button>
+              </template>
+              <div style="line-height: 1.55;">
+                <div class="font-bold text-slate-800 text-xs mb-1">{{ scopeMeta.alertTitle }}</div>
+                <div class="text-xs text-slate-600">{{ scopeMeta.alertText }}</div>
+              </div>
+            </el-popover>
           </div>
           <p class="page-sub">{{ scopeMeta.sub }}</p>
         </div>
         <div class="header-action-group">
+          <el-button :icon="Refresh" circle @click="$emit('refresh')" aria-label="刷新列表数据" title="刷新列表数据" />
           <el-button type="danger" plain @click="router.push('/doctor/patient-search')">
             <el-icon style="margin-right: 4px;"><FirstAidKit /></el-icon>
             患者全景与急救速查
           </el-button>
-          <el-button :icon="Refresh" circle @click="$emit('refresh')" aria-label="刷新列表数据" title="刷新列表数据" />
         </div>
       </div>
     </div>
@@ -101,27 +112,13 @@
       </template>
     </el-alert>
 
-    <!-- 业务规范与当前分支放行规则说明条 -->
-    <el-alert
-      :title="scopeMeta.alertTitle"
-      :type="scopeMeta.alertType"
-      :closable="false"
-      show-icon
-      class="mb-3 rule-alert"
-    >
-      <template #default>
-        <div class="rule-alert-content">
-          <span>{{ scopeMeta.alertText }}</span>
-        </div>
-      </template>
-    </el-alert>
   </div>
 </template>
 
 <script setup lang="ts">
 // WP-16: 检索页头/快捷调阅提示/草稿提示/业务规范说明条, 从 CrossQueryView 迁入
 import { useRouter } from 'vue-router'
-import { Refresh, ArrowLeft, DocumentChecked, FirstAidKit } from '@element-plus/icons-vue'
+import { Refresh, ArrowLeft, DocumentChecked, FirstAidKit, QuestionFilled } from '@element-plus/icons-vue'
 import type { CrossScopeMeta } from '@/composables/useCrossQueryScope'
 
 defineProps<{

@@ -24,7 +24,10 @@ type User struct {
 	PasswordChangedAtNs int64      `gorm:"default:0" json:"-"`
 	FailedLoginCount    int        `gorm:"default:0" json:"-"`
 	LockedUntil      *time.Time `json:"locked_until,omitempty"`
-	Status           string     `gorm:"size:20;default:'NORMAL'" json:"status"` // NORMAL, RESTRICTED, DISABLED
+	Status            string     `gorm:"size:20;default:'NORMAL'" json:"status"` // NORMAL, RESTRICTED, DISABLED
+	DeactivatedReason string     `gorm:"size:64;default:'';index" json:"deactivated_reason,omitempty"` // "", "RESIGNED", "ADMIN_DISABLED"
+	DeactivatedAt     *time.Time `json:"deactivated_at,omitempty"`
+	DeactivationNote  string     `gorm:"size:255;default:''" json:"deactivation_note,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 

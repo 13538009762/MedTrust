@@ -21,7 +21,7 @@ vi.mock('../auth', () => ({
   onAuthCleared: mockAuthCleared.onAuthCleared,
 }))
 
-import { useWorkspaceTabsStore, MAX_SUB_TABS } from '../workspaceTabs'
+import { useWorkspaceTabsStore, MAX_SUB_TABS, normalizeWorkspaceRouteKey } from '../workspaceTabs'
 
 describe('useWorkspaceTabsStore', () => {
   beforeEach(() => {
@@ -185,5 +185,140 @@ describe('useWorkspaceTabsStore', () => {
     expect(store2.activeSubTabId).toBeNull()
     expect(close2).toHaveBeenCalledTimes(1)
     expect(close1).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves per-route sub-tabs and independent active tab across sidebar switches', () => {
+    const store = useWorkspaceTabsStore()
+
+    store.setCurrentRouteKey('/doctor/records')
+    store.openSubTab({
+      id: 'dr_1',
+      routeKey: '/doctor/records',
+      kind: 'DETAIL',
+      title: '查看病历 · 张三',
+      onActivate: vi.fn(),
+    })
+    store.openSubTab({
+      id: 'dr_2',
+      routeKey: '/doctor/records',
+      kind: 'CREATE',
+      title: '初诊录入 · 林秀芝',
+      onActivate: vi.fn(),
+    })
+    expect(store.activeSubTabId).toBe('dr_2')
+
+    // 切换到其他侧边栏菜单并打开新记录
+    store.setCurrentRouteKey('/doctor/query/authorized')
+    expect(store.getSubTabsForRoute('/doctor/query/authorized')).toHaveLength(0)
+    expect(store.activeSubTabId).toBeNull()
+
+    store.openSubTab({
+      id: 'cq_auth_1',
+      routeKey: '/doctor/query/authorized',
+      kind: 'CROSS_DETAIL',
+      title: '跨院病历 · 李四',
+      onActivate: vi.fn(),
+    })
+    expect(store.activeSubTabId).toBe('cq_auth_1')
+
+    // 切回原侧边栏，保留的标签及激活状态完整恢复
+    store.setCurrentRouteKey('/doctor/records')
+    expect(store.getSubTabsForRoute('/doctor/records').map((t) => t.id)).toEqual(['dr_1', 'dr_2'])
+    expect(store.activeSubTabId).toBe('dr_2')
+
+    // 再次切回跨院已授权侧边栏，记录再次出现
+    store.setCurrentRouteKey('/doctor/query/authorized')
+    expect(store.getSubTabsForRoute('/doctor/query/authorized').map((t) => t.id)).toEqual(['cq_auth_1'])
+    expect(store.activeSubTabId).toBe('cq_auth_1')
+  })
+
+  it('enforces MAX_SUB_TABS per route without evicting other sidebar routes', () => {
+    const store = useWorkspaceTabsStore()
+    const recordsClose = vi.fn()
+
+    store.openSubTab({
+      id: 'dr_keep',
+      routeKey: '/doctor/records',
+      kind: 'DETAIL',
+      title: '保留病历 · 张三',
+      onActivate: vi.fn(),
+      onClose: recordsClose,
+    })
+
+    for (let i = 1; i <= MAX_SUB_TABS + 2; i++) {
+      store.openSubTab({
+        id: `cq_auth_${i}`,
+        routeKey: '/doctor/query/authorized',
+        kind: 'CROSS_DETAIL',
+        title: `跨院病历 · 患者${i}`,
+        onActivate: vi.fn(),
+      })
+    }
+
+    expect(store.getSubTabsForRoute('/doctor/query/authorized')).toHaveLength(MAX_SUB_TABS)
+    expect(store.getSubTabsForRoute('/doctor/records').map((t) => t.id)).toEqual(['dr_keep'])
+    expect(recordsClose).not.toHaveBeenCalled()
+    expect(store.getActiveSubTabId('/doctor/records')).toBe('dr_keep')
+  })
+
+  it('normalizes legacy route aliases and isolates cross-query scopes', () => {
+    expect(normalizeWorkspaceRouteKey('/doctor/cross-query')).toBe('/doctor/query/all')
+    expect(normalizeWorkspaceRouteKey('/doctor/query')).toBe('/doctor/query/all')
+    expect(normalizeWorkspaceRouteKey('/doctor/query/same')).toBe('/doctor/query/local')
+    expect(normalizeWorkspaceRouteKey('/doctor/query/authorized')).toBe('/doctor/query/authorized')
+    expect(normalizeWorkspaceRouteKey('/doctor/query/local')).toBe('/doctor/query/local')
+    expect(normalizeWorkspaceRouteKey('/doctor/records')).toBe('/doctor/records')
+
+    const store = useWorkspaceTabsStore()
+    store.openSubTab({
+      id: 'auth_tab',
+      routeKey: '/doctor/query/authorized',
+      kind: 'CROSS_DETAIL',
+      title: '已授权 · 张三',
+      onActivate: vi.fn(),
+    })
+    store.openSubTab({
+      id: 'local_tab',
+      routeKey: '/doctor/query/same',
+      kind: 'CROSS_DETAIL',
+      title: '本院 · 王五',
+      onActivate: vi.fn(),
+    })
+
+    expect(store.getSubTabsForRoute('/doctor/query/authorized').map((t) => t.id)).toEqual(['auth_tab'])
+    expect(store.getSubTabsForRoute('/doctor/query/local').map((t) => t.id)).toEqual(['local_tab'])
+    expect(store.getActiveSubTabId('/doctor/query/authorized')).toBe('auth_tab')
+    expect(store.getActiveSubTabId('/doctor/query/local')).toBe('local_tab')
+  })
+
+  it('scopes closeAllSubTabs and deactivateSubTabs strictly to the target route', () => {
+    const store = useWorkspaceTabsStore()
+    const onAuthReturn = vi.fn()
+    store.registerBaseListHandler('/doctor/query/authorized', onAuthReturn)
+
+    store.openSubTab({
+      id: 'dr_1',
+      routeKey: '/doctor/records',
+      kind: 'DETAIL',
+      title: '病历1',
+      onActivate: vi.fn(),
+    })
+    store.openSubTab({
+      id: 'auth_1',
+      routeKey: '/doctor/query/authorized',
+      kind: 'CROSS_DETAIL',
+      title: '已授权1',
+      onActivate: vi.fn(),
+    })
+
+    store.deactivateSubTabs('/doctor/records')
+    expect(store.getActiveSubTabId('/doctor/records')).toBeNull()
+    expect(store.getActiveSubTabId('/doctor/query/authorized')).toBe('auth_1')
+
+    store.closeAllSubTabs('/doctor/records')
+    expect(store.getSubTabsForRoute('/doctor/records')).toHaveLength(0)
+    expect(store.getSubTabsForRoute('/doctor/query/authorized').map((t) => t.id)).toEqual(['auth_1'])
+    expect(store.getActiveSubTabId('/doctor/query/authorized')).toBe('auth_1')
+    expect(onAuthReturn).not.toHaveBeenCalled()
   })
 })

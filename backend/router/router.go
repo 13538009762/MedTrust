@@ -47,6 +47,9 @@ func SetupRouter() *gin.Engine {
 			authGroup.POST("/auth/avatar/upload", controller.DefaultAuthController.UploadAvatar)
 			authGroup.PUT("/auth/password", middleware.RateLimitMiddleware(10, time.Minute), controller.DefaultAuthController.ChangePassword)
 			authGroup.PUT("/auth/medical-key", middleware.RequireRoles("patient"), middleware.RateLimitMiddleware(10, time.Minute), controller.DefaultAuthController.ChangeMedicalKey)
+			authGroup.GET("/auth/account-requests", middleware.RequireRoles("doctor", "technician", "supervisor"), controller.DefaultAccountGovernanceController.ListMyRequests)
+			authGroup.POST("/auth/account-requests", middleware.RequireRoles("doctor", "technician", "supervisor"), middleware.RateLimitMiddleware(15, time.Minute), controller.DefaultAccountGovernanceController.SubmitMyRequest)
+			authGroup.POST("/auth/account-requests/:id/cancel", middleware.RequireRoles("doctor", "technician", "supervisor"), controller.DefaultAccountGovernanceController.CancelMyRequest)
 
 			// 附件与影像查阅/下载 (受 JWT 登录鉴权与访问控制引擎保护)
 			authGroup.GET("/medical-files/:id/view", controller.DefaultMedicalController.ViewMedicalFile)
@@ -133,6 +136,10 @@ func SetupRouter() *gin.Engine {
 			authGroup.PUT("/system/users/:id", middleware.RequireRoles("admin"), middleware.RateLimitMiddleware(30, time.Minute), controller.DefaultSystemController.UpdateUser)
 			authGroup.POST("/system/users/:id/reset-password", middleware.RequireRoles("admin"), middleware.RateLimitMiddleware(20, time.Minute), controller.DefaultSystemController.ResetUserPassword)
 			authGroup.POST("/system/users/:id/unlock", middleware.RequireRoles("admin"), middleware.RateLimitMiddleware(20, time.Minute), controller.DefaultSystemController.UnlockUser)
+			authGroup.GET("/system/users/:id/offboarding-summary", middleware.RequireRoles("admin"), controller.DefaultAccountGovernanceController.GetOffboardingSummary)
+			authGroup.POST("/system/users/:id/resign", middleware.RequireRoles("admin"), middleware.RateLimitMiddleware(20, time.Minute), controller.DefaultAccountGovernanceController.ResignUser)
+			authGroup.GET("/system/account-requests", middleware.RequireRoles("admin"), controller.DefaultAccountGovernanceController.ListAllRequests)
+			authGroup.POST("/system/account-requests/:id/review", middleware.RequireRoles("admin"), middleware.RateLimitMiddleware(30, time.Minute), controller.DefaultAccountGovernanceController.ReviewRequest)
 			authGroup.GET("/system/hospitals", middleware.RequireRoles("admin", "supervisor", "doctor", "technician", "patient"), controller.DefaultSystemController.ListHospitals)
 			authGroup.GET("/system/departments", middleware.RequireRoles("admin", "supervisor", "doctor", "technician", "patient"), controller.DefaultSystemController.ListDepartments)
 			// 医生目录：所有角色均需（患者授权选医生、监管解除限制、医生互查），

@@ -13,7 +13,7 @@
     <el-card shadow="hover" class="box-card">
       <div class="mb-3 flex items-center gap-2 flex-wrap">
         <el-radio-group v-model="resultFilter" size="small">
-          <el-radio-button value="ALL">全部记录 ({{ logs.length }})</el-radio-button>
+          <el-radio-button value="ALL">全部记录 ({{ visibleBaseLogs.length }})</el-radio-button>
           <el-radio-button value="SUCCESS">正常放行 ({{ successCount }})</el-radio-button>
           <el-radio-button value="INTERCEPTED">拦截告警 ({{ interceptedCount }})</el-radio-button>
         </el-radio-group>
@@ -24,6 +24,9 @@
           placeholder="搜索操作类型、单号、原因..."
           style="width: 240px;"
         />
+        <el-checkbox v-model="hideSelfListQuery" size="small">
+          隐藏本人常规列表查询<span v-if="hiddenSelfListCount > 0" class="text-slate-400">（已折叠 {{ hiddenSelfListCount }} 条）</span>
+        </el-checkbox>
       </div>
 
       <el-alert
@@ -56,7 +59,7 @@
         <el-table-column prop="operation_type" label="操作类型" width="180">
           <template #default="{ row }">
             <el-tag size="small" effect="light" :type="isBreakGlassOp(row.operation_type) ? 'danger' : 'info'">
-              {{ row.operation_type || '-' }}
+              {{ formatPatientAuditOperation(row.operation_type) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -64,9 +67,9 @@
           <template #default="{ row }">
             <el-tag
               size="small"
-              :type="row.result === 'SUCCESS' ? 'success' : (row.result === 'INTERCEPTED' ? 'danger' : 'warning')"
+              :type="isAuditAllowedResult(row.result) ? 'success' : (isAuditInterceptedResult(row.result) ? 'danger' : 'warning')"
             >
-              {{ formatResult(row.result) }}
+              {{ formatPatientAuditResult(row.result) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -77,13 +80,13 @@
               :type="row.risk_level === 'HIGH' || row.risk_level === 'CRITICAL' ? 'danger' : (row.risk_level === 'MEDIUM' ? 'warning' : 'success')"
               effect="plain"
             >
-              {{ row.risk_level || 'LOW' }}
+              {{ formatAuditRiskLevel(row.risk_level) }}
             </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="目标对象 / 说明" min-width="220">
           <template #default="{ row }">
-            <div class="text-xs font-mono text-slate-700">{{ row.target_type || '-' }} / {{ row.target_id || '-' }}</div>
+            <div class="text-xs text-slate-700">{{ formatPatientAuditTarget(row.target_type, row.target_id) }}</div>
             <div v-if="row.reason" class="text-xs text-slate-500 mt-0.5">{{ row.reason }}</div>
           </template>
         </el-table-column>
@@ -95,26 +98,77 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { listAuditLogsApi } from '../../api'
+import { useAuthStore } from '../../stores/auth'
+import {
+  isAuditAllowedResult,
+  isAuditInterceptedResult,
+  formatPatientAuditResult,
+  formatPatientAuditOperation,
+  formatAuditRiskLevel,
+  formatPatientAuditTarget,
+  isSelfRoutineListQuery,
+} from '@/utils/clinicalSafetyHelpers'
 
-const logs = ref<any[]>([])
+interface PatientAuditLogRow {
+  id?: number
+  created_at?: string
+  operator_name?: string
+  user_name?: string
+  user_id?: number
+  hospital_name?: string
+  hospital_id?: number
+  operation_type?: string
+  result?: string
+  risk_level?: string
+  target_type?: string
+  target_id?: string | number
+  reason?: string
+}
+
+interface AuditLogApiEnvelope {
+  code?: number
+  message?: string
+  data?: PatientAuditLogRow[] | { list?: PatientAuditLogRow[] }
+}
+
+const auth = useAuthStore()
+const logs = ref<PatientAuditLogRow[]>([])
 const loading = ref(false)
 const loadError = ref('')
 const resultFilter = ref<'ALL' | 'SUCCESS' | 'INTERCEPTED'>('ALL')
 const keyword = ref('')
+const hideSelfListQuery = ref(true)
 
-const successCount = computed(() => logs.value.filter(l => l.result === 'SUCCESS').length)
-const interceptedCount = computed(() => logs.value.filter(l => l.result === 'INTERCEPTED').length)
+const hiddenSelfListCount = computed(() =>
+  logs.value.filter((l) => isSelfRoutineListQuery(l, auth.user?.id, auth.user?.real_name)).length,
+)
+
+const visibleBaseLogs = computed(() => {
+  if (!hideSelfListQuery.value) return logs.value
+  return logs.value.filter((l) => !isSelfRoutineListQuery(l, auth.user?.id, auth.user?.real_name))
+})
+
+const successCount = computed(() =>
+  visibleBaseLogs.value.filter((l) => isAuditAllowedResult(l.result)).length,
+)
+const interceptedCount = computed(() =>
+  visibleBaseLogs.value.filter((l) => isAuditInterceptedResult(l.result)).length,
+)
 
 const filteredLogs = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return logs.value.filter((l) => {
-    if (resultFilter.value === 'SUCCESS' && l.result !== 'SUCCESS') return false
-    if (resultFilter.value === 'INTERCEPTED' && l.result !== 'INTERCEPTED') return false
+  return visibleBaseLogs.value.filter((l) => {
+    if (resultFilter.value === 'SUCCESS' && !isAuditAllowedResult(l.result)) return false
+    if (resultFilter.value === 'INTERCEPTED' && !isAuditInterceptedResult(l.result)) return false
     if (!kw) return true
     const haystack = [
       l.operation_type,
+      formatPatientAuditOperation(l.operation_type),
       l.target_type,
-      l.target_id,
+      l.target_id !== undefined ? String(l.target_id) : '',
+      formatPatientAuditTarget(l.target_type, l.target_id),
+      l.risk_level,
+      formatAuditRiskLevel(l.risk_level),
       l.reason,
       l.operator_name,
       l.user_name,
@@ -128,14 +182,14 @@ async function loadLogs() {
   loading.value = true
   loadError.value = ''
   try {
-    const res: any = await listAuditLogsApi()
+    const res = (await listAuditLogsApi()) as AuditLogApiEnvelope
     if (res?.code === 200) {
       logs.value = Array.isArray(res.data) ? res.data : (res.data?.list || [])
     } else {
       loadError.value = res?.message || '获取访问审计记录失败'
     }
-  } catch (err: any) {
-    loadError.value = err?.message || '网络连接异常，暂时无法加载访问审计轨迹'
+  } catch (err: unknown) {
+    loadError.value = err instanceof Error ? err.message : '网络连接异常，暂时无法加载访问审计轨迹'
   } finally {
     loading.value = false
   }
@@ -149,13 +203,6 @@ function formatTime(raw?: string): string {
 function isBreakGlassOp(op?: string): boolean {
   const s = String(op || '').toUpperCase()
   return s.includes('BREAK_GLASS') || s.includes('EMERGENCY')
-}
-
-function formatResult(result?: string): string {
-  if (result === 'SUCCESS') return '已放行'
-  if (result === 'INTERCEPTED') return '已拦截'
-  if (result === 'PENDING_CHAIN_ANCHOR') return '存证补偿中'
-  return result || '-'
 }
 
 onMounted(() => {

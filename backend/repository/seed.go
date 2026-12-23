@@ -68,15 +68,15 @@ func SeedInitialData(db *gorm.DB) {
 	// 标准测试账号清单 (updatev1.txt 第九节 + ADM-06 院科一致性修正)
 	seedUsers := []model.User{
 		// doc_li: 李医生，第一人民医院-心血管内科，主任医师，NORMAL
-		{UserNo: "DOC_LI_001", Username: "doc_li", PasswordHash: hashStr, RealName: "李建国医生", Role: "doctor", HospitalID: 1, DepartmentID: 2, Title: "主任医师", Phone: "13800000001", Status: "NORMAL"},
+		{UserNo: "DOC_LI_001", Username: "doc_li", PasswordHash: hashStr, RealName: "李建国", Role: "doctor", HospitalID: 1, DepartmentID: 2, Title: "主任医师", Phone: "13800000001", Status: "NORMAL"},
 		// doc_wang: 王医生，省立中心医院-心血管内科，主治医师，NORMAL
-		{UserNo: "DOC_WANG_001", Username: "doc_wang", PasswordHash: hashStr, RealName: "王明德医生", Role: "doctor", HospitalID: 2, DepartmentID: 21, Title: "主治医师", Phone: "13800000002", Status: "NORMAL"},
+		{UserNo: "DOC_WANG_001", Username: "doc_wang", PasswordHash: hashStr, RealName: "王明德", Role: "doctor", HospitalID: 2, DepartmentID: 21, Title: "主治医师", Phone: "13800000002", Status: "NORMAL"},
 		// doc_chen: 陈医生，省立中心医院-急救中心，主治医师，NORMAL
-		{UserNo: "DOC_CHEN_001", Username: "doc_chen", PasswordHash: hashStr, RealName: "陈建明医生", Role: "doctor", HospitalID: 2, DepartmentID: 6, Title: "主治医师", Phone: "13800000003", Status: "NORMAL"},
+		{UserNo: "DOC_CHEN_001", Username: "doc_chen", PasswordHash: hashStr, RealName: "陈建明", Role: "doctor", HospitalID: 2, DepartmentID: 6, Title: "主治医师", Phone: "13800000003", Status: "NORMAL"},
 		// pat_zhang: 患者张三，user_no=PAT_001
 		{UserNo: "PAT_001", Username: "pat_zhang", PasswordHash: hashStr, RealName: "张三", Role: "patient", HospitalID: 0, DepartmentID: 0, Title: "患者", Phone: "13900000001", IDCard: "110101198805122315", Status: "NORMAL"},
 		// sup_zhao: 监管员赵主任，卫健委监管端
-		{UserNo: "SUP_ZHAO_001", Username: "sup_zhao", PasswordHash: hashStr, RealName: "赵主任", Role: "supervisor", HospitalID: 0, DepartmentID: 0, Title: "监管主任", Phone: "13600000001", Status: "NORMAL"},
+		{UserNo: "SUP_ZHAO_001", Username: "sup_zhao", PasswordHash: hashStr, RealName: "赵明远", Role: "supervisor", HospitalID: 0, DepartmentID: 0, Title: "监管主任", Phone: "13600000001", Status: "NORMAL"},
 		// admin: 系统管理员 (非临床角色不绑定院科)
 		{UserNo: "ADM_001", Username: "admin", PasswordHash: hashStr, RealName: "系统管理员", Role: "admin", HospitalID: 0, DepartmentID: 0, Title: "技术主管", Phone: "13700000001", Status: "NORMAL"},
 	}
@@ -154,6 +154,40 @@ func SeedInitialData(db *gorm.DB) {
 	db.Model(&model.User{}).
 		Where("role = ? AND LOWER(TRIM(username)) LIKE ? ESCAPE '!'", "doctor", "tech!_%").
 		Update("role", "technician")
+
+	// 6. 幂等清洗：移除预设账号 real_name 中混入的职业/职称/院科后缀，仅在精确匹配旧名时更新，不覆盖用户手动修改过的姓名
+	legacyNameFixes := []struct {
+		Username   string
+		LegacyName string
+		CleanName  string
+	}{
+		{"doc_a", "李建国医生", "李建国"},
+		{"doc_li", "李建国医生", "李建国"},
+		{"doc_a2", "张伟林医生", "张伟林"},
+		{"doc_a3", "刘晓敏医生", "刘晓敏"},
+		{"doc_b", "王明德医生", "王明德"},
+		{"doc_wang", "王明德医生", "王明德"},
+		{"doc_chen", "陈建明医生", "陈建明"},
+		{"doc_b2", "赵国良医生", "赵国良"},
+		{"doc_b3", "孙雅琴医生", "孙雅琴"},
+		{"doc_b4", "马建军医生", "马建军"},
+		{"doc_c", "陈晓华医生", "陈晓华"},
+		{"doc_c2", "周德成医生", "周德成"},
+		{"doc_c3", "吴秀兰医生", "吴秀兰"},
+		{"doc_c4", "郑天明医生", "郑天明"},
+		{"tech_lab_a", "李主管 (第一医院·检验科)", "李志强"},
+		{"tech_pacs_a", "王医生 (第一医院·影像中心)", "王志明"},
+		{"tech_lab_b", "刘主管 (省立二院·检验科)", "刘海峰"},
+		{"tech_pacs_b", "赵医生 (省立二院·影像中心)", "赵文博"},
+		{"tech_lab_c", "孙主管 (协和三院·检验科)", "孙晓东"},
+		{"tech_pacs_c", "钱医生 (协和三院·影像中心)", "钱思远"},
+		{"sup_zhao", "赵主任", "赵明远"},
+	}
+	for _, fix := range legacyNameFixes {
+		db.Model(&model.User{}).
+			Where("username = ? AND real_name = ?", fix.Username, fix.LegacyName).
+			Update("real_name", fix.CleanName)
+	}
 
 	// 主动迁移：扫描 users 表中所有长度小于 32 的明文 medical_key，自动哈希加密并清空明文
 	var plainKeyUsers []model.User

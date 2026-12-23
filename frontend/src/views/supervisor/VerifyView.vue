@@ -23,7 +23,7 @@
           <el-option
             v-for="r in records"
             :key="r.id"
-            :label="`${r.record_no} - 患者: ${r.patient_name} (${r.hospital_name})`"
+            :label="`${r.record_no} - 患者: ${r.patient_name || '已脱敏档案'} (${r.hospital_name || '未知机构'})`"
             :value="r.id"
           />
         </el-select>
@@ -292,11 +292,14 @@ async function copyRawJSON() {
   }
 }
 
+let remoteSearchSeq = 0
+
 async function searchRecordsRemote(query: string) {
+  const seq = ++remoteSearchSeq
   searchingRecords.value = true
   try {
     const res: any = await listRecordsApi({ keyword: query.trim(), page: 1, page_size: 50 })
-    if (isUnmounted) return
+    if (isUnmounted || seq !== remoteSearchSeq) return
     if (res.code === 200 && Array.isArray(res.data)) {
       const current = selectedRecord.value
       const next = [...res.data]
@@ -306,9 +309,12 @@ async function searchRecordsRemote(query: string) {
       records.value = next
     }
   } catch (err) {
+    if (seq !== remoteSearchSeq) return
     console.error(err)
   } finally {
-    searchingRecords.value = false
+    if (seq === remoteSearchSeq) {
+      searchingRecords.value = false
+    }
   }
 }
 

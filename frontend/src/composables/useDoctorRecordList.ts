@@ -190,7 +190,7 @@ export function useDoctorRecordList() {
           cloned.patient_name = formatPatientName(cloned)
         }
         if (!cloned.doctor_name) {
-          cloned.doctor_name = '李建国医生'
+          cloned.doctor_name = '未知医师'
         }
         if (cloned.status === '已接诊' || cloned.status === '已归档存证') {
           cloned.status = 'COMPLETED'

@@ -11,9 +11,9 @@
       <div class="filter-row flex-wrap">
         <el-input
           v-model="searchKeyword"
-          placeholder="搜索操作主体、目标编号、原因或日志 UUID..."
+          placeholder="搜索主体、目标编号、原因或 UUID..."
           clearable
-          style="width: min(280px, 100%);"
+          style="width: min(310px, 100%);"
           @clear="handleSearchNow"
           @keyup.enter="handleSearchNow"
         />
@@ -36,6 +36,11 @@
           <el-option label="模拟篡改演练 (TAMPER_ATTACK)" value="TAMPER_ATTACK" />
           <el-option label="篡改数据恢复 (TAMPER_RESTORE)" value="TAMPER_RESTORE" />
           <el-option label="安全登录认证 (LOGIN)" value="LOGIN" />
+          <el-option label="安全退出登录 (LOGOUT)" value="LOGOUT" />
+          <el-option label="查询病历列表 (LIST_RECORDS)" value="LIST_RECORDS" />
+          <el-option label="密钥解锁授权 (KEY_UNLOCK_SUCCESS)" value="KEY_UNLOCK_SUCCESS" />
+          <el-option label="跨院调阅预检 (ACCESS_PRECHECK)" value="ACCESS_PRECHECK" />
+          <el-option label="权限网关评估 (ACCESS_EVALUATE)" value="ACCESS_EVALUATE" />
         </el-select>
         <el-select v-model="filterRisk" placeholder="风险等级" clearable style="width: 150px;" @change="handleFilterChange">
           <el-option label="全部风险" value="" />
@@ -47,23 +52,23 @@
       </div>
 
       <el-table :data="logs" v-loading="loading" stripe style="width: 100%" empty-text="当前筛选条件下暂无审计日志">
-        <el-table-column prop="log_id" label="日志追踪 UUID" width="180">
+        <el-table-column label="日志 UUID / 时间" width="188">
           <template #default="{ row }">
-            <HashCapsule :value="row.log_id" :prefix-len="8" :suffix-len="6" label="日志 UUID" />
+            <div style="white-space: nowrap;">
+              <HashCapsule :value="row.log_id" :prefix-len="8" :suffix-len="6" label="日志 UUID" />
+            </div>
+            <div class="mono text-xs text-slate-500 mt-0.5" style="white-space: nowrap;">
+              {{ row.created_at ? row.created_at.substring(0, 19).replace('T', ' ') : '' }}
+            </div>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" label="操作时间戳" width="170">
-          <template #default="{ row }">
-            {{ row.created_at ? row.created_at.substring(0, 19).replace('T', ' ') : '' }}
-          </template>
-        </el-table-column>
-        <el-table-column prop="user_name" label="操作主体" width="120" />
-        <el-table-column prop="operation_type" label="操作类型" width="160">
+        <el-table-column prop="user_name" label="操作主体" width="96" show-overflow-tooltip />
+        <el-table-column prop="operation_type" label="操作类型" width="132">
           <template #default="{ row }">
             <el-tag size="small" :type="getOpTagType(row.operation_type)">{{ formatOpType(row.operation_type) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="target_id" label="目标编号" width="165">
+        <el-table-column prop="target_id" label="目标编号" width="140" show-overflow-tooltip>
           <template #default="{ row }">
             <el-button
               v-if="canJumpVerify(row)"
@@ -78,23 +83,25 @@
             <span v-else class="mono">{{ row.target_id || '-' }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="result" label="执行结果" width="130">
+        <el-table-column prop="result" label="执行结果" width="92">
           <template #default="{ row }">
             <el-tag size="small" :type="getResultTagType(row.result)">
               {{ formatResultText(row.result) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="risk_level" label="风险评分评级" width="120">
+        <el-table-column prop="risk_level" label="风险评级" width="84">
           <template #default="{ row }">
             <el-tag size="small" :type="row.risk_level === 'LOW' ? 'success' : (row.risk_level === 'MEDIUM' ? 'warning' : 'danger')">
               {{ formatRiskText(row.risk_level) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="fabric_tx_id" label="Fabric 存证 TxID" min-width="200">
+        <el-table-column prop="fabric_tx_id" label="Fabric 存证 TxID" min-width="168">
           <template #default="{ row }">
-            <HashCapsule :value="row.fabric_tx_id" :prefix-len="8" :suffix-len="6" label="Fabric TxID" />
+            <div style="white-space: nowrap;">
+              <HashCapsule :value="row.fabric_tx_id" :prefix-len="8" :suffix-len="6" label="Fabric TxID" />
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -108,7 +115,7 @@
           layout="total, sizes, prev, pager, next"
           :total="totalCount"
           background
-          small
+          size="small"
           @current-change="loadLogs"
           @size-change="handleFilterChange"
         />
@@ -121,6 +128,7 @@
 import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import HashCapsule from '@/components/common/HashCapsule.vue'
+import { formatSupervisorAuditOp, formatSupervisorAuditResult } from '@/utils/tableDisplayHelpers'
 import { listAuditLogsApi } from '../../api'
 
 const router = useRouter()
@@ -133,6 +141,7 @@ const filterRisk = ref('')
 const currentPage = ref(1)
 const pageSize = ref(15)
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let loadSeq = 0
 
 watch(searchKeyword, () => {
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
@@ -190,20 +199,7 @@ function getResultTagType(res?: string): 'success' | 'warning' | 'danger' | 'inf
 }
 
 function formatResultText(res?: string): string {
-  const map: Record<string, string> = {
-    SUCCESS: '成功',
-    ALLOWED: '已放行',
-    COMPLETED: '已完成',
-    PENDING: '处理中',
-    PENDING_CHAIN_ANCHOR: '待链上补偿',
-    PARTIAL: '部分完成',
-    DEIDENTIFIED_PRECAUTION: '脱敏防护放行',
-    INTERCEPTED: '安全拦截',
-    DENIED: '已拦截',
-    FAILED: '失败',
-    REJECTED: '已驳回',
-  }
-  return map[res || ''] || res || '-'
+  return formatSupervisorAuditResult(res)
 }
 
 function formatRiskText(level?: string): string {
@@ -225,34 +221,11 @@ function getOpTagType(op?: string): 'success' | 'warning' | 'danger' | 'info' | 
 }
 
 function formatOpType(op?: string): string {
-  const map: Record<string, string> = {
-    CREATE_ENCOUNTER: '初诊建档',
-    PROCESS_EXAM_ORDER: '医技接单',
-    COMPLETE_EXAM_ORDER: '检查回传',
-    COMPLETE_ENCOUNTER: '终诊归档',
-    UPLOAD: '病历直传上链',
-    AUTHORIZE: '患者主动授权',
-    APPROVE_CONSENT: '患者批准调阅',
-    REVOKE: '撤销授权',
-    REVOKE_ALL_AUTH: '批量撤销授权',
-    SET_RECORD_VISIBILITY: '单份隐私策略',
-    KEY_UNLOCK_SUCCESS: '密钥解锁授权',
-    ACCESS: '跨院调阅',
-    BREAK_GLASS: '紧急破窗调阅',
-    EMERGENCY_REOPENED: '异议自动重开',
-    VERIFY: '防篡改核验',
-    VERIFY_RECORD: '防篡改核验',
-    TAMPER_ATTACK: '模拟篡改演练',
-    TAMPER_RESTORE: '篡改数据恢复',
-    AUDIT_CLOSE: '监管合规裁决',
-    UNRESTRICT_DOCTOR: '解除执业限制',
-    FEEDBACK: '患者异议申诉',
-    LOGIN: '身份认证登录',
-  }
-  return map[op || ''] || op || '-'
+  return formatSupervisorAuditOp(op)
 }
 
 async function loadLogs() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const res: any = await listAuditLogsApi({
@@ -262,6 +235,7 @@ async function loadLogs() {
       page: currentPage.value,
       page_size: pageSize.value,
     })
+    if (seq !== loadSeq) return
     if (res.code === 200) {
       if (res.data && Array.isArray(res.data.list)) {
         logs.value = res.data.list
@@ -275,7 +249,9 @@ async function loadLogs() {
       }
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 </script>

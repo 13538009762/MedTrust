@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,5 +133,21 @@ func TestCaptchaDistributedSETNXReplayProtection(t *testing.T) {
 
 	if ok, _ := VerifyCaptcha(res.CaptchaToken, ans); ok {
 		t.Fatalf("Node B must reject replayed token via distributed SETNX")
+	}
+}
+
+func TestGenerateCaptcha_SingleDigitRange(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		_, ansStr, err := generateCaptchaWithAnswer()
+		if err != nil {
+			t.Fatalf("generateCaptchaWithAnswer failed: %v", err)
+		}
+		ans, err := strconv.Atoi(ansStr)
+		if err != nil {
+			t.Fatalf("expected numeric answer, got %q: %v", ansStr, err)
+		}
+		if ans < 0 || ans > 18 {
+			t.Fatalf("expected single-digit math answer in [0, 18], got %d", ans)
+		}
 	}
 }

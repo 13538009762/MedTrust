@@ -55,10 +55,13 @@
       <!-- 存证规范与安全防护状态栏 -->
       <div class="emr-action-bar no-print">
         <div class="emr-tip-tag">
-          <el-tag v-if="record?.is_tampered" type="danger" effect="dark" class="action-tag tamper-tag-glow">
-            底层数据已被篡改 · 链上存证核验失败 (不可采信)
+          <el-tag
+            :type="certBadge.pdfBannerType"
+            effect="dark"
+            :class="['action-tag', { 'tamper-tag-glow': record?.is_tampered }]"
+          >
+            {{ certBadge.pdfBannerLabel }}
           </el-tag>
-          <el-tag v-else type="success" effect="dark" class="action-tag">密文解密验证通过</el-tag>
           <el-tag type="info" class="action-tag">国家卫健委《电子病历应用规范》甲级存证标准</el-tag>
         </div>
         <div v-if="record?.infection_alert?.has_risk" class="emr-infection-slot">
@@ -138,7 +141,7 @@
 
           <div class="soap-block">
             <div class="soap-title">【O - Objective 客观检查与测量】</div>
-            <div class="soap-row"><strong>● 基础生命体征：</strong><span class="vitals-highlight">{{ record.vital_signs || '生命体征平稳' }}</span></div>
+            <div class="soap-row"><strong>● 基础生命体征：</strong><span :class="record.vital_signs ? 'vitals-highlight' : 'text-slate-500'">{{ record.vital_signs || '未录入（待现场实测）' }}</span></div>
             <div class="soap-row"><strong>● 辅助检查申请：</strong>{{ record.need_exam ? (record.exam_items || '已开具辅助检查') : '未开具医技检查' }}</div>
             <div v-if="record.exam_result" class="soap-exam-result-box">
               <div class="soap-exam-head">医技科室回传检查报告明细：</div>
@@ -154,7 +157,7 @@
             <div class="soap-row"><strong>● 临床初步诊断：</strong>{{ record.initial_diagnosis || '-' }} <span v-if="record.diagnostic_basis" class="text-xs text-gray-500">（依据：{{ record.diagnostic_basis }}）</span></div>
             <div class="soap-row final-diagnosis">
               <strong>● 经治医师最终确诊：</strong>
-              <span class="font-bold text-success">{{ record.diagnosis }}</span>
+              <span :class="record.diagnosis ? 'font-bold text-success' : 'text-slate-500'">{{ record.diagnosis || '待经治医师终审确诊' }}</span>
             </div>
             <div class="soap-row">
               <strong>● 病理诱因与机制：</strong>{{ getDisplayEtiology(record) }}
@@ -185,7 +188,7 @@
             <div v-if="record.file_hash || (record.files && record.files.length)">
               <strong>原始数据 SHA-256 指纹：</strong><code class="mono" style="word-break: break-all;">{{ record.file_hash || record.files?.[record.files.length - 1]?.file_hash || '—' }}</code>
             </div>
-            <div class="text-xs text-emerald-700 mt-1">本病历经 Hyperledger Fabric 真实存证，数字签名抗抵赖、防篡改</div>
+            <div class="text-xs mt-1" :class="record.is_tampered ? 'text-red-600 font-semibold' : (certBadge.isAnchored ? 'text-emerald-700' : 'text-amber-700')">{{ certBadge.pdfFooterNote }}</div>
           </div>
 
           <div class="footer-seal-area">
@@ -213,8 +216,10 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Document, Printer, Download, CircleCheckFilled } from '@element-plus/icons-vue'
 import InfectionSafetyAlert from '@/components/InfectionSafetyAlert.vue'
+import { resolveCertChainBadge } from '@/utils/clinicalSafetyHelpers'
 import {
   formatEncounterType,
   formatTime,
@@ -226,12 +231,14 @@ import {
 } from '@/utils/recordFormatters'
 import type { MedicalRecordRow } from '@/types/clinical'
 
-defineProps<{
+const props = defineProps<{
   visible: boolean
   record: MedicalRecordRow | null
   formatHospName: (hId?: number) => string
   maskIDCard: (idCard?: string) => string
 }>()
+
+const certBadge = computed(() => resolveCertChainBadge(props.record))
 
 defineEmits<{
   (e: 'update:visible', val: boolean): void
