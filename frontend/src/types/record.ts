@@ -1,6 +1,7 @@
 /**
  * 电子病历与附件领域模型定义
  */
+import type { InfectionAlert, InfectionDisease } from './clinical'
 
 export interface MedicalFile {
   id: number
@@ -74,7 +75,7 @@ export interface MedicalRecord {
   hospital_name?: string
   department_name?: string
   files?: MedicalFile[]
-  infection_alert?: InfectionRiskSummary | null
+  infection_alert?: InfectionAlert | null
   created_at?: string
   updated_at?: string
 }
@@ -132,30 +133,8 @@ export interface RecordQueryParams {
   page_size?: number
 }
 
-export interface InfectionRiskItem {
-  name: string
-  category: string
-  persistence: string
-  threat_to_doctor: string
-  transmission: string
-  risk_level: 'CRITICAL' | 'HIGH' | 'MEDIUM_HIGH' | string
-  matched_keyword: string
-  record_no: string
-  hospital_name: string
-  record_date: string
-}
+export type InfectionRiskItem = InfectionDisease
 
-export type InfectionDiseaseInfo = InfectionRiskItem
+export type InfectionDiseaseInfo = InfectionDisease
 
-export interface InfectionRiskSummary {
-  has_risk: boolean
-  risk_level: 'CRITICAL' | 'HIGH' | 'MEDIUM_HIGH' | 'SAFE' | string
-  summary: string
-  diseases: InfectionRiskItem[]
-  precautions: string[]
-  protection_gear: string[]
-  emergency_steps: string[]
-  detected_from: string[]
-  precaution_level?: string
-  banner_text?: string
-}
+export type InfectionRiskSummary = InfectionAlert

@@ -1,6 +1,7 @@
 /**
  * 急诊患者搜索、致敏史判定与院感防护等级格式化工具
  */
+import type { InfectionDisease } from '@/types/clinical'
 
 const ADVERSATIVE_RE = /但是|然而|不过(?!敏)|唯独|但|却/
 const EXACT_SAFE_ALLERGY_RE = /^(?:无|暂无|阴性|未见|未发现|否认|未报告|未登记|不详|无已知|无明确|明确否认.*|否认.*|暂无.*|暂未.*|未见.*|未发现.*|未报告.*|无(?:任何|明显|已知|明确|既往)?(?:药物|食物|临床)?过敏.*|对?[^\s,，;；。]{1,12}(?:药物|食物)?不过敏|[^\s,，;；。]{1,12}皮试阴性)$/
@@ -162,7 +163,7 @@ export interface EmergencyInfectionAlertLike {
   protection_guide?: string
   precautions?: string[] | null
   protection_gear?: string[] | null
-  diseases?: Array<{ name?: string; [key: string]: unknown }> | null
+  diseases?: Array<Partial<InfectionDisease>> | null
 }
 
 export interface EmergencyInfectionViewModel {
