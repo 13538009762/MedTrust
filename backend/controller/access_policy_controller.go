@@ -7,7 +7,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"medtrust-backend/model"
-	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
 
@@ -22,7 +21,7 @@ func (ctrl *AccessController) SetRecordAccessPolicy(c *gin.Context) {
 	patientID := c.GetUint64("user_id")
 	recordID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 
-	recPtr, err := repository.DefaultMedicalRepository.FindPatientRecord(recordID, patientID)
+	recPtr, err := service.DefaultAccessPolicyService.FindPatientRecordForPolicy(recordID, patientID)
 	if err != nil || recPtr == nil {
 		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "未找到该就诊记录"})
 		return
@@ -107,20 +106,22 @@ func (ctrl *AccessController) BatchSetAccessPolicy(c *gin.Context) {
 
 // respondAccessPolicyError 依据领域错误类型映射 HTTP 状态码
 func respondAccessPolicyError(c *gin.Context, err error) {
+	var svcErr *service.ServiceError
+	if errors.As(err, &svcErr) {
+		c.JSON(svcErr.HTTPStatus, model.Response{Code: svcErr.Code, Message: svcErr.Message})
+		return
+	}
 	switch {
 	case errors.Is(err, service.ErrMissingTarget):
-		// 按策略语义返回更具体的提示
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "请指定授权开放的目标机构或医生"})
-	case errors.Is(err, service.ErrHospitalNotFound):
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
-	case errors.Is(err, service.ErrDoctorNotFound):
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
-	case errors.Is(err, service.ErrTargetHospitalDisabled), errors.Is(err, service.ErrTargetDoctorIneligible):
+	case errors.Is(err, service.ErrHospitalNotFound),
+		errors.Is(err, service.ErrDoctorNotFound),
+		errors.Is(err, service.ErrTargetHospitalDisabled),
+		errors.Is(err, service.ErrTargetDoctorIneligible),
+		errors.Is(err, service.ErrAuthDaysExceeded):
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 	case errors.Is(err, service.ErrUnsupportedPolicyType):
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "不支持的策略类型，支持 ALL_DOCTORS、HOSPITAL、DOCTOR 或 PRIVATE"})
-	case errors.Is(err, service.ErrAuthDaysExceeded):
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 	default:
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: err.Error()})
 	}

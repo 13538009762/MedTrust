@@ -85,7 +85,7 @@ func (s *AccessPolicyService) SetRecordAccessPolicy(ctx context.Context, patient
 
 	switch input.PolicyType {
 	case "ALL_DOCTORS":
-		auth, err := commitAndReplaceAuthorization(patientID, "SINGLE", input.RecordID, "ALL_DOCTORS", 0, startTime, endTime, now, false, false, nil, "")
+		auth, err := commitAndReplaceAuthorization(ReplaceAuthParams{PatientID: patientID, ScopeType: "SINGLE", RecordID: input.RecordID, TargetType: "ALL_DOCTORS", StartTime: startTime, EndTime: endTime, Now: now})
 		if err != nil {
 			return nil, err
 		}
@@ -101,7 +101,7 @@ func (s *AccessPolicyService) SetRecordAccessPolicy(ctx context.Context, patient
 		}
 		hosp := *hospPtr
 		// PAT-02: 单份病历设为「仅限指定医院」时自动建立/保留 SINGLE PRIVATE 排他基线，严格屏蔽全局 ALL_DOCTORS/ALL 回落
-		auth, err := commitAndReplaceAuthorization(patientID, "SINGLE", input.RecordID, "HOSPITAL", input.AuthTargetID, startTime, endTime, now, true, true, nil, "")
+		auth, err := commitAndReplaceAuthorization(ReplaceAuthParams{PatientID: patientID, ScopeType: "SINGLE", RecordID: input.RecordID, TargetType: "HOSPITAL", TargetID: input.AuthTargetID, StartTime: startTime, EndTime: endTime, Now: now, PreservePrivateLock: true, EnsureExclusivePrivateBaseline: true})
 		if err != nil {
 			return nil, err
 		}
@@ -117,7 +117,7 @@ func (s *AccessPolicyService) SetRecordAccessPolicy(ctx context.Context, patient
 		}
 		doc := *docPtr
 		// PAT-02: 单份病历设为「仅限指定医生」时自动建立/保留 SINGLE PRIVATE 排他基线，严格屏蔽全局 ALL_DOCTORS/ALL 回落
-		auth, err := commitAndReplaceAuthorization(patientID, "SINGLE", input.RecordID, "DOCTOR", input.AuthTargetID, startTime, endTime, now, true, true, nil, "")
+		auth, err := commitAndReplaceAuthorization(ReplaceAuthParams{PatientID: patientID, ScopeType: "SINGLE", RecordID: input.RecordID, TargetType: "DOCTOR", TargetID: input.AuthTargetID, StartTime: startTime, EndTime: endTime, Now: now, PreservePrivateLock: true, EnsureExclusivePrivateBaseline: true})
 		if err != nil {
 			return nil, err
 		}
@@ -129,7 +129,7 @@ func (s *AccessPolicyService) SetRecordAccessPolicy(ctx context.Context, patient
 		}, nil
 	case "PRIVATE":
 		// 撤销对该病历的所有单份活跃授权并记录私密锚点
-		auth, err := commitAndReplaceAuthorization(patientID, "SINGLE", input.RecordID, "PRIVATE", 0, now, now.Add(3650*24*time.Hour), now, false, false, nil, "")
+		auth, err := commitAndReplaceAuthorization(ReplaceAuthParams{PatientID: patientID, ScopeType: "SINGLE", RecordID: input.RecordID, TargetType: "PRIVATE", StartTime: now, EndTime: now.Add(3650 * 24 * time.Hour), Now: now})
 		if err != nil {
 			return nil, err
 		}
@@ -201,7 +201,7 @@ func (s *AccessPolicyService) BatchSetAccessPolicy(ctx context.Context, patientI
 	switch input.PolicyType {
 	case "ALL_DOCTORS":
 		prepareGlobalLockHandling()
-		auth, err := commitAndReplaceAuthorization(patientID, "ALL", 0, "ALL_DOCTORS", 0, startTime, endTime, now, false, false, extraRevokeAuths, unlockReason)
+		auth, err := commitAndReplaceAuthorization(ReplaceAuthParams{PatientID: patientID, ScopeType: "ALL", TargetType: "ALL_DOCTORS", StartTime: startTime, EndTime: endTime, Now: now, ExtraRevokeAuths: extraRevokeAuths, ExtraRevokeReason: unlockReason})
 		if err != nil {
 			return nil, err
 		}
@@ -222,7 +222,7 @@ func (s *AccessPolicyService) BatchSetAccessPolicy(ctx context.Context, patientI
 		}
 		hosp := *hospPtr
 		prepareGlobalLockHandling()
-		auth, err := commitAndReplaceAuthorization(patientID, "ALL", 0, "HOSPITAL", input.AuthTargetID, startTime, endTime, now, false, false, extraRevokeAuths, unlockReason)
+		auth, err := commitAndReplaceAuthorization(ReplaceAuthParams{PatientID: patientID, ScopeType: "ALL", TargetType: "HOSPITAL", TargetID: input.AuthTargetID, StartTime: startTime, EndTime: endTime, Now: now, ExtraRevokeAuths: extraRevokeAuths, ExtraRevokeReason: unlockReason})
 		if err != nil {
 			return nil, err
 		}
@@ -243,7 +243,7 @@ func (s *AccessPolicyService) BatchSetAccessPolicy(ctx context.Context, patientI
 		}
 		doc := *docPtr
 		prepareGlobalLockHandling()
-		auth, err := commitAndReplaceAuthorization(patientID, "ALL", 0, "DOCTOR", input.AuthTargetID, startTime, endTime, now, false, false, extraRevokeAuths, unlockReason)
+		auth, err := commitAndReplaceAuthorization(ReplaceAuthParams{PatientID: patientID, ScopeType: "ALL", TargetType: "DOCTOR", TargetID: input.AuthTargetID, StartTime: startTime, EndTime: endTime, Now: now, ExtraRevokeAuths: extraRevokeAuths, ExtraRevokeReason: unlockReason})
 		if err != nil {
 			return nil, err
 		}
@@ -305,7 +305,35 @@ func findPatientSingleLockedRecords(patientID uint64, now time.Time) (map[uint64
 // 当 preservePrivateLock 为 true 时，保留该病历原有的 SINGLE PRIVATE 锁基线不予撤销；
 // 当 ensureExclusivePrivateBaseline 为 true 时，若该单份病历尚无生效中的 SINGLE PRIVATE 锁基线，则在同事务中先写入一条更早时间戳的 SINGLE PRIVATE 排他基线，
 // 确保单份显式策略（DOCTOR/HOSPITAL）严格覆盖并屏蔽全局 ALL_DOCTORS/ALL 授权，且单份授权撤销/过期后安全回退至私密态。
-func commitAndReplaceAuthorization(patientID uint64, scopeType string, recordID uint64, targetType string, targetID uint64, startTime, endTime, now time.Time, preservePrivateLock bool, ensureExclusivePrivateBaseline bool, extraRevokeAuths []model.Authorization, extraRevokeReason string) (*model.Authorization, error) {
+// ReplaceAuthParams 封装原子替换授权策略参数，替代原 12 参数长签名。
+type ReplaceAuthParams struct {
+	PatientID                      uint64
+	ScopeType                      string
+	RecordID                       uint64
+	TargetType                     string
+	TargetID                       uint64
+	StartTime                      time.Time
+	EndTime                        time.Time
+	Now                            time.Time
+	PreservePrivateLock            bool
+	EnsureExclusivePrivateBaseline bool
+	ExtraRevokeAuths               []model.Authorization
+	ExtraRevokeReason              string
+}
+
+func commitAndReplaceAuthorization(p ReplaceAuthParams) (*model.Authorization, error) {
+	patientID := p.PatientID
+	scopeType := p.ScopeType
+	recordID := p.RecordID
+	targetType := p.TargetType
+	targetID := p.TargetID
+	startTime := p.StartTime
+	endTime := p.EndTime
+	now := p.Now
+	preservePrivateLock := p.PreservePrivateLock
+	ensureExclusivePrivateBaseline := p.EnsureExclusivePrivateBaseline
+	extraRevokeAuths := p.ExtraRevokeAuths
+	extraRevokeReason := p.ExtraRevokeReason
 	oldAuths, err := repository.DefaultAuthPolicyRepository.FindActiveAuthorizationsForScope(patientID, scopeType, recordID)
 	if err != nil {
 		return nil, fmt.Errorf("查询待替换授权策略失败: %w", err)

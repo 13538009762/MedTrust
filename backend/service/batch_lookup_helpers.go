@@ -8,6 +8,11 @@ import (
 // batch_lookup_helpers.go WP-13: service 层批量预加载辅助函数
 // 消除列表端点逐条 FindByID 造成的 SQL N+1，统一改为 WHERE id IN 批量查询 + 内存映射组装。
 
+// DeduplicateIDs 清洗并去重 ID 列表 (过滤 0 值)
+func DeduplicateIDs(ids []uint64) []uint64 {
+	return dedupeIDsService(ids)
+}
+
 // dedupeIDsService 清洗并去重 ID 列表 (过滤 0 值)
 func dedupeIDsService(ids []uint64) []uint64 {
 	seen := make(map[uint64]bool, len(ids))
@@ -49,6 +54,32 @@ func loadHospitalsBatchService(ids []uint64) map[uint64]model.Hospital {
 		}
 	}
 	return hospMap
+}
+
+// loadHospitalsMapBatchService 批量拉取医疗机构映射 (走 HospitalRepository.FindByIDs)
+func loadHospitalsMapBatchService(ids []uint64) map[uint64]model.Hospital {
+	hospMap := make(map[uint64]model.Hospital)
+	uniqueIDs := dedupeIDsService(ids)
+	if len(uniqueIDs) == 0 {
+		return hospMap
+	}
+	if m, err := repository.DefaultHospitalRepository.FindByIDs(uniqueIDs); err == nil {
+		return m
+	}
+	return hospMap
+}
+
+// loadDepartmentsMapBatchService 批量拉取科室映射 (WHERE id IN)
+func loadDepartmentsMapBatchService(ids []uint64) map[uint64]model.Department {
+	deptMap := make(map[uint64]model.Department)
+	uniqueIDs := dedupeIDsService(ids)
+	if len(uniqueIDs) == 0 {
+		return deptMap
+	}
+	if m, err := repository.DefaultHospitalRepository.FindDepartmentsByIDs(uniqueIDs); err == nil {
+		return m
+	}
+	return deptMap
 }
 
 // loadRecordsBatchService 批量拉取病历并建立 ID 映射表

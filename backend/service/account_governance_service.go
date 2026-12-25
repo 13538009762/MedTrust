@@ -891,3 +891,44 @@ func (s *AccountGovernanceService) EnrichRequests(list []model.AccountChangeRequ
 	}
 	return out
 }
+
+// ListMyRequests 查询指定用户提交的账号治理工单并填充关联展示信息。
+func (s *AccountGovernanceService) ListMyRequests(userID uint64) ([]model.AccountChangeRequest, error) {
+	list, err := repository.DefaultAccountChangeRepository.ListByUserID(userID, 50)
+	if err != nil {
+		return nil, err
+	}
+	return s.EnrichRequests(list, false), nil
+}
+
+// ListAllRequests 管理员查询全量账号治理工单及待审批计数。
+func (s *AccountGovernanceService) ListAllRequests(status, reqType, keyword string) ([]model.AccountChangeRequest, int64, error) {
+	list, err := repository.DefaultAccountChangeRepository.ListAll(status, reqType, keyword, 100)
+	if err != nil {
+		return nil, 0, err
+	}
+	pendingCount, _ := repository.DefaultAccountChangeRepository.CountPending()
+	return s.EnrichRequests(list, false), pendingCount, nil
+}
+
+// GetOffboardingSummaryByParam 按 ID/工号/用户名查询离职交接工作量摘要。
+func (s *AccountGovernanceService) GetOffboardingSummaryByParam(paramID string) (*model.OffboardingWorkloadSummary, error) {
+	u, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(paramID)
+	if err != nil || u == nil {
+		return nil, newServiceError(404, "用户不存在")
+	}
+	summary, sErr := repository.DefaultAccountChangeRepository.GetOffboardingWorkloadSummary(u.ID, u.Role)
+	if sErr != nil {
+		return nil, newServiceError(500, "统计离职交接工作量失败")
+	}
+	return summary, nil
+}
+
+// AdminDirectResignByParam 按 ID/工号/用户名办理管理员直接离职注销归档。
+func (s *AccountGovernanceService) AdminDirectResignByParam(paramID string, adminID uint64, input AdminResignInput, clientIP, userAgent string) (*OffboardingExecResult, error) {
+	u, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(paramID)
+	if err != nil || u == nil {
+		return nil, newServiceError(404, "用户不存在")
+	}
+	return s.AdminDirectResign(u.ID, adminID, input, clientIP, userAgent)
+}

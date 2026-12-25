@@ -833,3 +833,22 @@ func (s *AuthService) UpdateMedicalKeyWithContext(userID uint64, oldKey, newKey,
 	})
 	return nil
 }
+
+// BlacklistLogoutTokens 同时将规范键与原始 Token 写入黑名单，使会话及关联票据立即失效。
+func (s *AuthService) BlacklistLogoutTokens(tokenKey, tokenStr string, ttl time.Duration) (error, error) {
+	return repository.BlacklistToken(tokenKey, ttl), repository.BlacklistToken(tokenStr, ttl)
+}
+
+// ResolveTicketIssuedAtNano 返回用于 SSE/附件一次性票据的签发纳秒时间戳（不早于最近改密时间）。
+func (s *AuthService) ResolveTicketIssuedAtNano(userID uint64) int64 {
+	ticketIatNs := time.Now().UnixNano()
+	if pwdChangedNs, ok := repository.GetPasswordChangedAtNs(userID); ok && pwdChangedNs > ticketIatNs {
+		return pwdChangedNs
+	}
+	return ticketIatNs
+}
+
+// StoreSSETicket 保存一次性接入票据载荷至缓存/Redis。
+func (s *AuthService) StoreSSETicket(ticket, payload string, ttl time.Duration) error {
+	return repository.StoreSSETicket(ticket, payload, ttl)
+}

@@ -10,7 +10,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"medtrust-backend/model"
-	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
 
@@ -135,7 +134,7 @@ func (ctrl *AccessController) ApproveRequest(c *gin.Context) {
 	patientID := c.GetUint64("user_id")
 	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 
-	reqPtr, err := repository.DefaultAuthPolicyRepository.FindPatientAccessRequest(patientID, strconv.FormatUint(id, 10))
+	reqPtr, err := service.DefaultAccessRequestService.FindPatientAccessRequest(patientID, strconv.FormatUint(id, 10))
 	if err != nil || reqPtr == nil {
 		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "未找到该申请记录"})
 		return
@@ -189,7 +188,7 @@ func (ctrl *AccessController) RejectRequest(c *gin.Context) {
 	patientID := c.GetUint64("user_id")
 	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 
-	reqPtr, err := repository.DefaultAuthPolicyRepository.FindPatientAccessRequest(patientID, strconv.FormatUint(id, 10))
+	reqPtr, err := service.DefaultAccessRequestService.FindPatientAccessRequest(patientID, strconv.FormatUint(id, 10))
 	if err != nil || reqPtr == nil {
 		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "未找到该申请记录"})
 		return

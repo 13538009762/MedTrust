@@ -8,7 +8,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"medtrust-backend/model"
-	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
 
@@ -63,12 +62,11 @@ func (ctrl *AccountGovernanceController) SubmitMyRequest(c *gin.Context) {
 // GET /api/v1/auth/account-requests
 func (ctrl *AccountGovernanceController) ListMyRequests(c *gin.Context) {
 	userID := c.GetUint64("user_id")
-	list, err := repository.DefaultAccountChangeRepository.ListByUserID(userID, 50)
+	enriched, err := service.DefaultAccountGovernanceService.ListMyRequests(userID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "查询审批工单失败"})
 		return
 	}
-	enriched := service.DefaultAccountGovernanceService.EnrichRequests(list, false)
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
 		Message: "查询成功",
@@ -111,13 +109,11 @@ func (ctrl *AccountGovernanceController) ListAllRequests(c *gin.Context) {
 	reqType := strings.TrimSpace(c.Query("request_type"))
 	keyword := strings.TrimSpace(c.Query("keyword"))
 
-	list, err := repository.DefaultAccountChangeRepository.ListAll(status, reqType, keyword, 100)
+	enriched, pendingCount, err := service.DefaultAccountGovernanceService.ListAllRequests(status, reqType, keyword)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "查询审批工单列表失败"})
 		return
 	}
-	pendingCount, _ := repository.DefaultAccountChangeRepository.CountPending()
-	enriched := service.DefaultAccountGovernanceService.EnrichRequests(list, false)
 
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
@@ -203,14 +199,9 @@ func (ctrl *AccountGovernanceController) ReviewRequest(c *gin.Context) {
 // GetOffboardingSummary 管理员查看指定执业/监管用户的离职待交接工作量与历史病历留存统计
 // GET /api/v1/system/users/:id/offboarding-summary
 func (ctrl *AccountGovernanceController) GetOffboardingSummary(c *gin.Context) {
-	u, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(c.Param("id"))
-	if err != nil || u == nil {
-		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "用户不存在"})
-		return
-	}
-	summary, sErr := repository.DefaultAccountChangeRepository.GetOffboardingWorkloadSummary(u.ID, u.Role)
+	summary, sErr := service.DefaultAccountGovernanceService.GetOffboardingSummaryByParam(c.Param("id"))
 	if sErr != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "统计离职交接工作量失败"})
+		respondServiceError(c, sErr, http.StatusInternalServerError)
 		return
 	}
 	c.JSON(http.StatusOK, model.Response{
@@ -230,19 +221,13 @@ type AdminResignDTO struct {
 // POST /api/v1/system/users/:id/resign
 func (ctrl *AccountGovernanceController) ResignUser(c *gin.Context) {
 	adminID := c.GetUint64("user_id")
-	u, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(c.Param("id"))
-	if err != nil || u == nil {
-		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "用户不存在"})
-		return
-	}
-
 	var dto AdminResignDTO
 	if err := c.ShouldBindJSON(&dto); err != nil {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数错误，请填写离职注销原因"})
 		return
 	}
 
-	res, rErr := service.DefaultAccountGovernanceService.AdminDirectResign(u.ID, adminID, service.AdminResignInput{
+	res, rErr := service.DefaultAccountGovernanceService.AdminDirectResignByParam(c.Param("id"), adminID, service.AdminResignInput{
 		Reason:       dto.Reason,
 		HandoverNote: dto.HandoverNote,
 		ForceConfirm: dto.ForceConfirm,
@@ -258,6 +243,11 @@ func (ctrl *AccountGovernanceController) ResignUser(c *gin.Context) {
 					"summary":                  handoverErr.Summary,
 				},
 			})
+			return
+		}
+		var svcErr *service.ServiceError
+		if errors.As(rErr, &svcErr) {
+			c.JSON(svcErr.HTTPStatus, model.Response{Code: svcErr.Code, Message: svcErr.Message})
 			return
 		}
 		statusCode := http.StatusBadRequest

@@ -20,7 +20,6 @@ import (
 	"medtrust-backend/pkg/captcha"
 	"medtrust-backend/pkg/security"
 	"medtrust-backend/pkg/sse"
-	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
 
@@ -411,8 +410,7 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 
 	// 同时写入规范键（jti:/sigin:）与原串黑名单，联动即时作废登出前签发的全部一次性 Ticket
 	tokenKey := middleware.BlacklistKeyForToken(tokenStr, claims)
-	blErr1 := repository.BlacklistToken(tokenKey, ttl)
-	blErr2 := repository.BlacklistToken(tokenStr, ttl)
+	blErr1, blErr2 := service.DefaultAuthService.BlacklistLogoutTokens(tokenKey, tokenStr, ttl)
 	if blErr1 != nil || blErr2 != nil {
 		log.Printf("[Security WARNING] Logout 写入 Token 黑名单异常: tokenKeyErr=%v tokenErr=%v", blErr1, blErr2)
 		if config.AppConfig.IsProduction() {
@@ -469,10 +467,7 @@ func (ctrl *AuthController) CreateSSETicket(c *gin.Context) {
 	ticket := hex.EncodeToString(ticketBytes)
 
 	// 结构化 JSON 序列化用户上下文，杜绝用户名/编号含分隔符引发字段注入，并记录签发纳秒时间戳用于改密即时吊销
-	ticketIatNs := time.Now().UnixNano()
-	if pwdChangedNs, ok := repository.GetPasswordChangedAtNs(userID); ok && pwdChangedNs > ticketIatNs {
-		ticketIatNs = pwdChangedNs
-	}
+	ticketIatNs := service.DefaultAuthService.ResolveTicketIssuedAtNano(userID)
 	payloadBytes, err := json.Marshal(middleware.TicketPayload{
 		UserID:       userID,
 		UserNo:       userNo,
@@ -488,7 +483,7 @@ func (ctrl *AuthController) CreateSSETicket(c *gin.Context) {
 		return
 	}
 
-	if err := repository.StoreSSETicket(ticket, string(payloadBytes), 60*time.Second); err != nil {
+	if err := service.DefaultAuthService.StoreSSETicket(ticket, string(payloadBytes), 60*time.Second); err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "保存票据失败"})
 		return
 	}

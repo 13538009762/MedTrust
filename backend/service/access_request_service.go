@@ -686,5 +686,10 @@ func clientIPFromContext(ctx context.Context) string {
 	return ""
 }
 
+// FindPatientAccessRequest 查询指定患者名下的调阅申请单（供控制器薄层读取）。
+func (s *AccessRequestService) FindPatientAccessRequest(patientID uint64, id string) (*model.AccessRequest, error) {
+	return repository.DefaultAuthPolicyRepository.FindPatientAccessRequest(patientID, id)
+}
+
 // ClientIPContextKey gin 上下文中客户端 IP 的键类型
 type ClientIPContextKey struct{}

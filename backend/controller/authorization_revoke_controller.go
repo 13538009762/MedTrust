@@ -2,534 +2,100 @@ package controller
 
 import (
 	"fmt"
-	"github.com/gin-gonic/gin"
-	"medtrust-backend/model"
-	"medtrust-backend/pkg/blockchain"
-	"medtrust-backend/repository"
-	"medtrust-backend/service"
 	"net/http"
 	"strconv"
-	"time"
+
+	"github.com/gin-gonic/gin"
+	"medtrust-backend/model"
+	"medtrust-backend/service"
 )
 
-// executeRevokeAuthChainAndPersist 统一执行「链上撤销存证 -> DB 终态持久化 / NEEDS_RECONCILIATION」状态机
-func executeRevokeAuthChainAndPersist(auth *model.Authorization, patientID uint64, chainUnavailableMsg, chainErrPrefix, dbErrPrefix string) (httpStatus int, statusTag, txID, errMsg string) {
-	now := time.Now()
-	if blockchain.DefaultService == nil {
-		auth.Status = "REVOKE_FAILED"
-		auth.RevokeError = chainUnavailableMsg
-		auth.UpdatedAt = now
-		_ = repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(auth.ID, map[string]interface{}{
-			"status":       "REVOKE_FAILED",
-			"revoke_error": auth.RevokeError,
-			"operator_id":  patientID,
-			"updated_at":   now,
-		})
-		return http.StatusServiceUnavailable, "REVOKE_FAILED", "", auth.RevokeError
-	}
-
-	txID, _, err := service.CommitAssetWithCompensation("REVOKE_AUTH", auth.AuthNo, map[string]interface{}{
-		"auth_no":    auth.AuthNo,
-		"patient_id": patientID,
-		"status":     "REVOKED",
-		"timestamp":  now.Format(time.RFC3339),
-	})
-	if err != nil {
-		errMsg = fmt.Sprintf("%s: %v", chainErrPrefix, err)
-		auth.Status = "REVOKE_FAILED"
-		auth.RevokeError = errMsg
-		auth.UpdatedAt = now
-		_ = repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(auth.ID, map[string]interface{}{
-			"status":       "REVOKE_FAILED",
-			"revoke_error": errMsg,
-			"operator_id":  patientID,
-			"updated_at":   now,
-		})
-		return http.StatusInternalServerError, "REVOKE_FAILED", "", errMsg
-	}
-
-	now = time.Now()
-	dbErr := repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(auth.ID, map[string]interface{}{
-		"status":       "REVOKED",
-		"revoke_tx_id": txID,
-		"revoke_error": "",
-		"operator_id":  patientID,
-		"updated_at":   now,
-	})
-	if dbErr != nil {
-		errMsg = fmt.Sprintf("%s (TxID: %s)，但本地数据库状态持久化失败: %v", dbErrPrefix, txID, dbErr)
-		auth.Status = "NEEDS_RECONCILIATION"
-		auth.RevokeTxID = txID
-		auth.RevokeError = errMsg
-		auth.UpdatedAt = now
-		_ = repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(auth.ID, map[string]interface{}{
-			"status":       "NEEDS_RECONCILIATION",
-			"revoke_tx_id": txID,
-			"revoke_error": errMsg,
-			"operator_id":  patientID,
-			"updated_at":   now,
-		})
-		return http.StatusInternalServerError, "NEEDS_RECONCILIATION", txID, errMsg
-	}
-
-	auth.Status = "REVOKED"
-	auth.RevokeTxID = txID
-	auth.RevokeError = ""
-	auth.UpdatedAt = now
-	return http.StatusOK, "COMPLETED", txID, ""
-}
+type RevokeItemDetail = service.RevokeItemDetail
+type RevokeAllResultDTO = service.RevokeAllResult
 
 func (ctrl *AccessController) RevokeAuthorization(c *gin.Context) {
-	patientID := c.GetUint64("user_id")
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的授权 ID"})
 		return
 	}
-
-	// 原子条件更新抢占撤销执行权：状态必须为 ACTIVE
-	// 避免高并发场景下多个请求同时读取到 ACTIVE 并重复提交 Fabric 区块链交易
-	rowsAffected, err := repository.DefaultAuthPolicyRepository.TryClaimRevokingActive(id, patientID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: fmt.Sprintf("数据库状态锁定更新失败: %v", err)})
-		return
-	}
-
-	if rowsAffected == 0 {
-		// 未能成功抢占 ACTIVE 状态：查询当前真实状态并做出幂等或冲突响应
-		currentAuth, err := repository.DefaultAuthPolicyRepository.FindPatientAuthorization(id, patientID)
-		if err != nil || currentAuth == nil {
-			c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "未找到该授权条目"})
-			return
-		}
-
-		// PAT-03: 隐私锁定策略不可作为普通授权被撤销
-		if currentAuth.AuthTargetType == "PRIVATE" {
-			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "隐私锁定策略受系统保护，请前往「我的病历 -> 共享可见性设置」中调整，不可通过撤销授权接口移除", Data: currentAuth})
-			return
-		}
-
-		// 幂等性保护：若已经处于撤销终态，直接返回 200 成功
-		if currentAuth.Status == "REVOKED" {
-			c.JSON(http.StatusOK, model.Response{Code: 200, Message: "授权先前已完成撤销与链上存证，无需重复撤销", Data: currentAuth})
-			return
-		}
-		if currentAuth.Status == "REVOKE_PENDING" {
-			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该授权正在撤销处理中，请勿重复发起并发请求", Data: currentAuth})
-			return
-		}
-		if currentAuth.Status == "NEEDS_RECONCILIATION" {
-			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该授权处于待对账修复状态（链上已成功，本地待同步），请通过重试补偿接口处理", Data: currentAuth})
-			return
-		}
-		if currentAuth.Status == "REVOKE_FAILED" {
-			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该授权先前撤销失败，请使用重试补偿接口（/retry）发起重试", Data: currentAuth})
-			return
-		}
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: fmt.Sprintf("授权状态不支持撤销: %s", currentAuth.Status), Data: currentAuth})
-		return
-	}
-
-	// 成功获得锁定的协议加载完整记录信息
-	authPtr, err := repository.DefaultAuthPolicyRepository.FindPatientAuthorization(id, patientID)
-	if err != nil || authPtr == nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "读取授权记录失败"})
-		return
-	}
-	auth := *authPtr
-
-	// 状态机流转 2/3: 提交 Fabric 区块链撤销存证并持久化 DB 终态 (Fabric 为 nil 必须明确失败，严禁假成功)
-	httpStatus, statusTag, txID, errMsg := executeRevokeAuthChainAndPersist(
-		&auth,
-		patientID,
-		"区块链存证服务未初始化，禁止假成功撤销",
-		"区块链撤销交易提交失败",
-		"链上撤回已成功",
-	)
-	if httpStatus == http.StatusServiceUnavailable {
-		service.DefaultAuditService.Log(patientID, "REVOKE", "AUTH", auth.AuthNo, 0, "FAILED", "HIGH", c.ClientIP())
-		c.JSON(http.StatusServiceUnavailable, model.Response{
-			Code:    503,
-			Message: "区块链存证服务不可用，授权撤销中断（状态已安全保留为 REVOKE_FAILED，支持后续重试补偿）",
-			Data:    auth,
-		})
-		return
-	}
-	if statusTag == "REVOKE_FAILED" {
-		service.DefaultAuditService.Log(patientID, "REVOKE", "AUTH", auth.AuthNo, 0, "FAILED", "HIGH", c.ClientIP())
-		c.JSON(http.StatusInternalServerError, model.Response{
-			Code:    500,
-			Message: fmt.Sprintf("链上撤销存证失败: %s（已置为 REVOKE_FAILED，支持后续重试补偿）", errMsg),
-			Data:    auth,
-		})
-		return
-	}
-	if statusTag == "NEEDS_RECONCILIATION" {
-		service.DefaultAuditService.Log(patientID, "REVOKE_DESYNC", "AUTH", auth.AuthNo, 0, "FAILED", "HIGH", c.ClientIP())
-		c.JSON(http.StatusInternalServerError, model.Response{
-			Code:    500,
-			Message: errMsg,
+	out := service.DefaultAccessPolicyService.RevokeAuthorization(id, c.GetUint64("user_id"), c.ClientIP())
+	if out.IsDesync && out.Auth != nil {
+		c.JSON(out.HTTPStatus, model.Response{
+			Code:    out.HTTPStatus,
+			Message: out.Message,
 			Data: gin.H{
-				"id":           auth.ID,
-				"auth_no":      auth.AuthNo,
+				"id":           out.Auth.ID,
+				"auth_no":      out.Auth.AuthNo,
 				"status":       "NEEDS_RECONCILIATION",
-				"revoke_tx_id": txID,
-				"error":        errMsg,
+				"revoke_tx_id": out.TxID,
+				"error":        out.ErrMsg,
 			},
 		})
 		return
 	}
-
-	service.DefaultAuditService.Log(patientID, "REVOKE", "AUTH", auth.AuthNo, 0, "SUCCESS", "LOW", c.ClientIP())
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "授权已成功撤销并完成联盟链确权存证", Data: auth})
+	c.JSON(out.HTTPStatus, model.Response{Code: out.HTTPStatus, Message: out.Message, Data: out.Auth})
 }
 
-type RevokeItemDetail struct {
-	AuthID     uint64 `json:"auth_id"`
-	AuthNo     string `json:"auth_no"`
-	Status     string `json:"status"` // COMPLETED, REVOKE_FAILED, NEEDS_RECONCILIATION
-	FabricTxID string `json:"fabric_tx_id,omitempty"`
-	Error      string `json:"error,omitempty"`
-}
-
-type RevokeAllResultDTO struct {
-	Total        int                `json:"total"`
-	RevokedCount int                `json:"revoked_count"`
-	FailedCount  int                `json:"failed_count"`
-	Details      []RevokeItemDetail `json:"details"`
-}
-
-// RevokeAllAuthorizations 患者一键撤销名下所有有效授权 (支持区块链逐笔确权与链下强一致性状态机)
 func (ctrl *AccessController) RevokeAllAuthorizations(c *gin.Context) {
-	patientID := c.GetUint64("user_id")
-	clientIP := c.ClientIP()
-	userAgent := c.Request.UserAgent()
-	source := c.GetHeader("X-Source")
-	if source == "" {
-		source = "WEB"
-	}
-
-	activeAuths, err := repository.DefaultAuthPolicyRepository.FindActiveAuthorizationsByPatient(patientID)
+	res, err := service.DefaultAccessPolicyService.RevokeAllAuthorizations(
+		c.GetUint64("user_id"),
+		c.GetHeader("X-Source"),
+		c.ClientIP(),
+		c.Request.UserAgent(),
+	)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: fmt.Sprintf("查询有效授权列表失败: %v", err)})
+		respondServiceError(c, err, http.StatusInternalServerError)
 		return
 	}
-
-	total := len(activeAuths)
-	if total == 0 {
-		c.JSON(http.StatusOK, model.Response{Code: 200, Message: "当前名下暂无生效中的授权策略", Data: RevokeAllResultDTO{Total: 0}})
+	if res.Total == 0 {
+		c.JSON(http.StatusOK, model.Response{Code: 200, Message: "当前名下暂无生效中的授权策略", Data: res})
 		return
 	}
-
-	revokedCount := 0
-	failedCount := 0
-	details := make([]RevokeItemDetail, 0, total)
-
-	for _, a := range activeAuths {
-		// 阶段 1: 原子条件更新抢占该条记录撤销权，防止并发一键撤销或并发单笔撤销产生重复 Fabric 上链
-		rowsAffected, claimErr := repository.DefaultAuthPolicyRepository.TryClaimRevokingActive(a.ID, patientID)
-		if claimErr != nil || rowsAffected == 0 {
-			// 该记录已被并发处理或已处于非 ACTIVE 状态，安全跳过
-			continue
-		}
-
-		// 阶段 2/3: 链上存证并持久化终态
-		_, statusTag, txID, errMsg := executeRevokeAuthChainAndPersist(
-			&a,
-			patientID,
-			"区块链存证服务未就绪，禁止假成功撤回",
-			"区块链撤销存证失败",
-			"链上撤回已确权",
-		)
-		if statusTag == "COMPLETED" {
-			revokedCount++
-			details = append(details, RevokeItemDetail{
-				AuthID:     a.ID,
-				AuthNo:     a.AuthNo,
-				Status:     "COMPLETED",
-				FabricTxID: txID,
-			})
-		} else {
-			failedCount++
-			details = append(details, RevokeItemDetail{
-				AuthID:     a.ID,
-				AuthNo:     a.AuthNo,
-				Status:     statusTag,
-				FabricTxID: txID,
-				Error:      errMsg,
-			})
-		}
-	}
-
-	resResult := "SUCCESS"
-	if failedCount > 0 && revokedCount == 0 {
-		resResult = "FAILED"
-	} else if failedCount > 0 {
-		resResult = "PARTIAL"
-	}
-
-	service.DefaultAuditService.LogDetailed(service.AuditEntry{
-		UserID:        patientID,
-		OperationType: "REVOKE_ALL_AUTH",
-		TargetType:    "AUTHORIZATION",
-		TargetID:      fmt.Sprintf("SUCCESS_%d_FAIL_%d", revokedCount, failedCount),
-		HospitalID:    0,
-		Result:        resResult,
-		RiskLevel:     "LOW",
-		Source:        source,
-		Reason:        fmt.Sprintf("患者一键撤销名下授权: 成功 %d / 失败 %d", revokedCount, failedCount),
-		IPAddress:     clientIP,
-		UserAgent:     userAgent,
-	})
-
-	resultDTO := RevokeAllResultDTO{
-		Total:        total,
-		RevokedCount: revokedCount,
-		FailedCount:  failedCount,
-		Details:      details,
-	}
-
-	msg := fmt.Sprintf("一键撤销处理完毕：成功撤销 %d 份，失败 %d 份（详情已上链存证）", revokedCount, failedCount)
-	c.JSON(http.StatusOK, model.Response{
-		Code:    200,
-		Message: msg,
-		Data:    resultDTO,
-	})
+	msg := fmt.Sprintf("一键撤销处理完毕：成功撤销 %d 份，失败 %d 份（详情已上链存证）", res.RevokedCount, res.FailedCount)
+	c.JSON(http.StatusOK, model.Response{Code: 200, Message: msg, Data: res})
 }
 
-// RetryRevokeAuthorization 单笔重试处于异常撤销状态（REVOKE_FAILED / NEEDS_RECONCILIATION / 超时的 REVOKE_PENDING）的授权
 func (ctrl *AccessController) RetryRevokeAuthorization(c *gin.Context) {
-	patientID := c.GetUint64("user_id")
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的授权 ID"})
 		return
 	}
-
-	authPtr, err := repository.DefaultAuthPolicyRepository.FindPatientAuthorization(id, patientID)
-	if err != nil || authPtr == nil {
-		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "未找到该授权条目"})
-		return
-	}
-	auth := *authPtr
-
-	// PAT-03: 隐私锁定策略受系统保护，禁止通过重试撤销接口移除
-	if auth.AuthTargetType == "PRIVATE" {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "隐私锁定策略受系统保护，请前往「我的病历 -> 共享可见性设置」中调整，不可通过重试撤销接口移除", Data: auth})
-		return
-	}
-
-	if auth.Status == "REVOKED" {
-		c.JSON(http.StatusOK, model.Response{Code: 200, Message: "该授权先前已成功完成链上撤销，无需重试", Data: auth})
-		return
-	}
-
-	// 仅允许对 REVOKE_FAILED / NEEDS_RECONCILIATION / REVOKE_PENDING 发起重试补偿
-	switch auth.Status {
-	case "REVOKE_FAILED", "NEEDS_RECONCILIATION", "REVOKE_PENDING":
-	default:
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: fmt.Sprintf("授权状态 (%s) 不支持重试撤销，仅支持 REVOKE_FAILED / NEEDS_RECONCILIATION / 超时 REVOKE_PENDING", auth.Status), Data: auth})
-		return
-	}
-
-	// 场景 A: NEEDS_RECONCILIATION 对账补偿
-	// 链上先前已提交成功并留存 RevokeTxID，严禁重复提交 Fabric，直接补偿同步本地数据库为 REVOKED 终态
-	if auth.Status == "NEEDS_RECONCILIATION" && auth.RevokeTxID != "" {
-		if err := repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(auth.ID, map[string]interface{}{
-			"status":       "REVOKED",
-			"revoke_error": "",
-			"updated_at":   time.Now(),
-		}); err != nil {
-			c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: fmt.Sprintf("本地状态对账同步失败: %v", err)})
-			return
-		}
-		auth.Status = "REVOKED"
-		auth.RevokeError = ""
-		service.DefaultAuditService.Log(patientID, "RECONCILE_REVOKE", "AUTH", auth.AuthNo, 0, "SUCCESS", "LOW", c.ClientIP())
-		c.JSON(http.StatusOK, model.Response{Code: 200, Message: "已成功对账同步链上撤销终态", Data: auth})
-		return
-	}
-
-	// 场景 B: REVOKE_PENDING 状态检查
-	// 若处于 REVOKE_PENDING 且更新时间在 2 分钟以内，说明可能有在途处理，防止并发重试干扰
-	if auth.Status == "REVOKE_PENDING" && time.Since(auth.UpdatedAt) < 2*time.Minute {
-		c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该授权正在撤销处理中（耗时未超过 2 分钟），请勿频繁重试", Data: auth})
-		return
-	}
-
-	// 状态机流转 1: 原子 CAS 抢占重试撤销执行权，避免并发重试重复提交 Fabric 交易
-	staleCutoff := time.Now().Add(-2 * time.Minute)
-	rowsAffected, claimErr := repository.DefaultAuthPolicyRepository.TryClaimRetryRevokingFailed(auth.ID, patientID, staleCutoff)
-	if claimErr != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: fmt.Sprintf("原子抢占重试状态失败: %v", claimErr)})
-		return
-	}
-	if rowsAffected == 0 {
-		latest, _ := repository.DefaultAuthPolicyRepository.FindPatientAuthorization(auth.ID, patientID)
-		if latest != nil && latest.Status == "REVOKED" {
-			c.JSON(http.StatusOK, model.Response{Code: 200, Message: "该授权先前已成功完成链上撤销，无需重试", Data: *latest})
-			return
-		}
-		c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该授权正在被并发处理或状态已变更，请刷新后重试", Data: latest})
-		return
-	}
-
-	httpStatus, statusTag, txID, errMsg := executeRevokeAuthChainAndPersist(
-		&auth,
-		patientID,
-		"区块链存证服务未就绪，重试中断",
-		"重试提交区块链撤销失败",
-		"重试链上撤回已成功",
-	)
-	if httpStatus == http.StatusServiceUnavailable {
-		c.JSON(http.StatusServiceUnavailable, model.Response{Code: 503, Message: "区块链存证服务未连接，重试失败", Data: auth})
-		return
-	}
-	if statusTag == "REVOKE_FAILED" {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: errMsg, Data: auth})
-		return
-	}
-	if statusTag == "NEEDS_RECONCILIATION" {
-		c.JSON(http.StatusInternalServerError, model.Response{
-			Code:    500,
-			Message: errMsg,
+	out := service.DefaultAccessPolicyService.RetryRevokeAuthorization(id, c.GetUint64("user_id"), c.ClientIP())
+	if out.IsDesync && out.Auth != nil {
+		c.JSON(out.HTTPStatus, model.Response{
+			Code:    out.HTTPStatus,
+			Message: out.Message,
 			Data: gin.H{
-				"id":           auth.ID,
+				"id":           out.Auth.ID,
 				"status":       "NEEDS_RECONCILIATION",
-				"revoke_tx_id": txID,
+				"revoke_tx_id": out.TxID,
 			},
 		})
 		return
 	}
-
-	service.DefaultAuditService.Log(patientID, "RETRY_REVOKE", "AUTH", auth.AuthNo, 0, "SUCCESS", "LOW", c.ClientIP())
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "授权条目已成功重试并完成联盟链确权撤销", Data: auth})
+	c.JSON(out.HTTPStatus, model.Response{Code: out.HTTPStatus, Message: out.Message, Data: out.Auth})
 }
 
-// RetryFailedRevocations 批量重试名下所有处于 REVOKE_FAILED / NEEDS_RECONCILIATION 或超时 REVOKE_PENDING 的授权条目
 func (ctrl *AccessController) RetryFailedRevocations(c *gin.Context) {
-	patientID := c.GetUint64("user_id")
-	clientIP := c.ClientIP()
-	userAgent := c.Request.UserAgent()
-
-	failedAuths, err := repository.DefaultAuthPolicyRepository.FindFailedRevokeAuthorizationsByPatient(patientID)
+	res, err := service.DefaultAccessPolicyService.RetryFailedRevocations(
+		c.GetUint64("user_id"),
+		c.GetHeader("X-Source"),
+		c.ClientIP(),
+		c.Request.UserAgent(),
+	)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: fmt.Sprintf("查询失败授权列表失败: %v", err)})
+		respondServiceError(c, err, http.StatusInternalServerError)
 		return
 	}
-
-	total := len(failedAuths)
-	if total == 0 {
-		c.JSON(http.StatusOK, model.Response{Code: 200, Message: "当前名下没有需要重试的失败撤回条目", Data: RevokeAllResultDTO{Total: 0}})
+	if res.Total == 0 {
+		c.JSON(http.StatusOK, model.Response{Code: 200, Message: "当前名下没有需要重试的失败撤回条目", Data: res})
 		return
 	}
-
-	revokedCount := 0
-	failedCount := 0
-	details := make([]RevokeItemDetail, 0, total)
-
-	staleCutoff := time.Now().Add(-2 * time.Minute)
-	for _, a := range failedAuths {
-		if a.AuthTargetType == "PRIVATE" {
-			continue
-		}
-		// 场景 A: 处于 NEEDS_RECONCILIATION 且链上已生成 RevokeTxID
-		if a.Status == "NEEDS_RECONCILIATION" && a.RevokeTxID != "" {
-			err := repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(a.ID, map[string]interface{}{
-				"status":       "REVOKED",
-				"revoke_error": "",
-				"updated_at":   time.Now(),
-			})
-			if err == nil {
-				revokedCount++
-				details = append(details, RevokeItemDetail{
-					AuthID:     a.ID,
-					AuthNo:     a.AuthNo,
-					Status:     "COMPLETED",
-					FabricTxID: a.RevokeTxID,
-				})
-			} else {
-				failedCount++
-				details = append(details, RevokeItemDetail{
-					AuthID: a.ID,
-					AuthNo: a.AuthNo,
-					Status: "NEEDS_RECONCILIATION",
-					Error:  err.Error(),
-				})
-			}
-			continue
-		}
-
-		// 场景 B: 处于 REVOKE_PENDING 且未超时（2 分钟内），跳过以防干扰在途处理
-		if a.Status == "REVOKE_PENDING" && time.Since(a.UpdatedAt) < 2*time.Minute {
-			continue
-		}
-
-		rowsAffected, claimErr := repository.DefaultAuthPolicyRepository.TryClaimRetryRevokingFailed(a.ID, patientID, staleCutoff)
-		if claimErr != nil || rowsAffected == 0 {
-			continue
-		}
-
-		_, statusTag, txID, errMsg := executeRevokeAuthChainAndPersist(
-			&a,
-			patientID,
-			"区块链存证服务未就绪，重试中断",
-			"重试区块链撤销存证失败",
-			"链上撤回已确权",
-		)
-		if statusTag == "COMPLETED" {
-			revokedCount++
-			details = append(details, RevokeItemDetail{
-				AuthID:     a.ID,
-				AuthNo:     a.AuthNo,
-				Status:     "COMPLETED",
-				FabricTxID: txID,
-			})
-		} else {
-			failedCount++
-			details = append(details, RevokeItemDetail{
-				AuthID:     a.ID,
-				AuthNo:     a.AuthNo,
-				Status:     statusTag,
-				FabricTxID: txID,
-				Error:      errMsg,
-			})
-		}
-	}
-
-	source := c.GetHeader("X-Source")
-	if source == "" {
-		source = "WEB"
-	}
-	resResult := "SUCCESS"
-	if failedCount > 0 && revokedCount == 0 {
-		resResult = "FAILED"
-	} else if failedCount > 0 {
-		resResult = "PARTIAL"
-	}
-
-	service.DefaultAuditService.LogDetailed(service.AuditEntry{
-		UserID:        patientID,
-		OperationType: "RETRY_ALL_FAILED_AUTH",
-		TargetType:    "AUTHORIZATION",
-		TargetID:      fmt.Sprintf("SUCCESS_%d_FAIL_%d", revokedCount, failedCount),
-		HospitalID:    0,
-		Result:        resResult,
-		RiskLevel:     "LOW",
-		Source:        source,
-		Reason:        fmt.Sprintf("重试补偿撤销名下失败授权: 成功 %d / 仍失败 %d", revokedCount, failedCount),
-		IPAddress:     clientIP,
-		UserAgent:     userAgent,
-	})
-
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
-		Message: fmt.Sprintf("重试对账完成：成功确权撤销 %d 份，仍失败 %d 份", revokedCount, failedCount),
-		Data: RevokeAllResultDTO{
-			Total:        total,
-			RevokedCount: revokedCount,
-			FailedCount:  failedCount,
-			Details:      details,
-		},
+		Message: fmt.Sprintf("重试对账完成：成功确权撤销 %d 份，仍失败 %d 份", res.RevokedCount, res.FailedCount),
+		Data:    res,
 	})
 }
