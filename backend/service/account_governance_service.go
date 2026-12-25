@@ -773,10 +773,8 @@ func (s *AccountGovernanceService) finalizeResignationPostCommit(
 			})
 			if cErr != nil {
 				AuditChainAnchoringPending(operatorID, "REVOKE_AUTH_ON_RESIGN_PENDING", "AUTH", a.AuthNo, res.HospitalID, cErr)
-			} else if txID != "" && repository.DB != nil {
-				_ = repository.DB.Model(&model.Authorization{}).
-					Where("id = ? AND (revoke_tx_id = '' OR revoke_tx_id IS NULL)", a.ID).
-					Update("revoke_tx_id", txID).Error
+			} else if txID != "" && repository.IsDBInitialized() {
+				_ = repository.DefaultConsistencyRepository.BackfillAuthorizationRevokeTxIDByID(a.ID, txID)
 			}
 		}
 	}

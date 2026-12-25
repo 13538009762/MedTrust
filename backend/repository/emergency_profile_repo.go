@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -9,16 +10,37 @@ import (
 	"medtrust-backend/model"
 )
 
-type EmergencyProfileRepository struct{}
+type EmergencyProfileRepository struct {
+	db *gorm.DB
+}
 
 var DefaultEmergencyProfileRepository = &EmergencyProfileRepository{}
 
+func NewEmergencyProfileRepository(db *gorm.DB) *EmergencyProfileRepository {
+	return &EmergencyProfileRepository{db: db}
+}
+
+func (r *EmergencyProfileRepository) conn() *gorm.DB {
+	if r != nil && r.db != nil {
+		return r.db
+	}
+	return DB
+}
+
+func (r *EmergencyProfileRepository) connWithCtx(ctx context.Context) *gorm.DB {
+	db := r.conn()
+	if db != nil && ctx != nil {
+		return db.WithContext(ctx)
+	}
+	return db
+}
+
 func (r *EmergencyProfileRepository) FindByPatientID(patientID uint64) (*model.PatientEmergencyProfile, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var p model.PatientEmergencyProfile
-	if err := DB.Where("patient_id = ?", patientID).First(&p).Error; err != nil {
+	if err := r.conn().Where("patient_id = ?", patientID).First(&p).Error; err != nil {
 		return nil, err
 	}
 	return &p, nil
@@ -27,14 +49,14 @@ func (r *EmergencyProfileRepository) FindByPatientID(patientID uint64) (*model.P
 // FindByPatientIDs 批量查询指定患者的急救健康档案映射（零 N+1）
 func (r *EmergencyProfileRepository) FindByPatientIDs(patientIDs []uint64) (map[uint64]model.PatientEmergencyProfile, error) {
 	res := make(map[uint64]model.PatientEmergencyProfile)
-	if DB == nil {
+	if r.conn() == nil {
 		return res, errors.New("database not initialized")
 	}
 	if len(patientIDs) == 0 {
 		return res, nil
 	}
 	var list []model.PatientEmergencyProfile
-	if err := DB.Where("patient_id IN ?", patientIDs).Find(&list).Error; err != nil {
+	if err := r.conn().Where("patient_id IN ?", patientIDs).Find(&list).Error; err != nil {
 		return res, err
 	}
 	for _, item := range list {
@@ -45,7 +67,7 @@ func (r *EmergencyProfileRepository) FindByPatientIDs(patientIDs []uint64) (map[
 
 // Upsert 按 patient_id 原子新建或更新患者急救健康档案，保留最新编辑人身份快照
 func (r *EmergencyProfileRepository) Upsert(profile *model.PatientEmergencyProfile) error {
-	if DB == nil {
+	if r.conn() == nil {
 		return errors.New("database not initialized")
 	}
 	if profile == nil || profile.PatientID == 0 {
@@ -54,7 +76,7 @@ func (r *EmergencyProfileRepository) Upsert(profile *model.PatientEmergencyProfi
 	now := time.Now()
 	profile.CreatedAt = now
 	profile.UpdatedAt = now
-	return DB.Transaction(func(tx *gorm.DB) error {
+	return r.conn().Transaction(func(tx *gorm.DB) error {
 		updates := map[string]interface{}{
 			"blood_type":            profile.BloodType,
 			"allergies":             profile.Allergies,

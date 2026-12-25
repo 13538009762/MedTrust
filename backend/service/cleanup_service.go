@@ -85,7 +85,7 @@ func StartBackgroundMaintenance(ctx context.Context) {
 
 // RunCompensationMaintenanceTick 执行单轮补偿与对账巡检，确保同 Tick 内不重复重试同一病历
 func RunCompensationMaintenanceTick() {
-	if repository.DB == nil || blockchain.DefaultService == nil {
+	if !repository.IsDBInitialized() || blockchain.DefaultService == nil {
 		return
 	}
 	processed, recovered, handledRecords := ProcessPendingConsistencyTasksWithProcessed()

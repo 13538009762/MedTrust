@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -133,12 +134,26 @@ func ensureDSNTimeouts(dsn string) string {
 	return trimmed + "&" + strings.Join(additions, "&")
 }
 
+// IsDBInitialized 轻量数据库就绪检查（替代 service 层直接读取 repository.DB）
+func IsDBInitialized() bool {
+	return DB != nil
+}
+
 // Transaction WP-14/WP-15: 多表原子写事务封装。fn 返回 error 时自动回滚。
 func Transaction(fn func(tx *TxRunner) error) error {
+	return TransactionWithContext(context.Background(), fn)
+}
+
+// TransactionWithContext 支持传入 context.Context 的多表原子写事务封装。
+func TransactionWithContext(ctx context.Context, fn func(tx *TxRunner) error) error {
 	if DB == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Transaction(func(txDB *gorm.DB) error {
+	db := DB
+	if ctx != nil {
+		db = db.WithContext(ctx)
+	}
+	return db.Transaction(func(txDB *gorm.DB) error {
 		return fn(&TxRunner{db: txDB})
 	})
 }

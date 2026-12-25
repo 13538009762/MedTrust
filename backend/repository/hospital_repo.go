@@ -1,32 +1,55 @@
 package repository
 
 import (
+	"gorm.io/gorm"
+	"context"
 	"errors"
 
 	"medtrust-backend/model"
 )
 
-type HospitalRepository struct{}
+type HospitalRepository struct {
+	db *gorm.DB
+}
 
 var DefaultHospitalRepository = &HospitalRepository{}
 
+func NewHospitalRepository(db *gorm.DB) *HospitalRepository {
+	return &HospitalRepository{db: db}
+}
+
+func (r *HospitalRepository) conn() *gorm.DB {
+	if r != nil && r.db != nil {
+		return r.db
+	}
+	return DB
+}
+
+func (r *HospitalRepository) connWithCtx(ctx context.Context) *gorm.DB {
+	db := r.conn()
+	if db != nil && ctx != nil {
+		return db.WithContext(ctx)
+	}
+	return db
+}
+
 func (r *HospitalRepository) FindByID(id uint64) (*model.Hospital, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var h model.Hospital
-	if err := DB.First(&h, id).Error; err != nil {
+	if err := r.conn().First(&h, id).Error; err != nil {
 		return nil, err
 	}
 	return &h, nil
 }
 
 func (r *HospitalRepository) FindByHospitalNo(hospitalNo string) (*model.Hospital, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var h model.Hospital
-	if err := DB.Where("hospital_no = ?", hospitalNo).First(&h).Error; err != nil {
+	if err := r.conn().Where("hospital_no = ?", hospitalNo).First(&h).Error; err != nil {
 		return nil, err
 	}
 	return &h, nil
@@ -34,7 +57,7 @@ func (r *HospitalRepository) FindByHospitalNo(hospitalNo string) (*model.Hospita
 
 // FindByIDs WP-13: 批量拉取机构并建立 ID 映射 (WHERE id IN，消除列表端点 N+1)
 func (r *HospitalRepository) FindByIDs(ids []uint64) (map[uint64]model.Hospital, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	result := make(map[uint64]model.Hospital)
@@ -42,7 +65,7 @@ func (r *HospitalRepository) FindByIDs(ids []uint64) (map[uint64]model.Hospital,
 		return result, nil
 	}
 	var list []model.Hospital
-	if err := DB.Where("id IN ?", ids).Find(&list).Error; err != nil {
+	if err := r.conn().Where("id IN ?", ids).Find(&list).Error; err != nil {
 		return nil, err
 	}
 	for _, h := range list {
@@ -53,7 +76,7 @@ func (r *HospitalRepository) FindByIDs(ids []uint64) (map[uint64]model.Hospital,
 
 // FindDepartmentsByIDs WP-13: 批量拉取科室并建立 ID 映射 (WHERE id IN，消除列表端点 N+1)
 func (r *HospitalRepository) FindDepartmentsByIDs(ids []uint64) (map[uint64]model.Department, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	result := make(map[uint64]model.Department)
@@ -61,7 +84,7 @@ func (r *HospitalRepository) FindDepartmentsByIDs(ids []uint64) (map[uint64]mode
 		return result, nil
 	}
 	var list []model.Department
-	if err := DB.Where("id IN ?", ids).Find(&list).Error; err != nil {
+	if err := r.conn().Where("id IN ?", ids).Find(&list).Error; err != nil {
 		return nil, err
 	}
 	for _, d := range list {
@@ -71,62 +94,62 @@ func (r *HospitalRepository) FindDepartmentsByIDs(ids []uint64) (map[uint64]mode
 }
 
 func (r *HospitalRepository) ListHospitals() ([]model.Hospital, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var list []model.Hospital
-	err := DB.Find(&list).Error
+	err := r.conn().Find(&list).Error
 	return list, err
 }
 
 func (r *HospitalRepository) CreateHospital(h *model.Hospital) error {
-	if DB == nil {
+	if r.conn() == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Create(h).Error
+	return r.conn().Create(h).Error
 }
 
 func (r *HospitalRepository) UpdateHospital(id uint64, updates map[string]interface{}) (*model.Hospital, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var h model.Hospital
-	if err := DB.First(&h, id).Error; err != nil {
+	if err := r.conn().First(&h, id).Error; err != nil {
 		return nil, err
 	}
-	if err := DB.Model(&h).Updates(updates).Error; err != nil {
+	if err := r.conn().Model(&h).Updates(updates).Error; err != nil {
 		return nil, err
 	}
-	if err := DB.First(&h, id).Error; err != nil {
+	if err := r.conn().First(&h, id).Error; err != nil {
 		return nil, err
 	}
 	return &h, nil
 }
 
 func (r *HospitalRepository) UpdateHospitalStatus(id uint64, status int8) error {
-	if DB == nil {
+	if r.conn() == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Model(&model.Hospital{}).Where("id = ?", id).Update("status", status).Error
+	return r.conn().Model(&model.Hospital{}).Where("id = ?", id).Update("status", status).Error
 }
 
 func (r *HospitalRepository) FindDepartmentByID(id uint64) (*model.Department, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var d model.Department
-	if err := DB.First(&d, id).Error; err != nil {
+	if err := r.conn().First(&d, id).Error; err != nil {
 		return nil, err
 	}
 	return &d, nil
 }
 
 func (r *HospitalRepository) FindDepartmentByHospAndNo(hospitalID uint64, deptNo string) (*model.Department, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var d model.Department
-	if err := DB.Where("hospital_id = ? AND dept_no = ?", hospitalID, deptNo).First(&d).Error; err != nil {
+	if err := r.conn().Where("hospital_id = ? AND dept_no = ?", hospitalID, deptNo).First(&d).Error; err != nil {
 		return nil, err
 	}
 	return &d, nil
@@ -134,11 +157,11 @@ func (r *HospitalRepository) FindDepartmentByHospAndNo(hospitalID uint64, deptNo
 
 // FindDepartmentByHospAndName ADM-06: 校验同一医疗机构下是否已存在同名科室
 func (r *HospitalRepository) FindDepartmentByHospAndName(hospitalID uint64, name string, excludeID uint64) (*model.Department, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var d model.Department
-	q := DB.Where("hospital_id = ? AND name = ?", hospitalID, name)
+	q := r.conn().Where("hospital_id = ? AND name = ?", hospitalID, name)
 	if excludeID > 0 {
 		q = q.Where("id != ?", excludeID)
 	}
@@ -149,11 +172,11 @@ func (r *HospitalRepository) FindDepartmentByHospAndName(hospitalID uint64, name
 }
 
 func (r *HospitalRepository) ListDepartments(hospitalID uint64) ([]model.Department, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var list []model.Department
-	query := DB.Model(&model.Department{})
+	query := r.conn().Model(&model.Department{})
 	if hospitalID > 0 {
 		query = query.Where("hospital_id = ?", hospitalID)
 	}
@@ -162,50 +185,50 @@ func (r *HospitalRepository) ListDepartments(hospitalID uint64) ([]model.Departm
 }
 
 func (r *HospitalRepository) CreateDepartment(dept *model.Department) error {
-	if DB == nil {
+	if r.conn() == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Create(dept).Error
+	return r.conn().Create(dept).Error
 }
 
 func (r *HospitalRepository) UpdateDepartment(id uint64, updates map[string]interface{}) (*model.Department, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var dept model.Department
-	if err := DB.First(&dept, id).Error; err != nil {
+	if err := r.conn().First(&dept, id).Error; err != nil {
 		return nil, err
 	}
-	if err := DB.Model(&dept).Updates(updates).Error; err != nil {
+	if err := r.conn().Model(&dept).Updates(updates).Error; err != nil {
 		return nil, err
 	}
-	if err := DB.First(&dept, id).Error; err != nil {
+	if err := r.conn().First(&dept, id).Error; err != nil {
 		return nil, err
 	}
 	return &dept, nil
 }
 
 func (r *HospitalRepository) CountUsersByDepartment(deptID uint64) (int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0, errors.New("database not initialized")
 	}
 	var count int64
-	err := DB.Model(&model.User{}).Where("department_id = ?", deptID).Count(&count).Error
+	err := r.conn().Model(&model.User{}).Where("department_id = ?", deptID).Count(&count).Error
 	return count, err
 }
 
 func (r *HospitalRepository) CountRecordsByDepartment(deptID uint64) (int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0, errors.New("database not initialized")
 	}
 	var count int64
-	err := DB.Model(&model.MedicalRecord{}).Where("department_id = ?", deptID).Count(&count).Error
+	err := r.conn().Model(&model.MedicalRecord{}).Where("department_id = ?", deptID).Count(&count).Error
 	return count, err
 }
 
 func (r *HospitalRepository) DeleteDepartment(id uint64) error {
-	if DB == nil {
+	if r.conn() == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Delete(&model.Department{}, id).Error
+	return r.conn().Delete(&model.Department{}, id).Error
 }

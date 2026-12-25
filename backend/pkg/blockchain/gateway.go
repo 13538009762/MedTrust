@@ -74,23 +74,35 @@ type AuditLog struct {
 	Timestamp string `json:"timestamp"`
 }
 
-// BlockchainService 统一区块链服务抽象接口 (满足正式 Fabric 2.5 Gateway 与本地容灾 Mock 互换)
-type BlockchainService interface {
+// AssetLedger 通用账本资产读写接口（供存证、核验与历史溯源调用方最小依赖使用）
+type AssetLedger interface {
 	CommitAsset(assetType, assetID string, payload map[string]interface{}) (txID string, height uint64, err error)
 	QueryAsset(assetID string) (map[string]interface{}, bool)
-	GetStats() (totalTx int, currentHeight uint64)
 	GetHistory(assetID string) ([]ChainRecord, error)
+}
+
+// LedgerStatusProvider 区块链节点状态与统计信息接口（供健康检查与监控看板最小依赖使用）
+type LedgerStatusProvider interface {
+	GetStats() (totalTx int, currentHeight uint64)
 	IsLiveFabric() bool
 	GetBlockchainStatus() BlockchainStatusDTO
+}
 
-	// 高阶规范方法
+// DomainChainClient 医疗业务领域高阶链上操作接口
+type DomainChainClient interface {
 	CreateMedicalAsset(asset MedicalAssetPayload) (txID string, blockHeight uint64, err error)
 	QueryMedicalAsset(recordNo string) (*MedicalAssetPayload, error)
 	CreateAuthorizationRecord(auth AuthorizationPayload) (txID string, err error)
 	RevokeAuthorizationRecord(authNo string) (txID string, err error)
 	CreateEmergencyRecord(ev EmergencyPayload) (txID string, err error)
 	UpdateEmergencyStatus(eventNo string, newStatus string) (txID string, err error)
-	CreateAuditRecord(audit AuditPayload) (txID string, err error)
+}
+
+// BlockchainService 统一区块链服务抽象接口 (满足正式 Fabric 2.5 Gateway 与本地容灾 Mock 互换)
+type BlockchainService interface {
+	AssetLedger
+	LedgerStatusProvider
+	DomainChainClient
 }
 
 // DefaultService 全局单例区块链服务实例
@@ -150,16 +162,6 @@ type EmergencyPayload struct {
 	Reason     string `json:"reason"`
 	Timestamp  string `json:"timestamp"`
 	Status     string `json:"status"` // PENDING_AUDIT / CLOSED_APPROVED / CLOSED_VIOLATION
-}
-
-// AuditPayload 链上可信审计日志载荷
-type AuditPayload struct {
-	LogID      string `json:"log_id"`
-	UserID     string `json:"user_id"`
-	Action     string `json:"action"` // UPLOAD / ACCESS / AUTHORIZE / REVOKE / BREAK_GLASS / VERIFY
-	ResourceID string `json:"resource_id"`
-	Result     string `json:"result"` // SUCCESS / INTERCEPTED / TAMPERED
-	Timestamp  string `json:"timestamp"`
 }
 
 // FabricGatewayClient 别名映射
@@ -260,19 +262,6 @@ func (m *MockLedgerService) UpdateEmergencyStatus(eventNo string, newStatus stri
 	return txID, err
 }
 
-func (m *MockLedgerService) CreateAuditRecord(audit AuditPayload) (txID string, err error) {
-	payload := map[string]interface{}{
-		"log_id":      audit.LogID,
-		"user_id":     audit.UserID,
-		"action":      audit.Action,
-		"resource_id": audit.ResourceID,
-		"result":      audit.Result,
-		"timestamp":   audit.Timestamp,
-	}
-	txID, _, err = m.CommitAsset("AUDIT_RECORD", audit.LogID, payload)
-	return txID, err
-}
-
 // --- FabricGatewayService 高阶方法实现 ---
 
 func (s *FabricGatewayService) CreateMedicalAsset(asset MedicalAssetPayload) (string, uint64, error) {
@@ -350,18 +339,5 @@ func (s *FabricGatewayService) UpdateEmergencyStatus(eventNo string, newStatus s
 		"timestamp":     time.Now().Format(time.RFC3339),
 	}
 	txID, _, err := s.CommitAsset("EMERGENCY_STATUS", eventNo, payload)
-	return txID, err
-}
-
-func (s *FabricGatewayService) CreateAuditRecord(audit AuditPayload) (string, error) {
-	payload := map[string]interface{}{
-		"log_id":      audit.LogID,
-		"user_id":     audit.UserID,
-		"action":      audit.Action,
-		"resource_id": audit.ResourceID,
-		"result":      audit.Result,
-		"timestamp":   audit.Timestamp,
-	}
-	txID, _, err := s.CommitAsset("AUDIT_RECORD", audit.LogID, payload)
 	return txID, err
 }

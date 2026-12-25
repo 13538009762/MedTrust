@@ -133,9 +133,9 @@ func InitAccessEngine(low, high int) {
 	}
 }
 
-// isRepoInit WP-15: 轻量数据库就绪检查（替代直接访问 repository.DB 字段）
+// isRepoInit WP-15: 轻量数据库就绪检查（通过 repository.IsDBInitialized 隔离底层 DB 实例）
 func isRepoInit() bool {
-	return repository.DB != nil
+	return repository.IsDBInitialized()
 }
 
 func (e *AccessEngine) SetClock(fn func() time.Time) {

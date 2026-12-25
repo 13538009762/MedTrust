@@ -275,20 +275,17 @@ func buildUploadRecordModel(p UploadRecordParams, recordNo string, doc *model.Us
 }
 
 func handleUploadIPFSFailure(err error, resumeRecord *model.MedicalRecord, record *model.MedicalRecord) {
-	if !errors.Is(err, ipfs.ErrIPFSNodeUnavailable) || repository.DB == nil {
+	if !errors.Is(err, ipfs.ErrIPFSNodeUnavailable) || !repository.IsDBInitialized() {
 		return
 	}
 	syncErrMsg := fmt.Sprintf("IPFS 节点暂不可达，保持待补偿: %v", err)
 	if resumeRecord != nil {
-		_ = repository.DB.Model(&model.MedicalRecord{}).Where("id = ?", resumeRecord.ID).Updates(map[string]interface{}{
-			"sync_status": SyncStatusPending,
-			"sync_error":  syncErrMsg,
-		}).Error
+		_ = repository.DefaultConsistencyRepository.MarkRecordSyncPending(resumeRecord.ID, syncErrMsg)
 		return
 	}
 	record.SyncStatus = SyncStatusPending
 	record.SyncError = syncErrMsg
-	_ = repository.DB.Create(record).Error
+	_ = repository.DefaultConsistencyRepository.CreatePendingMedicalRecord(record)
 }
 
 func applyResumeRecordMetadata(resumeRecord *model.MedicalRecord, record *model.MedicalRecord, now time.Time) {
@@ -441,7 +438,7 @@ func anchorRecordWithOutbox(record *model.MedicalRecord, outboxID uint64, chainP
 }
 
 func markRecordAndOutboxCompleted(recordID, outboxID uint64, txID string, height uint64, guardNotCompleted bool) error {
-	if guardNotCompleted && repository.DB == nil {
+	if guardNotCompleted && !repository.IsDBInitialized() {
 		return nil
 	}
 	return repository.Transaction(func(tx *repository.TxRunner) error {
@@ -469,20 +466,11 @@ func markRecordAndOutboxCompleted(recordID, outboxID uint64, txID string, height
 }
 
 func markRecordRetryingAndOutboxError(recordID, outboxID uint64, chainErr error) {
-	if repository.DB == nil {
+	if !repository.IsDBInitialized() {
 		return
 	}
-	_ = repository.DB.Model(&model.MedicalRecord{}).
-		Where("id = ? AND sync_status != ?", recordID, SyncStatusCompleted).
-		Updates(map[string]interface{}{
-			"sync_status": SyncStatusRetrying,
-			"sync_error":  fmt.Sprintf("区块链存证待补偿: %v", chainErr),
-		}).Error
-	_ = repository.DB.Model(&model.ConsistencyTask{}).Where("id = ?", outboxID).Updates(map[string]interface{}{
-		"last_error":    chainErr.Error(),
-		"next_retry_at": nil,
-		"updated_at":    time.Now(),
-	}).Error
+	_ = repository.DefaultConsistencyRepository.MarkRecordSyncRetryingByID(recordID, fmt.Sprintf("区块链存证待补偿: %v", chainErr))
+	_ = repository.DefaultConsistencyRepository.UpdateTaskErrorImmediate(outboxID, chainErr.Error(), time.Now())
 }
 
 func (u *MedicalUploadService) anchorUploadedRecord(p UploadRecordParams, doc *model.User, record *model.MedicalRecord, fileRecord *model.MedicalFile, outboxTask *model.ConsistencyTask, chainPayload map[string]interface{}) (*model.MedicalRecord, error) {

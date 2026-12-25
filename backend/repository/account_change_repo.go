@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -9,48 +10,69 @@ import (
 	"medtrust-backend/model"
 )
 
-type AccountChangeRepository struct{}
+type AccountChangeRepository struct {
+	db *gorm.DB
+}
 
 var DefaultAccountChangeRepository = &AccountChangeRepository{}
 
+func NewAccountChangeRepository(db *gorm.DB) *AccountChangeRepository {
+	return &AccountChangeRepository{db: db}
+}
+
+func (r *AccountChangeRepository) conn() *gorm.DB {
+	if r != nil && r.db != nil {
+		return r.db
+	}
+	return DB
+}
+
+func (r *AccountChangeRepository) connWithCtx(ctx context.Context) *gorm.DB {
+	db := r.conn()
+	if db != nil && ctx != nil {
+		return db.WithContext(ctx)
+	}
+	return db
+}
+
 func (r *AccountChangeRepository) Create(req *model.AccountChangeRequest) error {
-	if DB == nil {
+	if r.conn() == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Create(req).Error
+	return r.conn().Create(req).Error
 }
 
 func (r *AccountChangeRepository) FindByID(id uint64) (*model.AccountChangeRequest, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var req model.AccountChangeRequest
-	if err := DB.First(&req, id).Error; err != nil {
+	if err := r.conn().First(&req, id).Error; err != nil {
 		return nil, err
 	}
 	return &req, nil
 }
 
 func (r *AccountChangeRepository) HasPendingByUserAndType(userID uint64, reqType string) (bool, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return false, errors.New("database not initialized")
 	}
 	var count int64
-	err := DB.Model(&model.AccountChangeRequest{}).
+	err := r.conn().Model(&model.AccountChangeRequest{}).
 		Where("user_id = ? AND request_type = ? AND status = ?", userID, reqType, "PENDING").
 		Count(&count).Error
 	return count > 0, err
 }
 
 func (r *AccountChangeRepository) ListByUserID(userID uint64, limit int) ([]model.AccountChangeRequest, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	var list []model.AccountChangeRequest
-	err := DB.Where("user_id = ?", userID).
+	err := r.conn().Where("user_id = ?", userID).
 		Order("created_at DESC, id DESC").
 		Limit(limit).
 		Find(&list).Error
@@ -58,14 +80,14 @@ func (r *AccountChangeRepository) ListByUserID(userID uint64, limit int) ([]mode
 }
 
 func (r *AccountChangeRepository) ListRecentReviewedByUserID(userID uint64, since time.Time, limit int) ([]model.AccountChangeRequest, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	if limit <= 0 || limit > 50 {
 		limit = 15
 	}
 	var list []model.AccountChangeRequest
-	err := DB.Where("user_id = ? AND status IN ? AND reviewed_at >= ?", userID, []string{"APPROVED", "REJECTED"}, since).
+	err := r.conn().Where("user_id = ? AND status IN ? AND reviewed_at >= ?", userID, []string{"APPROVED", "REJECTED"}, since).
 		Order("reviewed_at DESC, id DESC").
 		Limit(limit).
 		Find(&list).Error
@@ -73,13 +95,13 @@ func (r *AccountChangeRepository) ListRecentReviewedByUserID(userID uint64, sinc
 }
 
 func (r *AccountChangeRepository) ListAll(status, reqType, keyword string, limit int) ([]model.AccountChangeRequest, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	q := DB.Model(&model.AccountChangeRequest{})
+	q := r.conn().Model(&model.AccountChangeRequest{})
 	if s := strings.ToUpper(strings.TrimSpace(status)); s != "" && s != "ALL" {
 		q = q.Where("status = ?", s)
 	}
@@ -89,7 +111,7 @@ func (r *AccountChangeRepository) ListAll(status, reqType, keyword string, limit
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := "%" + escapeLikePattern(kw) + "%"
 		var matchedUserIDs []uint64
-		_ = DB.Model(&model.User{}).
+		_ = r.conn().Model(&model.User{}).
 			Where("username LIKE ? OR real_name LIKE ? OR user_no LIKE ?", like, like, like).
 			Limit(200).
 			Pluck("id", &matchedUserIDs).Error
@@ -109,19 +131,19 @@ func (r *AccountChangeRepository) ListAll(status, reqType, keyword string, limit
 }
 
 func (r *AccountChangeRepository) CountPending() (int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0, errors.New("database not initialized")
 	}
 	var count int64
-	err := DB.Model(&model.AccountChangeRequest{}).Where("status = ?", "PENDING").Count(&count).Error
+	err := r.conn().Model(&model.AccountChangeRequest{}).Where("status = ?", "PENDING").Count(&count).Error
 	return count, err
 }
 
 func (r *AccountChangeRepository) CancelPendingByUser(id, userID uint64) (int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0, errors.New("database not initialized")
 	}
-	res := DB.Model(&model.AccountChangeRequest{}).
+	res := r.conn().Model(&model.AccountChangeRequest{}).
 		Where("id = ? AND user_id = ? AND status = ?", id, userID, "PENDING").
 		Updates(map[string]interface{}{
 			"status":     "CANCELLED",
@@ -131,10 +153,10 @@ func (r *AccountChangeRepository) CancelPendingByUser(id, userID uint64) (int64,
 }
 
 func (r *AccountChangeRepository) GetOffboardingWorkloadSummary(userID uint64, role string) (*model.OffboardingWorkloadSummary, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
-	return getOffboardingWorkloadSummaryWithDB(DB, userID, role)
+	return getOffboardingWorkloadSummaryWithDB(r.conn(), userID, role)
 }
 
 func (r *AccountChangeRepository) GetOffboardingWorkloadSummaryInTx(tx *TxRunner, userID uint64, role string) (*model.OffboardingWorkloadSummary, error) {
@@ -190,11 +212,11 @@ func getOffboardingWorkloadSummaryWithDB(db *gorm.DB, userID uint64, role string
 }
 
 func (r *AccountChangeRepository) ListActiveAdminIDs() ([]uint64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var ids []uint64
-	err := DB.Model(&model.User{}).
+	err := r.conn().Model(&model.User{}).
 		Where("role = ? AND status = ?", "admin", "NORMAL").
 		Pluck("id", &ids).Error
 	return ids, err

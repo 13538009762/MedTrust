@@ -246,12 +246,12 @@ func (s *AuditService) LogDetailed(entry AuditEntry) {
 }
 
 func enqueueAuditConsistencyFallback(logID string, payload map[string]interface{}, reason string) {
-	if repository.DB == nil || logID == "" {
+	if !repository.IsDBInitialized() || logID == "" {
 		return
 	}
 	payloadBytes, _ := json.Marshal(payload)
 	now := time.Now()
-	_ = repository.DB.Create(&model.ConsistencyTask{
+	_ = repository.DefaultConsistencyRepository.CreateTask(&model.ConsistencyTask{
 		BusinessType: "AUDIT",
 		BusinessID:   logID,
 		PayloadJSON:  string(payloadBytes),
@@ -259,5 +259,5 @@ func enqueueAuditConsistencyFallback(logID string, payload map[string]interface{
 		LastError:    reason,
 		CreatedAt:    now,
 		UpdatedAt:    now,
-	}).Error
+	})
 }

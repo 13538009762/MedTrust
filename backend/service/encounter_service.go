@@ -945,11 +945,8 @@ func (e *EncounterService) buildAndStoreEncounterFinalPDF(rec *model.MedicalReco
 
 	cid, err := e.medical().GetIPFSService().Add(cipherData)
 	if err != nil {
-		if errors.Is(err, ipfs.ErrIPFSNodeUnavailable) && repository.DB != nil {
-			_ = repository.DB.Model(&model.MedicalRecord{}).Where("id = ?", rec.ID).Updates(map[string]interface{}{
-				"sync_status": SyncStatusPending,
-				"sync_error":  fmt.Sprintf("IPFS 节点不可达，保持 PENDING 待补偿: %v", err),
-			}).Error
+		if errors.Is(err, ipfs.ErrIPFSNodeUnavailable) && repository.IsDBInitialized() {
+			_ = repository.DefaultConsistencyRepository.MarkRecordSyncPending(rec.ID, fmt.Sprintf("IPFS 节点不可达，保持 PENDING 待补偿: %v", err))
 		}
 		return nil, "", time.Time{}, fmt.Errorf("IPFS 密文存储失败: %w", err)
 	}

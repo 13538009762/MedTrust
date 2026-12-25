@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,22 +11,43 @@ import (
 	"medtrust-backend/model"
 )
 
-type AuditRepository struct{}
+type AuditRepository struct {
+	db *gorm.DB
+}
 
 var DefaultAuditRepository = &AuditRepository{}
 
+func NewAuditRepository(db *gorm.DB) *AuditRepository {
+	return &AuditRepository{db: db}
+}
+
+func (r *AuditRepository) conn() *gorm.DB {
+	if r != nil && r.db != nil {
+		return r.db
+	}
+	return DB
+}
+
+func (r *AuditRepository) connWithCtx(ctx context.Context) *gorm.DB {
+	db := r.conn()
+	if db != nil && ctx != nil {
+		return db.WithContext(ctx)
+	}
+	return db
+}
+
 func (r *AuditRepository) Create(log *model.AuditLog) error {
-	if DB == nil {
+	if r.conn() == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Create(log).Error
+	return r.conn().Create(log).Error
 }
 
 func (r *AuditRepository) List(userID, hospitalID uint64, opType, riskLevel string, limit, offset int) ([]model.AuditLog, int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, 0, errors.New("database not initialized")
 	}
-	query := DB.Model(&model.AuditLog{})
+	query := r.conn().Model(&model.AuditLog{})
 	if userID > 0 {
 		query = query.Where("user_id = ?", userID)
 	}
@@ -58,24 +80,24 @@ func (r *AuditRepository) List(userID, hospitalID uint64, opType, riskLevel stri
 }
 
 func (r *AuditRepository) CountRecentAccess(doctorID uint64, duration time.Duration) int64 {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0
 	}
 	var count int64
 	since := time.Now().Add(-duration)
-	DB.Model(&model.AuditLog{}).
+	r.conn().Model(&model.AuditLog{}).
 		Where("user_id = ? AND created_at >= ?", doctorID, since).
 		Count(&count)
 	return count
 }
 
 func (r *AuditRepository) CountDistinctPatients(doctorID uint64, duration time.Duration) int64 {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0
 	}
 	var count int64
 	since := time.Now().Add(-duration)
-	DB.Table("audit_logs").
+	r.conn().Table("audit_logs").
 		Joins("JOIN medical_records ON audit_logs.target_id = medical_records.record_no").
 		Where("audit_logs.user_id = ? AND audit_logs.operation_type IN ('ACCESS', 'ACCESS_EVALUATE') AND audit_logs.result IN ('SUCCESS', 'ALLOWED') AND audit_logs.created_at >= ?", doctorID, since).
 		Distinct("medical_records.patient_id").
@@ -84,19 +106,19 @@ func (r *AuditRepository) CountDistinctPatients(doctorID uint64, duration time.D
 }
 
 func (r *AuditRepository) CountHistoricalViolations(doctorID uint64, days int) int64 {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0
 	}
 	var count int64
 	since := time.Now().AddDate(0, 0, -days)
-	DB.Model(&model.EmergencyAccessEvent{}).
+	r.conn().Model(&model.EmergencyAccessEvent{}).
 		Where("doctor_id = ? AND audit_status = 'CLOSED_VIOLATION' AND created_at >= ?", doctorID, since).
 		Count(&count)
 	return count
 }
 
 func (r *AuditRepository) GetDashboardStats() (*model.DashboardStatsDTO, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 
@@ -107,17 +129,17 @@ func (r *AuditRepository) GetDashboardStats() (*model.DashboardStatsDTO, error) 
 
 	// 跨院共享与调阅总数
 	var accessCount int64
-	DB.Model(&model.AuditLog{}).Where("operation_type IN ('ACCESS', 'ACCESS_EVALUATE', 'BREAK_GLASS') AND result IN ('SUCCESS', 'ALLOWED')").Count(&accessCount)
+	r.conn().Model(&model.AuditLog{}).Where("operation_type IN ('ACCESS', 'ACCESS_EVALUATE', 'BREAK_GLASS') AND result IN ('SUCCESS', 'ALLOWED')").Count(&accessCount)
 	stats.TotalSharedCount = accessCount
 
 	// 高危拦截
 	var highRiskCount int64
-	DB.Model(&model.AuditLog{}).Where("risk_level = 'HIGH' OR result = 'INTERCEPTED'").Count(&highRiskCount)
+	r.conn().Model(&model.AuditLog{}).Where("risk_level = 'HIGH' OR result = 'INTERCEPTED'").Count(&highRiskCount)
 	stats.HighRiskAlerts = highRiskCount
 
 	// 待审急诊事件（对齐 EmergencyRepository.CountPendingAudits）
 	var pendingEmg int64
-	DB.Model(&model.EmergencyAccessEvent{}).Where("audit_status IN ('PENDING_AUDIT', 'UNDER_INVESTIGATION')").Count(&pendingEmg)
+	r.conn().Model(&model.EmergencyAccessEvent{}).Where("audit_status IN ('PENDING_AUDIT', 'UNDER_INVESTIGATION')").Count(&pendingEmg)
 	stats.PendingEmergencies = pendingEmg
 
 	// 风险分布
@@ -126,7 +148,7 @@ func (r *AuditRepository) GetDashboardStats() (*model.DashboardStatsDTO, error) 
 		Count     int64
 	}
 	var rcList []riskCount
-	DB.Model(&model.AuditLog{}).Select("risk_level, count(*) as count").Group("risk_level").Scan(&rcList)
+	r.conn().Model(&model.AuditLog{}).Select("risk_level, count(*) as count").Group("risk_level").Scan(&rcList)
 	for _, rc := range rcList {
 		stats.RiskDistribution[rc.RiskLevel] = rc.Count
 	}
@@ -166,29 +188,29 @@ type PatientAuditFilter struct {
 }
 
 func (r *AuditRepository) CountTotal() int64 {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0
 	}
 	var count int64
-	DB.Model(&model.AuditLog{}).Count(&count)
+	r.conn().Model(&model.AuditLog{}).Count(&count)
 	return count
 }
 
 func (r *AuditRepository) CountIntercepted() int64 {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0
 	}
 	var count int64
-	DB.Model(&model.AuditLog{}).Where("result IN ('INTERCEPTED', 'FAILED')").Count(&count)
+	r.conn().Model(&model.AuditLog{}).Where("result IN ('INTERCEPTED', 'FAILED')").Count(&count)
 	return count
 }
 
 func (r *AuditRepository) GetHospStats() []HospStat {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil
 	}
 	var hospStats []HospStat
-	DB.Raw(`
+	r.conn().Raw(`
 		SELECT h.name, COUNT(r.id) as count 
 		FROM hospitals h 
 		LEFT JOIN medical_records r ON h.id = r.hospital_id 
@@ -198,16 +220,16 @@ func (r *AuditRepository) GetHospStats() []HospStat {
 }
 
 func (r *AuditRepository) GetRiskStats() []RiskStat {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil
 	}
 	var riskStats []RiskStat
-	DB.Raw(`SELECT risk_level, COUNT(id) as count FROM audit_logs GROUP BY risk_level`).Scan(&riskStats)
+	r.conn().Raw(`SELECT risk_level, COUNT(id) as count FROM audit_logs GROUP BY risk_level`).Scan(&riskStats)
 	return riskStats
 }
 
 func (r *AuditRepository) GetThroughputTrends(days int) []DayTrend {
-	if DB == nil || days <= 0 {
+	if r.conn() == nil || days <= 0 {
 		return nil
 	}
 	now := time.Now()
@@ -221,7 +243,7 @@ func (r *AuditRepository) GetThroughputTrends(days int) []DayTrend {
 		InterceptCount int64  `gorm:"column:int_cnt"`
 	}
 	var rows []dayRow
-	DB.Raw(`
+	r.conn().Raw(`
 		SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS day_key,
 			COUNT(*) AS flow_cnt,
 			SUM(CASE WHEN result IN ('INTERCEPTED', 'FAILED') THEN 1 ELSE 0 END) AS int_cnt
@@ -250,7 +272,7 @@ func (r *AuditRepository) GetThroughputTrends(days int) []DayTrend {
 }
 
 func (r *AuditRepository) GetAccessHeatmapMatrix() [][3]int {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil
 	}
 	type HeatItem struct {
@@ -260,7 +282,7 @@ func (r *AuditRepository) GetAccessHeatmapMatrix() [][3]int {
 	}
 	var dbItems []HeatItem
 	since := time.Now().AddDate(0, 0, -7)
-	DB.Raw(`
+	r.conn().Raw(`
 		SELECT WEEKDAY(created_at) AS wd, HOUR(created_at) AS hr, COUNT(*) AS cnt
 		FROM audit_logs
 		WHERE created_at >= ?
@@ -285,11 +307,11 @@ func (r *AuditRepository) GetAccessHeatmapMatrix() [][3]int {
 }
 
 func (r *AuditRepository) GetHospitalFlows() []FlowItem {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil
 	}
 	flows := make([]FlowItem, 0)
-	DB.Raw(`
+	r.conn().Raw(`
 		SELECT 
 			sh.name AS src,
 			th.name AS tgt,
@@ -305,14 +327,14 @@ func (r *AuditRepository) GetHospitalFlows() []FlowItem {
 }
 
 func (r *AuditRepository) GetAuthFunnelStats() (total, handled, approved, active int64) {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0, 0, 0, 0
 	}
 	now := time.Now()
-	DB.Model(&model.AccessRequest{}).Count(&total)
-	DB.Model(&model.AccessRequest{}).Where("status IN ('APPROVED', 'REJECTED')").Count(&handled)
-	DB.Model(&model.AccessRequest{}).Where("status = 'APPROVED'").Count(&approved)
-	DB.Model(&model.Authorization{}).
+	r.conn().Model(&model.AccessRequest{}).Count(&total)
+	r.conn().Model(&model.AccessRequest{}).Where("status IN ('APPROVED', 'REJECTED')").Count(&handled)
+	r.conn().Model(&model.AccessRequest{}).Where("status = 'APPROVED'").Count(&approved)
+	r.conn().Model(&model.Authorization{}).
 		Where("status = 'ACTIVE' AND auth_target_type != 'PRIVATE' AND (start_time IS NULL OR start_time <= ?) AND end_time > ?", now, now).
 		Count(&active)
 	return total, handled, approved, active
@@ -320,23 +342,23 @@ func (r *AuditRepository) GetAuthFunnelStats() (total, handled, approved, active
 
 // GetBlockchainTxStats SUP-09: 从持久化交易表聚合真实存证交易总数与最大区块高度，防止重启归零
 func (r *AuditRepository) GetBlockchainTxStats() (int64, uint64) {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0, 0
 	}
 	var total int64
-	DB.Model(&model.BlockchainTransaction{}).Count(&total)
+	r.conn().Model(&model.BlockchainTransaction{}).Count(&total)
 	var maxBlock struct {
 		MaxBlock uint64 `gorm:"column:max_block"`
 	}
-	DB.Model(&model.BlockchainTransaction{}).Select("COALESCE(MAX(block_no), 0) AS max_block").Scan(&maxBlock)
+	r.conn().Model(&model.BlockchainTransaction{}).Select("COALESCE(MAX(block_no), 0) AS max_block").Scan(&maxBlock)
 	return total, maxBlock.MaxBlock
 }
 
 func (r *AuditRepository) ListBlockchainTransactions(businessType, txID, status string, offset, limit int) ([]model.BlockchainTransaction, int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, 0, errors.New("database not initialized")
 	}
-	query := DB.Model(&model.BlockchainTransaction{})
+	query := r.conn().Model(&model.BlockchainTransaction{})
 	if businessType != "" {
 		query = query.Where("business_type = ?", businessType)
 	}
@@ -424,10 +446,10 @@ func applyAuditLogFilters(query *gorm.DB, opType, riskLevel, keyword string, fil
 }
 
 func (r *AuditRepository) ListAuditLogsWithFilter(opType, riskLevel string, filter *PatientAuditFilter, limit int) ([]model.AuditLog, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
-	query := applyAuditLogFilters(DB.Model(&model.AuditLog{}), opType, riskLevel, "", filter)
+	query := applyAuditLogFilters(r.conn().Model(&model.AuditLog{}), opType, riskLevel, "", filter)
 	if limit <= 0 {
 		limit = 100
 	} else if limit > 200 {
@@ -440,7 +462,7 @@ func (r *AuditRepository) ListAuditLogsWithFilter(opType, riskLevel string, filt
 
 // ListAuditLogsPaged SUP-06: 支持关键词检索与服务端分页的审计日志查询
 func (r *AuditRepository) ListAuditLogsPaged(opType, riskLevel, keyword string, filter *PatientAuditFilter, page, pageSize int) ([]model.AuditLog, int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, 0, errors.New("database not initialized")
 	}
 	if page < 1 {
@@ -451,7 +473,7 @@ func (r *AuditRepository) ListAuditLogsPaged(opType, riskLevel, keyword string, 
 	} else if pageSize > 200 {
 		pageSize = 200
 	}
-	query := applyAuditLogFilters(DB.Model(&model.AuditLog{}), opType, riskLevel, keyword, filter)
+	query := applyAuditLogFilters(r.conn().Model(&model.AuditLog{}), opType, riskLevel, keyword, filter)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -468,14 +490,14 @@ func (r *AuditRepository) RecentAuditAccessCount(doctorID, patientID uint64, dur
 	return count
 }
 
-// RecentAuditAccessCountWithErr 查询指定用户在窗口期内的有效独立访问次数（SQL 按整数秒去重消除 LIMIT 500 致盲，Go 滑窗 30s 合并去重，并显式返回 DB 错误供风控引擎 Fail-Safe 保守加分）
+// RecentAuditAccessCountWithErr 查询指定用户在窗口期内的有效独立访问次数（SQL 按整数秒去重消除 LIMIT 500 致盲，Go 滑窗 30s 合并去重，并显式返回 r.conn() 错误供风控引擎 Fail-Safe 保守加分）
 func (r *AuditRepository) RecentAuditAccessCountWithErr(doctorID, patientID uint64, duration time.Duration) (int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0, errors.New("database not initialized")
 	}
 	since := time.Now().Add(-duration)
 	var secs []int64
-	err := DB.Raw(`
+	err := r.conn().Raw(`
 		SELECT DISTINCT FLOOR(UNIX_TIMESTAMP(al.created_at)) AS sec
 		FROM audit_logs al
 		LEFT JOIN medical_records mr ON al.target_id = mr.record_no
@@ -508,14 +530,14 @@ func (r *AuditRepository) DistinctPatientsAccessedByDoctor(doctorID uint64, dura
 	return count
 }
 
-// DistinctPatientsAccessedByDoctorWithErr 查询指定医生在窗口期内访问的不同患者数（纳入 KEY_UNLOCK_SUCCESS 记录级与患者级解锁），显式返回 DB 错误供风控 Fail-Safe 处理
+// DistinctPatientsAccessedByDoctorWithErr 查询指定医生在窗口期内访问的不同患者数（纳入 KEY_UNLOCK_SUCCESS 记录级与患者级解锁），显式返回 r.conn() 错误供风控 Fail-Safe 处理
 func (r *AuditRepository) DistinctPatientsAccessedByDoctorWithErr(doctorID uint64, duration time.Duration) (int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0, errors.New("database not initialized")
 	}
 	var count int64
 	since := time.Now().Add(-duration)
-	err := DB.Raw(`
+	err := r.conn().Raw(`
 		SELECT COUNT(DISTINCT COALESCE(mr.patient_id, pat.id))
 		FROM audit_logs al
 		LEFT JOIN medical_records mr ON al.target_id = mr.record_no
@@ -534,26 +556,26 @@ func (r *AuditRepository) DistinctPatientsAccessedByDoctorWithErr(doctorID uint6
 
 // CreateRiskRecord 创建风控记录 WP-15
 func (r *AuditRepository) CreateRiskRecord(riskRec *model.RiskRecord) error {
-	if DB == nil {
+	if r.conn() == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Create(riskRec).Error
+	return r.conn().Create(riskRec).Error
 }
 
 // UpdateFabricTxID WP-15: 回填审计日志的 fabric_tx_id 字段
 func (r *AuditRepository) UpdateFabricTxID(logID uint64, txID string) error {
-	if DB == nil {
+	if r.conn() == nil {
 		return errors.New("database not initialized")
 	}
-	return DB.Model(&model.AuditLog{}).Where("id = ?", logID).Update("fabric_tx_id", txID).Error
+	return r.conn().Model(&model.AuditLog{}).Where("id = ?", logID).Update("fabric_tx_id", txID).Error
 }
 
 // ExpirePendingAccessRequests WP-15: 自动标记超期未审批调阅申请为 EXPIRED（供清理服务调用）
 func (r *AuditRepository) ExpirePendingAccessRequests(now time.Time) (int64, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return 0, errors.New("database not initialized")
 	}
-	res := DB.Model(&model.AccessRequest{}).
+	res := r.conn().Model(&model.AccessRequest{}).
 		Where("status = ? AND expire_at > ? AND expire_at < ?", "PENDING", time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), now).
 		Updates(map[string]interface{}{
 			"status":   "EXPIRED",
@@ -564,15 +586,15 @@ func (r *AuditRepository) ExpirePendingAccessRequests(now time.Time) (int64, err
 
 // GetActiveMedicalFileCIDs WP-15: 查询所有非空 ipfs_cid（合并 medical_files 与 medical_exam_orders，供清理孤儿文件防误删检查附件）
 func (r *AuditRepository) GetActiveMedicalFileCIDs() ([]string, error) {
-	if DB == nil {
+	if r.conn() == nil {
 		return nil, errors.New("database not initialized")
 	}
 	var fileCIDs []string
-	if err := DB.Model(&model.MedicalFile{}).Where("ipfs_cid != ''").Pluck("ipfs_cid", &fileCIDs).Error; err != nil {
+	if err := r.conn().Model(&model.MedicalFile{}).Where("ipfs_cid != ''").Pluck("ipfs_cid", &fileCIDs).Error; err != nil {
 		return nil, err
 	}
 	var orderCIDs []string
-	if err := DB.Model(&model.MedicalExamOrder{}).Where("ipfs_cid != ''").Pluck("ipfs_cid", &orderCIDs).Error; err != nil {
+	if err := r.conn().Model(&model.MedicalExamOrder{}).Where("ipfs_cid != ''").Pluck("ipfs_cid", &orderCIDs).Error; err != nil {
 		return nil, err
 	}
 	seen := make(map[string]struct{}, len(fileCIDs)+len(orderCIDs))
