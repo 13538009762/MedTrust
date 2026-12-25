@@ -27,14 +27,46 @@ export interface MedicalRecord {
   title: string
   diagnosis: string
   chief_complaint?: string
-  data_type: string // OUTPATIENT, INPATIENT, EXAM, SURGERY
+  symptoms?: string
+  present_illness?: string
+  onset_time?: string
+  duration?: string
+  etiology?: string
+  treatment_plan?: string
+  vital_signs?: string
+  initial_diagnosis?: string
+  diagnostic_basis?: string
+  need_exam?: boolean
+  exam_items?: string
+  exam_reason?: string
+  exam_result?: string
+  exam_doctor?: string
+  exam_time?: string
+  encounter_type?: string
+  status?: string
+  sync_status?: string
+  sync_error?: string
+  data_type: string // EMR, REPORT, IMAGE
   ipfs_cid?: string
   file_hash?: string
   encrypted_symmetric_key?: string
   key_derivation_algorithm?: string
   fabric_tx_id?: string
+  block_height?: number
   integrity_status?: string
   is_tampered?: boolean
+  verified?: boolean
+  chain_hash?: string
+  current_hash?: string
+  tamper_reason?: string
+  has_access?: boolean
+  access_type?: string
+  sharing_scope?: string
+  sharing_summary?: string
+  active_auth_id?: number
+  active_auth_target_type?: string
+  active_auth_target_id?: number
+  active_auth_target_name?: string
   patient_name?: string
   patient_id_card?: string
   patient_phone?: string
@@ -42,6 +74,7 @@ export interface MedicalRecord {
   hospital_name?: string
   department_name?: string
   files?: MedicalFile[]
+  infection_alert?: InfectionRiskSummary | null
   created_at?: string
   updated_at?: string
 }
@@ -50,6 +83,7 @@ export interface MedicalExamOrder {
   id: number
   order_no: string
   record_id: number
+  record_no?: string
   patient_id: number
   doctor_id?: number
   hospital_id: number
@@ -62,14 +96,26 @@ export interface MedicalExamOrder {
   priority?: string
   technician_id?: number
   technician_name?: string
+  technician_hospital_name?: string
   exam_result?: string
   exam_conclusion?: string
-  executed_at?: string
+  executed_at?: string | null
+  report_file_name?: string
+  report_file_type?: string
   ipfs_cid?: string
+  file_hash?: string
+  file_id?: number
   result_summary?: string
   doctor_name?: string
   patient_name?: string
+  patient_id_card?: string
+  patient_phone?: string
   hospital_name?: string
+  patient_chief_complaint?: string
+  patient_initial_diagnosis?: string
+  patient_diagnostic_basis?: string
+  patient_vital_signs?: string
+  encounter_type?: string
   created_at?: string
   updated_at?: string
 }

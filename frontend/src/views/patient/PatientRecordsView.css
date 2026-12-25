@@ -713,3 +713,46 @@
 .rg-footer {
   font-size: 13px;
 }
+
+/* 日历下拉面板定制样式（popper 传送门下使用 :global 限定于专属 popper 类） */
+:global(.patient-record-date-popper .el-date-table td) {
+  height: 38px;
+  padding: 2px 0;
+}
+
+:global(.patient-record-date-popper .patient-cal-cell) {
+  position: relative;
+  height: 34px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 2px;
+  box-sizing: border-box;
+}
+
+:global(.patient-record-date-popper .patient-cal-dot) {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: #1677ff;
+  pointer-events: none;
+}
+
+:global(.patient-record-date-popper td.prev-month .patient-cal-dot),
+:global(.patient-record-date-popper td.next-month .patient-cal-dot) {
+  opacity: 0.4;
+}
+
+:global(.patient-record-date-popper td.current .patient-cal-dot),
+:global(.patient-record-date-popper .patient-cal-cell.is-selected-cell .patient-cal-dot) {
+  background-color: #1677ff;
+  box-shadow: 0 0 0 1px #ffffff;
+}
+
+:global(.patient-record-date-popper .patient-cal-cell.has-records .el-date-table-cell__text) {
+  font-weight: 650;
+}

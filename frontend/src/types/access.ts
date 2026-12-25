@@ -12,12 +12,18 @@ export interface Authorization {
   record_id: number
   start_time: string
   end_time: string
-  status: 'ACTIVE' | 'REVOKING' | 'REVOKE_PENDING' | 'REVOKED' | 'REVOKE_FAILED' | 'NEEDS_RECONCILIATION' | 'EXPIRED'
+  status: 'ACTIVE' | 'REVOKING' | 'REVOKE_PENDING' | 'REVOKED' | 'REVOKE_FAILED' | 'NEEDS_RECONCILIATION' | 'EXPIRED' | string
   fabric_tx_id?: string
   revoke_tx_id?: string
+  revoke_reason?: string
   revoke_error?: string
+  chain_pending?: boolean
   operator_id?: number
   target_name?: string
+  record_no?: string
+  record_hospital_name?: string
+  record_diagnosis?: string
+  record_department?: string
   created_at?: string
   updated_at?: string
   deduplicated?: boolean
@@ -27,16 +33,30 @@ export interface AccessRequest {
   id: number
   request_no: string
   doctor_id: number
+  doctor_title?: string
   record_id: number
   patient_id: number
-  scope_type: 'ALL' | 'SINGLE'
+  source_hospital_id?: number
+  target_hospital_id?: number
+  scope_type: 'ALL' | 'SINGLE' | string
   purpose: string
-  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+  days?: number
+  risk_score?: number
+  risk_level?: string
+  risk_detail?: string
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | string
   decision?: string
   doctor_name?: string
+  doctor_hospital_name?: string
   patient_name?: string
   hospital_name?: string
   record_no?: string
+  record_diagnosis?: string
+  record_department?: string
+  record_hospital_name?: string
+  record_encounter_type?: string
+  record_created_at?: string
+  expire_at?: string
   created_at?: string
   updated_at?: string
   deduplicated?: boolean

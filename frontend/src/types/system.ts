@@ -5,14 +5,20 @@ import type { User } from './user'
 
 export interface AuditLog {
   id: number
+  log_id?: string
   user_id: number
   operation_type: string
   target_type: string
   target_id: string
   hospital_id: number
-  result: 'SUCCESS' | 'FAILED' | 'INTERCEPTED'
-  risk_level: 'LOW' | 'MEDIUM' | 'HIGH'
+  result: 'SUCCESS' | 'FAILED' | 'INTERCEPTED' | string
+  risk_level: 'LOW' | 'MEDIUM' | 'HIGH' | string
+  risk_score?: number
+  source?: string
+  reason?: string
   ip_address: string
+  user_agent?: string
+  fabric_tx_id?: string
   user_name?: string
   hospital_name?: string
   created_at: string
@@ -98,7 +104,14 @@ export interface NotificationItem {
   title: string
   message: string
   created_at: string
-  payload?: any
+  payload?: Record<string, unknown>
+}
+
+export interface BlockchainTxListResp {
+  list: BlockchainTransaction[]
+  total: number
+  page: number
+  page_size: number
 }
 
 export interface PagedUsersResp {

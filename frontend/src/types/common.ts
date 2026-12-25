@@ -2,7 +2,7 @@
  * 统一通用响应与基础数据类型
  */
 
-export interface ApiEnvelope<T = any> {
+export interface ApiEnvelope<T = unknown> {
   code: number
   message: string
   data: T

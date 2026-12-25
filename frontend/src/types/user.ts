@@ -1,6 +1,7 @@
 /**
  * 用户与鉴权领域模型定义
  */
+import type { InfectionAlert } from './clinical'
 
 export type UserRole = 'doctor' | 'technician' | 'patient' | 'admin' | 'supervisor'
 export type UserStatus = 'NORMAL' | 'RESTRICTED' | 'DISABLED'
@@ -49,6 +50,11 @@ export interface User {
   department_name?: string
   has_medical_key?: boolean
   avatar?: string
+  gender?: string
+  age?: number
+  infection_alert?: InfectionAlert | null
+  failed_login_count?: number
+  temp_password?: string
   blood_type?: string
   allergies?: string
   has_allergies?: boolean

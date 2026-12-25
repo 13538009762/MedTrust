@@ -5,6 +5,7 @@
 export interface EmergencyAccessEvent {
   id: number
   event_no: string
+  batch_no?: string
   doctor_id: number
   patient_id: number
   record_id: number
@@ -12,11 +13,11 @@ export interface EmergencyAccessEvent {
   target_hospital_id: number
   emergency_reason: string
   description: string
-  doctor_confirmed: boolean
+  doctor_confirmed: boolean | number
   audit_status: 'PENDING_AUDIT' | 'UNDER_INVESTIGATION' | 'CLOSED_APPROVED' | 'CLOSED_VIOLATION' | 'APPROVED' | 'REJECTED' | string
   supervisor_id?: number
   audit_comment?: string
-  patient_feedback?: 'PENDING' | 'CONFIRMED' | 'ACKNOWLEDGED' | 'OBJECTED'
+  patient_feedback?: 'PENDING' | 'CONFIRMED' | 'ACKNOWLEDGED' | 'OBJECTED' | string
   patient_comment?: string
   fabric_tx_id?: string
   doctor_name?: string
@@ -27,6 +28,8 @@ export interface EmergencyAccessEvent {
   rule_pre_screen?: string
   rule_pre_screen_desc?: string
   audit_comparison_summary?: string
+  doctor_status?: string
+  burst_count?: number
   created_at?: string
   updated_at?: string
 }

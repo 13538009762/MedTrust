@@ -10,6 +10,13 @@ import type {
   UpdateEmergencyProfileReq,
 } from '@/types'
 
+export interface InitialEncounterResult {
+  record?: MedicalRecord
+  exam_orders?: MedicalExamOrder[]
+  id?: number
+  record_no?: string
+}
+
 export function listRecordsApi(params?: RecordQueryParams, config?: AxiosRequestConfig): Promise<ApiEnvelope<MedicalRecord[]>> {
   return client.get('/medical-records', { ...config, params })
 }
@@ -18,7 +25,7 @@ export function getRecordDetailApi(id: number): Promise<ApiEnvelope<MedicalRecor
   return client.get(`/medical-records/${id}`)
 }
 
-export function createRecordApi(data: FormData | Record<string, any>): Promise<ApiEnvelope<MedicalRecord>> {
+export function createRecordApi(data: FormData | Record<string, unknown>): Promise<ApiEnvelope<MedicalRecord>> {
   return client.post('/medical-records/upload', data, { timeout: 120000 })
 }
 
@@ -34,7 +41,7 @@ export function getPatientInfectionRisksApi(patientId: number): Promise<ApiEnvel
   return client.get(`/patients/${patientId}/infection-risks`)
 }
 
-export function listPatientsApi(params?: { keyword?: string }): Promise<ApiEnvelope<any[]>> {
+export function listPatientsApi(params?: { keyword?: string }): Promise<ApiEnvelope<User[]>> {
   return client.get('/patients', { params })
 }
 
@@ -49,11 +56,16 @@ export function updatePatientEmergencyProfileApi(
   return client.put(`/patients/${patientId}/emergency-profile`, data)
 }
 
-export function createInitialEncounterApi(payload: Record<string, any>): Promise<ApiEnvelope<any>> {
+export function createInitialEncounterApi(
+  payload: Record<string, unknown>,
+): Promise<ApiEnvelope<InitialEncounterResult>> {
   return client.post('/encounters/initial', payload)
 }
 
-export function completeEncounterFinalApi(id: number, payload: Record<string, any>): Promise<ApiEnvelope<any>> {
+export function completeEncounterFinalApi(
+  id: number,
+  payload: Record<string, unknown>,
+): Promise<ApiEnvelope<MedicalRecord>> {
   return client.post(`/encounters/${id}/complete`, payload)
 }
 
@@ -66,10 +78,10 @@ export function listExamOrdersApi(params?: {
   return client.get('/exam-orders', { params })
 }
 
-export function processExamOrderApi(id: number): Promise<ApiEnvelope<any>> {
+export function processExamOrderApi(id: number): Promise<ApiEnvelope<MedicalExamOrder | null>> {
   return client.post(`/exam-orders/${id}/process`)
 }
 
-export function completeExamOrderApi(id: number, data: FormData): Promise<ApiEnvelope<any>> {
+export function completeExamOrderApi(id: number, data: FormData): Promise<ApiEnvelope<MedicalExamOrder>> {
   return client.post(`/exam-orders/${id}/complete`, data, { timeout: 120000 })
 }

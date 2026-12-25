@@ -1088,49 +1088,47 @@ defineExpose({
   word-break: break-all;
   color: #34d399;
 }
-</style>
 
-<style>
-/* 药品自动补全下拉面板定制样式 */
-.rx-suggestion-popper {
+/* 药品自动补全下拉面板定制样式（Element Plus append-to-body 传送门下使用 :global 限定于专属 popper 类） */
+:global(.rx-suggestion-popper) {
   min-width: 420px !important;
 }
 
-.drug-item-suggestion {
+:global(.rx-suggestion-popper .drug-item-suggestion) {
   padding: 4px 0;
   line-height: 1.4;
 }
 
-.drug-item-suggestion .dis-top {
+:global(.rx-suggestion-popper .drug-item-suggestion .dis-top) {
   display: flex;
   align-items: center;
 }
 
-.drug-item-suggestion .drug-name {
+:global(.rx-suggestion-popper .drug-item-suggestion .drug-name) {
   color: #0f172a;
   font-size: 13px;
 }
 
-.drug-item-suggestion .drug-brand {
+:global(.rx-suggestion-popper .drug-item-suggestion .drug-brand) {
   color: #2563eb;
   font-size: 12px;
   margin-left: 4px;
 }
 
-.drug-item-suggestion .dis-bottom {
+:global(.rx-suggestion-popper .drug-item-suggestion .dis-bottom) {
   margin-top: 3px;
   display: flex;
   gap: 8px;
 }
 
-.drug-item-suggestion .drug-spec {
+:global(.rx-suggestion-popper .drug-item-suggestion .drug-spec) {
   background: #f1f5f9;
   padding: 1px 5px;
   border-radius: 4px;
   color: #475569;
 }
 
-.drug-item-suggestion .drug-usage {
+:global(.rx-suggestion-popper .drug-item-suggestion .drug-usage) {
   color: #059669;
 }
 </style>
