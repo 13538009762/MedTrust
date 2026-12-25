@@ -502,7 +502,7 @@ func TestAccessEngine_PrivatePolicyUnblockedByConsentAndKeyUnlock(t *testing.T) 
 	if err != nil || len(listOth) != 1 || listOth[0].HasAccess {
 		t.Fatalf("GetRecords 中 docOther 预期 HasAccess=false，实际: err=%v list=%+v", err, listOth)
 	}
-	if cnt := repository.DefaultAuthPolicyRepository.CountActiveConsentAuthorizations(pat.ID, docApproved.ID, docApproved.HospitalID, rec.ID, time.Now()); cnt == 0 {
+	if cnt := service.CountActiveConsentAuthorizations(pat.ID, docApproved.ID, docApproved.HospitalID, rec.ID, time.Now()); cnt == 0 {
 		t.Fatalf("CountActiveConsentAuthorizations 预期对 docApproved 返回有效授权")
 	}
 

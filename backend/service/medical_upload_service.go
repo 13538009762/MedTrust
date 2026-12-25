@@ -50,44 +50,119 @@ type UploadRecordParams struct {
 	IdempotencyKey   string
 }
 
-// UploadRecord 录入就诊事件并在本地完成 AES-256-GCM 加密，存入 IPFS，上链锚定存证 (具备幂等拦截与 DB.Transaction 强原子事务保护)
+func (u *MedicalUploadService) medical() *MedicalService {
+	if u != nil && u.parent != nil {
+		return u.parent
+	}
+	return DefaultMedicalService
+}
+
+// UploadRecord 兼容门面：委托至 MedicalUploadService.UploadRecord。
 func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecord, error) {
-	// 0. 幂等性校验拦截 (严格绑定 doctor_id + idempotency_key，防止跨医生碰撞回放)
-	var resumeRecord *model.MedicalRecord
-	if p.IdempotencyKey != "" {
-		existing, err := repository.DefaultMedicalRepository.FindByDoctorAndIdempotencyKeyWithFiles(p.DoctorID, p.IdempotencyKey)
-		if err == nil && existing.ID > 0 {
-			if existing.SyncStatus == SyncStatusPending && len(existing.Files) == 0 && existing.FabricTxID == "" {
-				log.Printf("[MedicalService] ♻️ 检测到历史 IPFS 离线暂存的空附件 PENDING 记录，复用原记录续传: DoctorID=%d, IdempotencyKey=%s, ID=%d, RecordNo=%s", p.DoctorID, p.IdempotencyKey, existing.ID, existing.RecordNo)
-				resumeRecord = existing
-			} else {
-				log.Printf("[MedicalService] ⚠️ 触发幂等拦截: DoctorID=%d, IdempotencyKey=%s, 复用既有就诊记录 ID=%d, RecordNo=%s", p.DoctorID, p.IdempotencyKey, existing.ID, existing.RecordNo)
-				return existing, nil
-			}
-		}
+	if s != nil && s.Upload != nil {
+		return s.Upload.UploadRecord(p)
+	}
+	return (&MedicalUploadService{parent: s}).UploadRecord(p)
+}
+
+// UploadRecord 录入就诊事件并在本地完成 AES-256-GCM 加密，存入 IPFS，上链锚定存证 (具备幂等拦截与 DB.Transaction 强原子事务保护)
+func (u *MedicalUploadService) UploadRecord(p UploadRecordParams) (*model.MedicalRecord, error) {
+	resumeRecord, idempHit := checkUploadIdempotency(p)
+	if idempHit != nil {
+		return idempHit, nil
 	}
 
-	doc, err := repository.DefaultUserRepository.FindByID(p.DoctorID)
+	doc, patName, err := validateUploadActors(p)
 	if err != nil {
-		return nil, fmt.Errorf("医生不存在: %w", err)
-	}
-	if doc.Status == "DISABLED" {
-		return nil, ErrEncounterDoctorDisabled
-	}
-	if err := ensureHospitalActiveForActor(doc.HospitalID, 0); err != nil {
 		return nil, err
 	}
 
+	p, recordNo, now, err := prepareUploadPayload(p, resumeRecord, doc, patName)
+	if err != nil {
+		return nil, err
+	}
+
+	masterKey := config.AppConfig.GetAESMasterKey()
+	cipherData, encDEK, ivNonce, fileHash, err := crypto.EncryptMedicalFile(p.FileData, p.PatientID, recordNo, masterKey)
+	if err != nil {
+		return nil, fmt.Errorf("AES-256-GCM 加密失败: %w", err)
+	}
+
+	record := buildUploadRecordModel(p, recordNo, doc, now)
+	ipfsSvc := u.medical().GetIPFSService()
+	cid, err := ipfsSvc.Add(cipherData)
+	if err != nil {
+		handleUploadIPFSFailure(err, resumeRecord, &record)
+		return nil, fmt.Errorf("IPFS 存储失败: %w", err)
+	}
+
+	applyResumeRecordMetadata(resumeRecord, &record, now)
+	fileRecord := model.MedicalFile{
+		FileName:     p.FileName,
+		FileType:     p.FileType,
+		FileSize:     uint64(len(p.FileData)),
+		IPFSCID:      cid,
+		FileHash:     fileHash,
+		EncryptedDEK: encDEK,
+		IVNonce:      ivNonce,
+		CreatedAt:    now,
+	}
+
+	chainPayload, outboxTask, err := buildRecordOutbox(recordNo, &record, doc.HospitalID, cid, fileHash, []model.MedicalFile{fileRecord}, record.CreatedAt, now)
+	if err != nil {
+		return nil, err
+	}
+
+	dbCommitted := false
+	defer cleanupOrphanIPFS(&dbCommitted, ipfsSvc, cid, "UploadCleanup")
+
+	if err := persistUploadWithOutbox(resumeRecord, &record, &fileRecord, &outboxTask); err != nil {
+		return nil, err
+	}
+	dbCommitted = true
+
+	return u.anchorUploadedRecord(p, doc, &record, &fileRecord, &outboxTask, chainPayload)
+}
+
+func checkUploadIdempotency(p UploadRecordParams) (*model.MedicalRecord, *model.MedicalRecord) {
+	if p.IdempotencyKey == "" {
+		return nil, nil
+	}
+	existing, err := repository.DefaultMedicalRepository.FindByDoctorAndIdempotencyKeyWithFiles(p.DoctorID, p.IdempotencyKey)
+	if err != nil || existing.ID == 0 {
+		return nil, nil
+	}
+	if existing.SyncStatus == SyncStatusPending && len(existing.Files) == 0 && existing.FabricTxID == "" {
+		log.Printf("[MedicalService] ♻️ 检测到历史 IPFS 离线暂存的空附件 PENDING 记录，复用原记录续传: DoctorID=%d, IdempotencyKey=%s, ID=%d, RecordNo=%s", p.DoctorID, p.IdempotencyKey, existing.ID, existing.RecordNo)
+		return existing, nil
+	}
+	log.Printf("[MedicalService] ⚠️ 触发幂等拦截: DoctorID=%d, IdempotencyKey=%s, 复用既有就诊记录 ID=%d, RecordNo=%s", p.DoctorID, p.IdempotencyKey, existing.ID, existing.RecordNo)
+	return nil, existing
+}
+
+func validateUploadActors(p UploadRecordParams) (*model.User, string, error) {
+	doc, err := repository.DefaultUserRepository.FindByID(p.DoctorID)
+	if err != nil {
+		return nil, "", fmt.Errorf("医生不存在: %w", err)
+	}
+	if doc.Status == "DISABLED" {
+		return nil, "", ErrEncounterDoctorDisabled
+	}
+	if err := ensureHospitalActiveForActor(doc.HospitalID, 0); err != nil {
+		return nil, "", err
+	}
 	patient, patErr := repository.DefaultUserRepository.FindByID(p.PatientID)
 	if patErr != nil || patient == nil || patient.Role != "patient" {
-		return nil, ErrPatientNotFound
+		return nil, "", ErrPatientNotFound
 	}
 	patName := strings.TrimSpace(patient.RealName)
 	if patName == "" {
 		patName = strings.TrimSpace(patient.Username)
 	}
+	return doc, patName, nil
+}
 
-	// 1. 生成就诊档案业务编号（续传空附件 PENDING 记录时沿用原编号）
+func prepareUploadPayload(p UploadRecordParams, resumeRecord *model.MedicalRecord, doc *model.User, patName string) (UploadRecordParams, string, time.Time, error) {
 	recordNo := ""
 	if resumeRecord != nil && resumeRecord.RecordNo != "" {
 		recordNo = resumeRecord.RecordNo
@@ -97,7 +172,6 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 		recordNo = fmt.Sprintf("ENC%s%s", time.Now().Format("20060102"), hex.EncodeToString(randBytes))
 	}
 
-	// 字段兜底兼容
 	if p.Symptoms == "" && p.ChiefComplaint != "" {
 		p.Symptoms = p.ChiefComplaint
 	}
@@ -117,55 +191,57 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 	p.Status = "COMPLETED"
 
 	now := time.Now().UTC().Truncate(time.Second)
-
-	// 若未单独上传附件，系统自动为本次就诊生成规范电子病历归档切片凭证 (符合 PDF 1.4 标准，采用确定性时间)
 	if len(p.FileData) == 0 {
-		hospName := doc.HospitalName
-		if hospName == "" && doc.HospitalID > 0 {
-			if hosp, err := repository.DefaultHospitalRepository.FindByID(doc.HospitalID); err == nil && hosp.Name != "" {
-				hospName = hosp.Name
-			}
-		}
-		pdfBytes, pdfErr := pdf.GenerateAttestationPDF(pdf.AttestationData{
-			RecordNo:         recordNo,
-			HospitalName:     hospName,
-			EncounterType:    p.EncounterType,
-			DepartmentName:   p.DepartmentName,
-			PatientName:      patName,
-			DoctorName:       doc.RealName,
-			CreatedAt:        now,
-			IssuedAt:         now,
-			ChiefComplaint:   p.ChiefComplaint,
-			PresentIllness:   p.PresentIllness,
-			OnsetTime:        p.OnsetTime,
-			Duration:         p.Duration,
-			VitalSigns:       p.VitalSigns,
-			ExamResult:       p.ExamResult,
-			InitialDiagnosis: p.InitialDiagnosis,
-			DiagnosticBasis:  p.DiagnosticBasis,
-			Diagnosis:        p.Diagnosis,
-			Etiology:         p.Etiology,
-			TreatmentPlan:    p.TreatmentPlan,
-		})
-		if pdfErr != nil {
-			return nil, fmt.Errorf("生成规范电子病历归档 PDF 凭据失败: %w", pdfErr)
-		}
-		if len(pdfBytes) == 0 {
-			return nil, errors.New("生成规范电子病历归档 PDF 凭据失败: PDF 内容为空")
+		pdfBytes, err := generateUploadAttestationPDF(p, recordNo, doc, patName, now)
+		if err != nil {
+			return p, "", now, err
 		}
 		p.FileData = pdfBytes
 		p.FileName = fmt.Sprintf("临床就诊规范归档凭据_%s.pdf", recordNo)
 		p.FileType = "pdf"
 	}
+	return p, recordNo, now, nil
+}
 
-	// 2. 使用 AES-256-GCM 信封加密原始明文，绑定 AAD (patient:ID|record:NO)，生成 SHA-256 指纹
-	masterKey := config.AppConfig.GetAESMasterKey()
-	cipherData, encDEK, ivNonce, fileHash, err := crypto.EncryptMedicalFile(p.FileData, p.PatientID, recordNo, masterKey)
-	if err != nil {
-		return nil, fmt.Errorf("AES-256-GCM 加密失败: %w", err)
+func generateUploadAttestationPDF(p UploadRecordParams, recordNo string, doc *model.User, patName string, now time.Time) ([]byte, error) {
+	hospName := doc.HospitalName
+	if hospName == "" && doc.HospitalID > 0 {
+		if hosp, err := repository.DefaultHospitalRepository.FindByID(doc.HospitalID); err == nil && hosp.Name != "" {
+			hospName = hosp.Name
+		}
 	}
+	pdfBytes, pdfErr := pdf.GenerateAttestationPDF(pdf.AttestationData{
+		RecordNo:         recordNo,
+		HospitalName:     hospName,
+		EncounterType:    p.EncounterType,
+		DepartmentName:   p.DepartmentName,
+		PatientName:      patName,
+		DoctorName:       doc.RealName,
+		CreatedAt:        now,
+		IssuedAt:         now,
+		ChiefComplaint:   p.ChiefComplaint,
+		PresentIllness:   p.PresentIllness,
+		OnsetTime:        p.OnsetTime,
+		Duration:         p.Duration,
+		VitalSigns:       p.VitalSigns,
+		ExamResult:       p.ExamResult,
+		InitialDiagnosis: p.InitialDiagnosis,
+		DiagnosticBasis:  p.DiagnosticBasis,
+		Diagnosis:        p.Diagnosis,
+		Etiology:         p.Etiology,
+		TreatmentPlan:    p.TreatmentPlan,
+	})
+	if pdfErr != nil {
+		return nil, fmt.Errorf("生成规范电子病历归档 PDF 凭据失败: %w", pdfErr)
+	}
+	if len(pdfBytes) == 0 {
+		return nil, errors.New("生成规范电子病历归档 PDF 凭据失败: PDF 内容为空")
+	}
+	return pdfBytes, nil
+}
 
-	record := model.MedicalRecord{
+func buildUploadRecordModel(p UploadRecordParams, recordNo string, doc *model.User, now time.Time) model.MedicalRecord {
+	return model.MedicalRecord{
 		RecordNo:         recordNo,
 		PatientID:        p.PatientID,
 		DoctorID:         p.DoctorID,
@@ -196,63 +272,54 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 		SyncStatus:       SyncStatusPending,
 		CreatedAt:        now,
 	}
+}
 
-	// 3. 密文存储至 IPFS 节点获取唯一 CID (严禁明文磁盘落地；fabric+live 下节点不可达不生成伪 CID，保持 PENDING)
-	ipfsSvc := s.GetIPFSService()
-	cid, err := ipfsSvc.Add(cipherData)
-	if err != nil {
-		if errors.Is(err, ipfs.ErrIPFSNodeUnavailable) && repository.DB != nil {
-			syncErrMsg := fmt.Sprintf("IPFS 节点暂不可达，保持待补偿: %v", err)
-			if resumeRecord != nil {
-				_ = repository.DB.Model(&model.MedicalRecord{}).Where("id = ?", resumeRecord.ID).Updates(map[string]interface{}{
-					"sync_status": SyncStatusPending,
-					"sync_error":  syncErrMsg,
-				}).Error
-			} else {
-				record.SyncStatus = SyncStatusPending
-				record.SyncError = syncErrMsg
-				_ = repository.DB.Create(&record).Error
-			}
-		}
-		return nil, fmt.Errorf("IPFS 存储失败: %w", err)
+func handleUploadIPFSFailure(err error, resumeRecord *model.MedicalRecord, record *model.MedicalRecord) {
+	if !errors.Is(err, ipfs.ErrIPFSNodeUnavailable) || repository.DB == nil {
+		return
 	}
-
+	syncErrMsg := fmt.Sprintf("IPFS 节点暂不可达，保持待补偿: %v", err)
 	if resumeRecord != nil {
-		record.ID = resumeRecord.ID
-		record.RecordNo = resumeRecord.RecordNo
-		record.CreatedAt = resumeRecord.CreatedAt.UTC().Truncate(time.Second)
-		if record.CreatedAt.IsZero() {
-			record.CreatedAt = now
-		}
+		_ = repository.DB.Model(&model.MedicalRecord{}).Where("id = ?", resumeRecord.ID).Updates(map[string]interface{}{
+			"sync_status": SyncStatusPending,
+			"sync_error":  syncErrMsg,
+		}).Error
+		return
 	}
+	record.SyncStatus = SyncStatusPending
+	record.SyncError = syncErrMsg
+	_ = repository.DB.Create(record).Error
+}
 
-	fileRecord := model.MedicalFile{
-		FileName:     p.FileName,
-		FileType:     p.FileType,
-		FileSize:     uint64(len(p.FileData)),
-		IPFSCID:      cid,
-		FileHash:     fileHash,
-		EncryptedDEK: encDEK,
-		IVNonce:      ivNonce,
-		CreatedAt:    now,
+func applyResumeRecordMetadata(resumeRecord *model.MedicalRecord, record *model.MedicalRecord, now time.Time) {
+	if resumeRecord == nil {
+		return
 	}
+	record.ID = resumeRecord.ID
+	record.RecordNo = resumeRecord.RecordNo
+	record.CreatedAt = resumeRecord.CreatedAt.UTC().Truncate(time.Second)
+	if record.CreatedAt.IsZero() {
+		record.CreatedAt = now
+	}
+}
 
-	clinicalHash := ComputeRecordHashV2WithFiles(&record, fileHash, []model.MedicalFile{fileRecord})
+func buildRecordOutbox(recordNo string, record *model.MedicalRecord, hospitalID uint64, cid, fileHash string, allFiles []model.MedicalFile, createTime, now time.Time) (map[string]interface{}, model.ConsistencyTask, error) {
+	clinicalHash := ComputeRecordHashV2WithFiles(record, fileHash, allFiles)
 	chainPayload := map[string]interface{}{
 		"record_no":      recordNo,
-		"patient_id":     p.PatientID,
-		"doctor_id":      p.DoctorID,
-		"hospital_id":    doc.HospitalID,
+		"patient_id":     record.PatientID,
+		"doctor_id":      record.DoctorID,
+		"hospital_id":    hospitalID,
 		"cid":            cid,
 		"file_hash":      fileHash,
 		"clinical_hash":  clinicalHash,
-		"data_type":      p.DataType,
-		"encounter_type": p.EncounterType,
-		"create_time":    record.CreatedAt.Format(time.RFC3339),
+		"data_type":      record.DataType,
+		"encounter_type": record.EncounterType,
+		"create_time":    createTime.Format(time.RFC3339),
 	}
 	payloadJSON, marshalErr := json.Marshal(chainPayload)
 	if marshalErr != nil {
-		return nil, fmt.Errorf("序列化链上存证载荷失败: %w", marshalErr)
+		return nil, model.ConsistencyTask{}, fmt.Errorf("序列化链上存证载荷失败: %w", marshalErr)
 	}
 	// 初始延迟 90s 再允许后台补偿协程抢占，避免与当前同步 CommitAsset 竞态双提交
 	initialNextRetry := time.Now().Add(90 * time.Second)
@@ -267,21 +334,22 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
+	return chainPayload, outboxTask, nil
+}
 
-	// 4. Transactional Outbox：先在 MySQL 同事务原子落库 病历 + 附件 + Outbox 补偿任务，
-	// 仅在本地 DB 事务失败回滚时清理孤儿 IPFS 块；一旦 DB 提交或发起上链，严禁删除已持久化 IPFS 密文块！
-	dbCommitted := false
-	defer func() {
-		if !dbCommitted {
-			if delErr := ipfsSvc.Delete(cid); delErr != nil {
-				log.Printf("[UploadCleanup] ⚠️ 本地事务回滚后清理 IPFS 孤儿密文失败 cid=%s err=%v", cid, delErr)
-			} else {
-				log.Printf("[UploadCleanup] 已清理本地事务回滚产生的 IPFS 孤儿密文 cid=%s", cid)
-			}
-		}
-	}()
+func cleanupOrphanIPFS(dbCommitted *bool, ipfsSvc ipfs.IPFSService, cid, logTag string) {
+	if *dbCommitted || cid == "" {
+		return
+	}
+	if delErr := ipfsSvc.Delete(cid); delErr != nil {
+		log.Printf("[%s] ⚠️ 本地事务回滚后清理 IPFS 孤儿密文失败 cid=%s err=%v", logTag, cid, delErr)
+	} else {
+		log.Printf("[%s] 已清理本地事务回滚产生的 IPFS 孤儿密文 cid=%s", logTag, cid)
+	}
+}
 
-	err = repository.Transaction(func(tx *repository.TxRunner) error {
+func persistUploadWithOutbox(resumeRecord *model.MedicalRecord, record *model.MedicalRecord, fileRecord *model.MedicalFile, outboxTask *model.ConsistencyTask) error {
+	return repository.Transaction(func(tx *repository.TxRunner) error {
 		if resumeRecord != nil {
 			rows, uErr := tx.Model(&model.MedicalRecord{}).
 				Where("id = ? AND sync_status = ? AND (fabric_tx_id = '' OR fabric_tx_id IS NULL)", record.ID, SyncStatusPending).
@@ -320,25 +388,24 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 				return fmt.Errorf("续传目标病历状态已变更，请重新查询")
 			}
 		} else {
-			if err := tx.Create(&record); err != nil {
+			if err := tx.Create(record); err != nil {
 				return fmt.Errorf("创建病历数据库记录失败: %w", err)
 			}
 		}
 		fileRecord.RecordID = record.ID
-		if err := tx.Create(&fileRecord); err != nil {
+		if err := tx.Create(fileRecord); err != nil {
 			return fmt.Errorf("保存病历附件记录失败: %w", err)
 		}
-		if err := tx.Create(&outboxTask); err != nil {
+		if err := tx.Create(outboxTask); err != nil {
 			return fmt.Errorf("写入 Outbox 补偿任务失败: %w", err)
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	dbCommitted = true
+}
 
-	// 5. 联盟链交易锚定: 提交 MedicalAsset 智能合约存证（失败时保留已落库记录、IPFS 块与 Outbox 任务由后台幂等收敛）
+// anchorRecordWithOutbox 提交联盟链存证并收敛 Outbox 状态（UploadRecord 与 CompleteEncounterFinal 共享）。
+// 返回 (txID, height, recoveredFromAlreadyExists, err)。
+func anchorRecordWithOutbox(record *model.MedicalRecord, outboxID uint64, chainPayload map[string]interface{}, logTag string) (string, uint64, bool, error) {
 	var (
 		txID     string
 		height   uint64
@@ -347,67 +414,44 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 	if blockchain.DefaultService == nil {
 		chainErr = errors.New("区块链存证服务未初始化")
 	} else {
-		txID, height, chainErr = blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", recordNo, chainPayload)
+		txID, height, chainErr = blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", record.RecordNo, chainPayload)
 	}
 	if chainErr != nil {
-		// 若并发上链导致链码返回“已存在”，读回确认并幂等收敛为 COMPLETED，严禁覆写回 RETRYING
 		if blockchain.DefaultService != nil && isChainAlreadyExistsOrTerminalErr(chainErr) {
-			if chainData, exists := blockchain.DefaultService.QueryAsset(recordNo); exists && chainData != nil {
-				recTxID, recHeight := recoverMedicalRecordTxMeta(recordNo)
+			if chainData, exists := blockchain.DefaultService.QueryAsset(record.RecordNo); exists && chainData != nil {
+				recTxID, recHeight := recoverMedicalRecordTxMeta(record.RecordNo)
 				record.FabricTxID = recTxID
 				record.BlockHeight = recHeight
 				record.SyncStatus = SyncStatusCompleted
-				if repository.DB != nil {
-					_ = repository.Transaction(func(tx *repository.TxRunner) error {
-						if err := tx.Model(&model.MedicalRecord{}).
-							Where("id = ? AND sync_status != ?", record.ID, SyncStatusCompleted).
-							Updates(map[string]interface{}{
-								"fabric_tx_id": recTxID,
-								"block_height": recHeight,
-								"sync_status":  SyncStatusCompleted,
-								"sync_error":   "",
-							}); err != nil {
-							return err
-						}
-						return tx.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
-							"status":        "DONE",
-							"last_error":    "",
-							"next_retry_at": nil,
-							"updated_at":    time.Now(),
-						})
-					})
-				}
-				record.Files = []model.MedicalFile{fileRecord}
-				uploadIP := p.ClientIP
-				if uploadIP == "" {
-					uploadIP = "SYSTEM_INTERNAL"
-				}
-				DefaultAuditService.Log(p.DoctorID, "UPLOAD", "RECORD", recordNo, doc.HospitalID, "SUCCESS", "LOW", uploadIP)
-				return &record, nil
+				markRecordAndOutboxCompleted(record.ID, outboxID, recTxID, recHeight, true)
+				return recTxID, recHeight, true, nil
 			}
 		}
-		if repository.DB != nil {
-			_ = repository.DB.Model(&model.MedicalRecord{}).
-				Where("id = ? AND sync_status != ?", record.ID, SyncStatusCompleted).
-				Updates(map[string]interface{}{
-					"sync_status": SyncStatusRetrying,
-					"sync_error":  fmt.Sprintf("区块链存证待补偿: %v", chainErr),
-				}).Error
-			_ = repository.DB.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
-				"last_error":    chainErr.Error(),
-				"next_retry_at": nil,
-				"updated_at":    time.Now(),
-			}).Error
-		}
-		return nil, fmt.Errorf("区块链存证失败(已写入 Outbox 待补偿): %w", chainErr)
+		markRecordRetryingAndOutboxError(record.ID, outboxID, chainErr)
+		return "", 0, false, chainErr
 	}
 
-	// 6. 上链成功后回写 FabricTxID / BlockHeight / SyncStatus=COMPLETED 并收敛 Outbox=DONE
 	record.FabricTxID = txID
 	record.BlockHeight = height
 	record.SyncStatus = SyncStatusCompleted
-	if uErr := repository.Transaction(func(tx *repository.TxRunner) error {
-		if err := tx.Model(&model.MedicalRecord{}).Where("id = ?", record.ID).Updates(map[string]interface{}{
+	if uErr := markRecordAndOutboxCompleted(record.ID, outboxID, txID, height, false); uErr != nil {
+		log.Printf("[%s] ⚠️ 链上存证已确认但回写终态失败 record_no=%s tx=%s err=%v（保留 Outbox 待后台幂等收口）", logTag, record.RecordNo, txID, uErr)
+	}
+	return txID, height, false, nil
+}
+
+func markRecordAndOutboxCompleted(recordID, outboxID uint64, txID string, height uint64, guardNotCompleted bool) error {
+	if guardNotCompleted && repository.DB == nil {
+		return nil
+	}
+	return repository.Transaction(func(tx *repository.TxRunner) error {
+		q := tx.Model(&model.MedicalRecord{})
+		if guardNotCompleted {
+			q = q.Where("id = ? AND sync_status != ?", recordID, SyncStatusCompleted)
+		} else {
+			q = q.Where("id = ?", recordID)
+		}
+		if err := q.Updates(map[string]interface{}{
 			"fabric_tx_id": txID,
 			"block_height": height,
 			"sync_status":  SyncStatusCompleted,
@@ -415,24 +459,40 @@ func (s *MedicalService) UploadRecord(p UploadRecordParams) (*model.MedicalRecor
 		}); err != nil {
 			return err
 		}
-		return tx.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
+		return tx.Model(&model.ConsistencyTask{}).Where("id = ?", outboxID).Updates(map[string]interface{}{
 			"status":        "DONE",
 			"last_error":    "",
 			"next_retry_at": nil,
 			"updated_at":    time.Now(),
 		})
-	}); uErr != nil {
-		log.Printf("[UploadRecord] ⚠️ 链上存证已确认但回写终态失败 record_no=%s tx=%s err=%v（保留 Outbox 待后台幂等收口）", recordNo, txID, uErr)
-	}
+	})
+}
 
-	record.Files = []model.MedicalFile{fileRecord}
-	// 严格遵循链下密文存储规范，服务端本地磁盘零明文落地，数据均以 AES-256-GCM 密文托管于 IPFS
-	uploadIP := p.ClientIP
-	if uploadIP == "" {
-		uploadIP = "SYSTEM_INTERNAL"
+func markRecordRetryingAndOutboxError(recordID, outboxID uint64, chainErr error) {
+	if repository.DB == nil {
+		return
 	}
-	DefaultAuditService.Log(p.DoctorID, "UPLOAD", "RECORD", recordNo, doc.HospitalID, "SUCCESS", "LOW", uploadIP)
-	return &record, nil
+	_ = repository.DB.Model(&model.MedicalRecord{}).
+		Where("id = ? AND sync_status != ?", recordID, SyncStatusCompleted).
+		Updates(map[string]interface{}{
+			"sync_status": SyncStatusRetrying,
+			"sync_error":  fmt.Sprintf("区块链存证待补偿: %v", chainErr),
+		}).Error
+	_ = repository.DB.Model(&model.ConsistencyTask{}).Where("id = ?", outboxID).Updates(map[string]interface{}{
+		"last_error":    chainErr.Error(),
+		"next_retry_at": nil,
+		"updated_at":    time.Now(),
+	}).Error
+}
+
+func (u *MedicalUploadService) anchorUploadedRecord(p UploadRecordParams, doc *model.User, record *model.MedicalRecord, fileRecord *model.MedicalFile, outboxTask *model.ConsistencyTask, chainPayload map[string]interface{}) (*model.MedicalRecord, error) {
+	_, _, _, chainErr := anchorRecordWithOutbox(record, outboxTask.ID, chainPayload, "UploadRecord")
+	if chainErr != nil {
+		return nil, fmt.Errorf("区块链存证失败(已写入 Outbox 待补偿): %w", chainErr)
+	}
+	record.Files = []model.MedicalFile{*fileRecord}
+	DefaultAuditService.Log(p.DoctorID, "UPLOAD", "RECORD", record.RecordNo, doc.HospitalID, "SUCCESS", "LOW", resolveAuditIP(p.ClientIP))
+	return record, nil
 }
 
 // ComputeRecordHash 计算结构化病历与影像哈希综合指纹，任何字段被篡改均会导致哈希不符
@@ -633,12 +693,20 @@ func (s *MedicalService) DecryptFileAndComputeHash(rec *model.MedicalRecord, fil
 	return s.DecryptFileAndComputeHashVerified(rec, file, false)
 }
 
-// DecryptFileAndComputeHashVerified 支持指定 bypassLocalCache 绕过本地缓存直连 Kubo 执行防篡改验真解密
+// DecryptFileAndComputeHashVerified 兼容门面：委托至 MedicalUploadService.DecryptFileAndComputeHashVerified。
 func (s *MedicalService) DecryptFileAndComputeHashVerified(rec *model.MedicalRecord, file *model.MedicalFile, bypassLocalCache bool) ([]byte, string, error) {
+	if s != nil && s.Upload != nil {
+		return s.Upload.DecryptFileAndComputeHashVerified(rec, file, bypassLocalCache)
+	}
+	return (&MedicalUploadService{parent: s}).DecryptFileAndComputeHashVerified(rec, file, bypassLocalCache)
+}
+
+// DecryptFileAndComputeHashVerified 支持指定 bypassLocalCache 绕过本地缓存直连 Kubo 执行防篡改验真解密
+func (u *MedicalUploadService) DecryptFileAndComputeHashVerified(rec *model.MedicalRecord, file *model.MedicalFile, bypassLocalCache bool) ([]byte, string, error) {
 	if file == nil || file.IPFSCID == "" {
 		return nil, "", fmt.Errorf("附件 CID 为空")
 	}
-	ipfsSvc := s.GetIPFSService()
+	ipfsSvc := u.medical().GetIPFSService()
 	cipherPack, err := ipfsSvc.CatVerified(file.IPFSCID, bypassLocalCache)
 	if err != nil {
 		return nil, "", fmt.Errorf("从 IPFS 拉取密文失败 (CID=%s): %w", file.IPFSCID, err)

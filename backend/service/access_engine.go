@@ -463,10 +463,10 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 	if authsErr != nil {
 		return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "授权策略校验异常，为保障隐私安全拒绝访问"}, fmt.Errorf("查询患者有效授权策略失败: %w", authsErr)
 	}
-	hasConsent, isAllDoctorsConsent := repository.EvaluateConsentInAuthorizations(auths, user.ID, user.HospitalID, req.RecordID, now)
+	hasConsent, isAllDoctorsConsent := EvaluateConsentInAuthorizations(auths, user.ID, user.HospitalID, req.RecordID, now)
 
 	// 检查是否存在活跃的 SINGLE PRIVATE 隐私锁（存在且未获后续单独同意时，同院协同亦不得越过隐私锁）
-	hasActivePrivateLock := repository.HasActivePrivateLockInAuthorizations(auths, req.RecordID, now)
+	hasActivePrivateLock := HasActivePrivateLockInAuthorizations(auths, req.RecordID, now)
 
 	// 规则 2: 本院科室协同与专家会诊 (ABAC 细粒度判定，统一纳入动态多因子风控评估防绕过；尊重 PRIVATE 隐私锁)
 	if !isCrossHospital && (!hasActivePrivateLock || hasConsent) {
@@ -762,7 +762,7 @@ func hasRecentExplicitDoctorConfirm(auths []model.Authorization, doctorID, recor
 	for _, a := range auths {
 		if a.ScopeType == "SINGLE" && a.RecordID == recordID && a.AuthTargetType == "PRIVATE" && a.IsActiveAt(now) {
 			copyA := a
-			if latestPriv == nil || repository.IsAuthorizationNewerThan(copyA, *latestPriv) {
+			if latestPriv == nil || IsAuthorizationNewerThan(copyA, *latestPriv) {
 				latestPriv = &copyA
 			}
 		}
@@ -778,12 +778,12 @@ func hasRecentExplicitDoctorConfirm(auths []model.Authorization, doctorID, recor
 			if a.RecordID != recordID {
 				continue
 			}
-			if latestPriv != nil && !repository.IsAuthorizationNewerThan(a, *latestPriv) {
+			if latestPriv != nil && !IsAuthorizationNewerThan(a, *latestPriv) {
 				continue
 			}
 		} else if a.ScopeType == "ALL" {
 			if latestPriv != nil {
-				if !strings.HasPrefix(a.AuthNo, "AUTH-KEY-ALL-") || !repository.IsAuthorizationNewerThan(a, *latestPriv) {
+				if !strings.HasPrefix(a.AuthNo, "AUTH-KEY-ALL-") || !IsAuthorizationNewerThan(a, *latestPriv) {
 					continue
 				}
 			}

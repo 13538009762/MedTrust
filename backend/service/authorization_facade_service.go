@@ -303,7 +303,7 @@ func (s *AccessPolicyService) ListAuthorizationsForCaller(callerID uint64, role,
 		if len(recIDs) > 0 {
 			if privList, pErr := repository.DefaultAuthPolicyRepository.ListPrivAuthsByRecordIDs(recIDs, now); pErr == nil {
 				for _, p := range privList {
-					if cur, exists := latestPrivByRecord[p.RecordID]; !exists || repository.IsAuthorizationNewerThan(p, cur) {
+					if cur, exists := latestPrivByRecord[p.RecordID]; !exists || IsAuthorizationNewerThan(p, cur) {
 						latestPrivByRecord[p.RecordID] = p
 					}
 				}
@@ -324,12 +324,12 @@ func (s *AccessPolicyService) ListAuthorizationsForCaller(callerID uint64, role,
 			if isEffective {
 				if priv, hasPriv := latestPrivByRecord[list[i].RecordID]; hasPriv {
 					if list[i].ScopeType == "SINGLE" {
-						if !repository.IsAuthorizationNewerThan(list[i], priv) {
+						if !IsAuthorizationNewerThan(list[i], priv) {
 							isEffective = false
 						}
 					} else {
 						isOnSiteKey := list[i].AuthTargetType == "DOCTOR" && strings.HasPrefix(list[i].AuthNo, "AUTH-KEY-ALL-")
-						if !isOnSiteKey || !repository.IsAuthorizationNewerThan(list[i], priv) {
+						if !isOnSiteKey || !IsAuthorizationNewerThan(list[i], priv) {
 							isEffective = false
 						}
 					}

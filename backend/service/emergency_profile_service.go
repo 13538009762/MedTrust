@@ -336,13 +336,13 @@ func collectAuthorizedClinicalSummary(patientIDs []uint64, callerUserID uint64, 
 		}
 		docAuths, _ := repository.DefaultAuthPolicyRepository.ListActiveAuthorizationsForDoctorByPatients(callerUserID, caller.HospitalID, patientIDs, now)
 		privAuths, _ := repository.DefaultAuthPolicyRepository.ListPrivAuthsByPatients(patientIDs, now)
-		consentIdx := repository.NewDoctorConsentIndex(docAuths, privAuths, callerUserID, caller.HospitalID, now)
+		consentIdx := NewDoctorConsentIndex(docAuths, privAuths, callerUserID, caller.HospitalID, now)
 
 		// 严格 PAT-04 破窗随访有效性：必须同时具备未撤销的 AUTH_EMG* 授权且无更新的 SINGLE PRIVATE 锁
 		latestPrivByRec := make(map[uint64]model.Authorization)
 		for _, pa := range privAuths {
 			if pa.ScopeType == "SINGLE" && pa.RecordID > 0 && pa.AuthTargetType == "PRIVATE" && pa.IsActiveAt(now) {
-				if cur, exists := latestPrivByRec[pa.RecordID]; !exists || repository.IsAuthorizationNewerThan(pa, cur) {
+				if cur, exists := latestPrivByRec[pa.RecordID]; !exists || IsAuthorizationNewerThan(pa, cur) {
 					latestPrivByRec[pa.RecordID] = pa
 				}
 			}

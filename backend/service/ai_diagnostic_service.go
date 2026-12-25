@@ -621,7 +621,7 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 		}
 
 		isCross := rec.HospitalID != doctor.HospitalID
-		hasConsent, _ := repository.EvaluateConsentInAuthorizations(auths, doctorID, doctor.HospitalID, rid, now)
+		hasConsent, _ := EvaluateConsentInAuthorizations(auths, doctorID, doctor.HospitalID, rid, now)
 
 		// 2. 急诊紧急破窗 (Break-Glass) 24h 有效通行权（仍受 HIGH 风险拦截）
 		if doctor.Status != "RESTRICTED" && emgRecordMap[rid] {
@@ -633,7 +633,7 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 
 		// 3. 本院非经治医生：必须严格尊重患者 SINGLE PRIVATE 隐私锁，仅无有效隐私锁时按 DD-02 同科室或高级职称协同放行
 		if !isCross {
-			hasActivePrivateLock := repository.HasActivePrivateLockInAuthorizations(auths, rid, now)
+			hasActivePrivateLock := HasActivePrivateLockInAuthorizations(auths, rid, now)
 			isSameDept := IsSameDepartmentCollab(doctor, docDeptName, rec)
 			isSenior := doctor.Title == "主任医师" || doctor.Title == "副主任医师"
 			if !hasActivePrivateLock && (isSameDept || isSenior) {
