@@ -10,8 +10,9 @@ import time
 import weakref
 import httpx
 import requests
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Any, Optional, Set, Tuple
+from typing import Callable, Dict, Any, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -466,19 +467,163 @@ def _build_emergency_events_trace(status_code: int) -> Dict[str, Any]:
     }
 
 
-class ControlledMedicalTools:
-    """受控医疗工具集类 (全程携带 JWT 转发 Go 网关，实施入参白名单校验并记录审计轨迹)"""
-    def __init__(self, bearer_token: str, request_id: str = ""):
+@dataclass(frozen=True)
+class _GatewayRequestSpec:
+    """受控网关 HTTP 请求描述，供同步/异步执行器复用同一套参数校验与审计轨迹构建。"""
+
+    method: str
+    path: str
+    params: Optional[Dict[str, Any]]
+    json_body: Optional[Dict[str, Any]]
+    sync_timeout: Any
+    async_timeout: Any
+    log_label: str
+    trace_builder: Callable[[Dict[str, Any], int], Dict[str, Any]]
+
+
+class _BaseControlledMedicalTools:
+    """同步/异步受控医疗工具共享基类：统一封装鉴权请求头、入参校验、请求规约构建与审计日志记录。"""
+
+    def __init__(self, bearer_token: str, request_id: str = "") -> None:
         self.token = bearer_token
         self.request_id = request_id
         self.headers = _build_gateway_headers(bearer_token, request_id)
-        self.session = requests.Session()
         self.trace_logs: list[Dict[str, Any]] = []
+
+    def _record_trace(self, spec: _GatewayRequestSpec, result: Dict[str, Any], status_code: int) -> Dict[str, Any]:
+        self.trace_logs.append(spec.trace_builder(result, status_code))
+        return result
+
+    def _spec_query_patient_records(
+        self,
+        patient_id: int = 0,
+        data_type: str = "",
+        keyword: str = "",
+    ) -> Tuple[Optional[_GatewayRequestSpec], Optional[Dict[str, Any]]]:
+        params, err_res = _prepare_query_records_params(patient_id, data_type, keyword)
+        if err_res is not None:
+            return None, err_res
+        return (
+            _GatewayRequestSpec(
+                method="GET",
+                path="/medical-records",
+                params=params,
+                json_body=None,
+                sync_timeout=10,
+                async_timeout=10.0,
+                log_label="query_patient_records",
+                trace_builder=_build_query_records_trace,
+            ),
+            None,
+        )
+
+    def _spec_query_my_authorizations(self, status: str = "") -> _GatewayRequestSpec:
+        clean_status = re.sub(r'[^A-Za-z0-9_]', '', str(status or "").strip().upper())
+        params: Dict[str, Any] = {"status": clean_status} if clean_status else {}
+        return _GatewayRequestSpec(
+            method="GET",
+            path="/authorizations",
+            params=params,
+            json_body=None,
+            sync_timeout=10,
+            async_timeout=10.0,
+            log_label="query_my_authorizations",
+            trace_builder=lambda _res, code: _build_authorizations_trace(code),
+        )
+
+    def _spec_verify_record_integrity(
+        self,
+        record_id: int,
+    ) -> Tuple[Optional[_GatewayRequestSpec], Optional[Dict[str, Any]]]:
+        try:
+            valid_id = validate_record_id(record_id)
+        except ValueError as err:
+            self.trace_logs.append({
+                "tool": "verify_record_integrity",
+                "endpoint": "POST /api/v1/verification/invalid",
+                "status_code": 400,
+                "gate1_guard": str(err),
+                "gate2_semantic": "入参校验拦截",
+                "gate3_post_check": "未放行，跳过",
+                "auth_check": "INTERCEPTED_BY_PARAMETER_GUARD",
+            })
+            return None, {"code": 400, "message": str(err), "data": None}
+        return (
+            _GatewayRequestSpec(
+                method="POST",
+                path=f"/verification/{valid_id}",
+                params=None,
+                json_body=None,
+                sync_timeout=10,
+                async_timeout=10.0,
+                log_label="verify_record_integrity",
+                trace_builder=lambda _res, code, vid=valid_id: _build_verify_trace(vid, code),
+            ),
+            None,
+        )
+
+    def _spec_summarize_patient_soap(
+        self,
+        patient_id: int,
+    ) -> Tuple[Optional[_GatewayRequestSpec], Optional[Dict[str, Any]]]:
+        try:
+            valid_pid = validate_record_id(patient_id)
+        except ValueError:
+            return None, {"code": 400, "message": "非法的患者 ID", "data": None}
+        return (
+            _GatewayRequestSpec(
+                method="POST",
+                path="/ai/diagnostic-assist",
+                params=None,
+                json_body={"patient_id": valid_pid},
+                sync_timeout=(3.05, 50),
+                async_timeout=httpx.Timeout(connect=3.05, read=50.0, write=10.0, pool=5.0),
+                log_label="summarize_patient_soap",
+                trace_builder=lambda _res, code: _build_soap_trace(code),
+            ),
+            None,
+        )
+
+    def _spec_analyze_audit_anomalies(self, risk_level: str = "") -> _GatewayRequestSpec:
+        clean_risk = validate_risk_level(str(risk_level or ""))
+        params: Dict[str, Any] = {"risk_level": clean_risk} if clean_risk else {}
+        return _GatewayRequestSpec(
+            method="GET",
+            path="/audit-logs",
+            params=params,
+            json_body=None,
+            sync_timeout=10,
+            async_timeout=10.0,
+            log_label="analyze_audit_anomalies",
+            trace_builder=lambda _res, code: _build_audit_trace(code),
+        )
+
+    def _spec_query_emergency_events(self, status: str = "") -> _GatewayRequestSpec:
+        clean_status = validate_emergency_status(status)
+        params: Dict[str, Any] = {"status": clean_status} if clean_status else {}
+        return _GatewayRequestSpec(
+            method="GET",
+            path="/supervisor/emergency-events",
+            params=params,
+            json_body=None,
+            sync_timeout=10,
+            async_timeout=10.0,
+            log_label="query_emergency_events",
+            trace_builder=lambda _res, code: _build_emergency_events_trace(code),
+        )
+
+
+class ControlledMedicalTools(_BaseControlledMedicalTools):
+    """受控医疗工具集类 (全程携带 JWT 转发 Go 网关，实施入参白名单校验并记录审计轨迹)"""
+
+    def __init__(self, bearer_token: str, request_id: str = "") -> None:
+        super().__init__(bearer_token, request_id)
+        self.session = requests.Session()
 
     def __enter__(self) -> "ControlledMedicalTools":
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         self.close()
 
     def close(self) -> None:
@@ -488,283 +633,115 @@ class ControlledMedicalTools:
     def _parse_non_200(resp: requests.Response) -> Dict[str, Any]:
         return _parse_gateway_non_200(resp)
 
-    def query_patient_records(self, patient_id: int = 0, data_type: str = "", keyword: str = "") -> Dict[str, Any]:
-        """受控工具1：查询当前登录用户有权查看的医疗记录列表"""
-        params, err_res = _prepare_query_records_params(patient_id, data_type, keyword)
-        if err_res is not None:
-            return err_res
+    def _execute_sync(self, spec: _GatewayRequestSpec) -> Dict[str, Any]:
+        kwargs: Dict[str, Any] = {
+            "headers": self.headers,
+            "timeout": spec.sync_timeout,
+            "allow_redirects": False,
+        }
+        if spec.params is not None:
+            kwargs["params"] = spec.params
+        if spec.json_body is not None:
+            kwargs["json"] = spec.json_body
         try:
-            resp = self.session.get(
-                _backend_url("/medical-records"),
-                headers=self.headers,
-                params=params,
-                timeout=10,
-                allow_redirects=False,
-            )
+            url = _backend_url(spec.path)
+            # 显式分发至 get/post，保持现有单测对 requests.Session.get/post 的 monkeypatch 兼容性
+            if spec.method == "GET":
+                resp = self.session.get(url, **kwargs)
+            else:
+                resp = self.session.post(url, **kwargs)
             result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
             status_code = resp.status_code
         except (requests.RequestException, ValueError) as exc:
-            logger.warning("query_patient_records gateway error: %s", exc)
+            logger.warning("%s gateway error: %s", spec.log_label, exc)
             result = {"code": 502, "message": "Go 安全网关暂不可达"}
             status_code = 502
-        self.trace_logs.append(_build_query_records_trace(result, status_code))
-        return result
+        return self._record_trace(spec, result, status_code)
+
+    def query_patient_records(self, patient_id: int = 0, data_type: str = "", keyword: str = "") -> Dict[str, Any]:
+        """受控工具1：查询当前登录用户有权查看的医疗记录列表"""
+        spec, err_res = self._spec_query_patient_records(patient_id, data_type, keyword)
+        if err_res is not None or spec is None:
+            return err_res or {"code": 400, "message": "参数非法", "data": None}
+        return self._execute_sync(spec)
 
     def query_my_authorizations(self, status: str = "") -> Dict[str, Any]:
         """受控工具2：查询患者授权策略状态列表"""
-        clean_status = re.sub(r'[^A-Za-z0-9_]', '', str(status or "").strip().upper())
-        params = {"status": clean_status} if clean_status else {}
-        try:
-            resp = self.session.get(
-                _backend_url("/authorizations"),
-                headers=self.headers,
-                params=params,
-                timeout=10,
-                allow_redirects=False,
-            )
-            result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
-            status_code = resp.status_code
-        except (requests.RequestException, ValueError) as exc:
-            logger.warning("query_my_authorizations gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_authorizations_trace(status_code))
-        return result
+        return self._execute_sync(self._spec_query_my_authorizations(status))
 
     def verify_record_integrity(self, record_id: int) -> Dict[str, Any]:
         """受控工具3：触发指定病历的 IPFS 链下密文与 Fabric 链上存证 Hash 动态完整性核验"""
-        try:
-            valid_id = validate_record_id(record_id)
-        except ValueError as err:
-            self.trace_logs.append({
-                "tool": "verify_record_integrity",
-                "endpoint": "POST /api/v1/verification/invalid",
-                "status_code": 400,
-                "gate1_guard": str(err),
-                "gate2_semantic": "入参校验拦截",
-                "gate3_post_check": "未放行，跳过",
-                "auth_check": "INTERCEPTED_BY_PARAMETER_GUARD"
-            })
-            return {"code": 400, "message": str(err), "data": None}
-        try:
-            resp = self.session.post(
-                _backend_url(f"/verification/{valid_id}"),
-                headers=self.headers,
-                timeout=10,
-                allow_redirects=False,
-            )
-            result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
-            status_code = resp.status_code
-        except (requests.RequestException, ValueError) as exc:
-            logger.warning("verify_record_integrity gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_verify_trace(valid_id, status_code))
-        return result
+        spec, err_res = self._spec_verify_record_integrity(record_id)
+        if err_res is not None or spec is None:
+            return err_res or {"code": 400, "message": "参数非法", "data": None}
+        return self._execute_sync(spec)
 
     def summarize_patient_soap(self, patient_id: int) -> Dict[str, Any]:
         """受控工具5：调用 Go 后端 /ai/diagnostic-assist 统一 SOAP 摘要边界 (Python 零数据库驱动)"""
-        try:
-            valid_pid = validate_record_id(patient_id)
-        except ValueError:
-            return {"code": 400, "message": "非法的患者 ID", "data": None}
-        try:
-            resp = self.session.post(
-                _backend_url("/ai/diagnostic-assist"),
-                headers=self.headers,
-                json={"patient_id": valid_pid},
-                timeout=(3.05, 50),
-                allow_redirects=False,
-            )
-            result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
-            status_code = resp.status_code
-        except (requests.RequestException, ValueError) as exc:
-            logger.warning("summarize_patient_soap gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_soap_trace(status_code))
-        return result
+        spec, err_res = self._spec_summarize_patient_soap(patient_id)
+        if err_res is not None or spec is None:
+            return err_res or {"code": 400, "message": "非法的患者 ID", "data": None}
+        return self._execute_sync(spec)
 
     def analyze_audit_anomalies(self, risk_level: str = "") -> Dict[str, Any]:
         """受控工具4：检索访问审计日志与异常高风险行为记录（仅监管员/患者本人可用）"""
-        clean_risk = validate_risk_level(str(risk_level or ""))
-        params = {"risk_level": clean_risk} if clean_risk else {}
-        try:
-            resp = self.session.get(
-                _backend_url("/audit-logs"),
-                headers=self.headers,
-                params=params,
-                timeout=10,
-                allow_redirects=False,
-            )
-            result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
-            status_code = resp.status_code
-        except (requests.RequestException, ValueError) as exc:
-            logger.warning("analyze_audit_anomalies gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_audit_trace(status_code))
-        return result
+        return self._execute_sync(self._spec_analyze_audit_anomalies(risk_level))
 
     def query_emergency_events(self, status: str = "") -> Dict[str, Any]:
         """受控工具6：查询急诊破窗访问事件与待审核通知（监管员/管理员/患者本人可用）"""
-        clean_status = validate_emergency_status(status)
-        params = {"status": clean_status} if clean_status else {}
+        return self._execute_sync(self._spec_query_emergency_events(status))
+
+
+class AsyncControlledMedicalTools(_BaseControlledMedicalTools):
+    """异步非阻塞受控医疗工具集（复用共享 httpx.AsyncClient 连接池，彻底消除线程池耗尽风险）"""
+
+    async def _execute_async(self, spec: _GatewayRequestSpec) -> Dict[str, Any]:
+        kwargs: Dict[str, Any] = {
+            "headers": self.headers,
+            "timeout": spec.async_timeout,
+        }
+        if spec.params is not None:
+            kwargs["params"] = spec.params
+        if spec.json_body is not None:
+            kwargs["json"] = spec.json_body
         try:
-            resp = self.session.get(
-                _backend_url("/supervisor/emergency-events"),
-                headers=self.headers,
-                params=params,
-                timeout=10,
-                allow_redirects=False,
-            )
-            result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
+            client = get_async_http_client()
+            url = _backend_url(spec.path)
+            if spec.method == "GET":
+                resp = await client.get(url, **kwargs)
+            else:
+                resp = await client.post(url, **kwargs)
+            result = resp.json() if resp.status_code == 200 else _parse_gateway_non_200(resp)
             status_code = resp.status_code
-        except (requests.RequestException, ValueError) as exc:
-            logger.warning("query_emergency_events gateway error: %s", exc)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("async %s gateway error: %s", spec.log_label, exc)
             result = {"code": 502, "message": "Go 安全网关暂不可达"}
             status_code = 502
-        self.trace_logs.append(_build_emergency_events_trace(status_code))
-        return result
-
-
-class AsyncControlledMedicalTools:
-    """异步非阻塞受控医疗工具集（复用共享 httpx.AsyncClient 连接池，彻底消除线程池耗尽风险）"""
-    def __init__(self, bearer_token: str, request_id: str = ""):
-        self.token = bearer_token
-        self.request_id = request_id
-        self.headers = _build_gateway_headers(bearer_token, request_id)
-        self.trace_logs: list[Dict[str, Any]] = []
+        return self._record_trace(spec, result, status_code)
 
     async def query_patient_records(self, patient_id: int = 0, data_type: str = "", keyword: str = "") -> Dict[str, Any]:
-        params, err_res = _prepare_query_records_params(patient_id, data_type, keyword)
-        if err_res is not None:
-            return err_res
-        try:
-            client = get_async_http_client()
-            resp = await client.get(
-                _backend_url("/medical-records"),
-                headers=self.headers,
-                params=params,
-                timeout=10.0,
-            )
-            result = resp.json() if resp.status_code == 200 else _parse_gateway_non_200(resp)
-            status_code = resp.status_code
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("async query_patient_records gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_query_records_trace(result, status_code))
-        return result
+        spec, err_res = self._spec_query_patient_records(patient_id, data_type, keyword)
+        if err_res is not None or spec is None:
+            return err_res or {"code": 400, "message": "参数非法", "data": None}
+        return await self._execute_async(spec)
 
     async def query_my_authorizations(self, status: str = "") -> Dict[str, Any]:
-        clean_status = re.sub(r'[^A-Za-z0-9_]', '', str(status or "").strip().upper())
-        params = {"status": clean_status} if clean_status else {}
-        try:
-            client = get_async_http_client()
-            resp = await client.get(
-                _backend_url("/authorizations"),
-                headers=self.headers,
-                params=params,
-                timeout=10.0,
-            )
-            result = resp.json() if resp.status_code == 200 else _parse_gateway_non_200(resp)
-            status_code = resp.status_code
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("async query_my_authorizations gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_authorizations_trace(status_code))
-        return result
+        return await self._execute_async(self._spec_query_my_authorizations(status))
 
     async def verify_record_integrity(self, record_id: int) -> Dict[str, Any]:
-        try:
-            valid_id = validate_record_id(record_id)
-        except ValueError as err:
-            self.trace_logs.append({
-                "tool": "verify_record_integrity",
-                "endpoint": "POST /api/v1/verification/invalid",
-                "status_code": 400,
-                "gate1_guard": str(err),
-                "gate2_semantic": "入参校验拦截",
-                "gate3_post_check": "未放行，跳过",
-                "auth_check": "INTERCEPTED_BY_PARAMETER_GUARD"
-            })
-            return {"code": 400, "message": str(err), "data": None}
-        try:
-            client = get_async_http_client()
-            resp = await client.post(
-                _backend_url(f"/verification/{valid_id}"),
-                headers=self.headers,
-                timeout=10.0,
-            )
-            result = resp.json() if resp.status_code == 200 else _parse_gateway_non_200(resp)
-            status_code = resp.status_code
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("async verify_record_integrity gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_verify_trace(valid_id, status_code))
-        return result
+        spec, err_res = self._spec_verify_record_integrity(record_id)
+        if err_res is not None or spec is None:
+            return err_res or {"code": 400, "message": "参数非法", "data": None}
+        return await self._execute_async(spec)
 
     async def summarize_patient_soap(self, patient_id: int) -> Dict[str, Any]:
-        try:
-            valid_pid = validate_record_id(patient_id)
-        except ValueError:
-            return {"code": 400, "message": "非法的患者 ID", "data": None}
-        try:
-            client = get_async_http_client()
-            resp = await client.post(
-                _backend_url("/ai/diagnostic-assist"),
-                headers=self.headers,
-                json={"patient_id": valid_pid},
-                timeout=httpx.Timeout(connect=3.05, read=50.0, write=10.0, pool=5.0),
-            )
-            result = resp.json() if resp.status_code == 200 else _parse_gateway_non_200(resp)
-            status_code = resp.status_code
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("async summarize_patient_soap gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_soap_trace(status_code))
-        return result
+        spec, err_res = self._spec_summarize_patient_soap(patient_id)
+        if err_res is not None or spec is None:
+            return err_res or {"code": 400, "message": "非法的患者 ID", "data": None}
+        return await self._execute_async(spec)
 
     async def analyze_audit_anomalies(self, risk_level: str = "") -> Dict[str, Any]:
-        clean_risk = validate_risk_level(str(risk_level or ""))
-        params = {"risk_level": clean_risk} if clean_risk else {}
-        try:
-            client = get_async_http_client()
-            resp = await client.get(
-                _backend_url("/audit-logs"),
-                headers=self.headers,
-                params=params,
-                timeout=10.0,
-            )
-            result = resp.json() if resp.status_code == 200 else _parse_gateway_non_200(resp)
-            status_code = resp.status_code
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("async analyze_audit_anomalies gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_audit_trace(status_code))
-        return result
+        return await self._execute_async(self._spec_analyze_audit_anomalies(risk_level))
 
     async def query_emergency_events(self, status: str = "") -> Dict[str, Any]:
-        clean_status = validate_emergency_status(status)
-        params = {"status": clean_status} if clean_status else {}
-        try:
-            client = get_async_http_client()
-            resp = await client.get(
-                _backend_url("/supervisor/emergency-events"),
-                headers=self.headers,
-                params=params,
-                timeout=10.0,
-            )
-            result = resp.json() if resp.status_code == 200 else _parse_gateway_non_200(resp)
-            status_code = resp.status_code
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("async query_emergency_events gateway error: %s", exc)
-            result = {"code": 502, "message": "Go 安全网关暂不可达"}
-            status_code = 502
-        self.trace_logs.append(_build_emergency_events_trace(status_code))
-        return result
+        return await self._execute_async(self._spec_query_emergency_events(status))
