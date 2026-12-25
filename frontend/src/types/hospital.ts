@@ -5,6 +5,7 @@
 export interface Hospital {
   id: number
   hospital_no: string
+  code?: string
   name: string
   level: string
   address: string

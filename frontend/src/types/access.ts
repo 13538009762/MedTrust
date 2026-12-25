@@ -56,6 +56,10 @@ export interface AccessRequest {
   record_hospital_name?: string
   record_encounter_type?: string
   record_created_at?: string
+  chief_complaint?: string
+  symptoms?: string
+  treatment_plan?: string
+  risk_rules?: string[]
   expire_at?: string
   created_at?: string
   updated_at?: string

@@ -31,6 +31,7 @@ export interface MedicalRecord {
   symptoms?: string
   present_illness?: string
   onset_time?: string
+  onsetTime?: string
   duration?: string
   etiology?: string
   treatment_plan?: string
@@ -71,6 +72,9 @@ export interface MedicalRecord {
   patient_name?: string
   patient_id_card?: string
   patient_phone?: string
+  patient_gender?: string
+  patient_age?: number
+  patient_user_no?: string
   doctor_name?: string
   hospital_name?: string
   department_name?: string
