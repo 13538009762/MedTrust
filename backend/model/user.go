@@ -45,8 +45,11 @@ type User struct {
 	HasAllergies     bool                `gorm:"-" json:"has_allergies"`
 	EmergencyContact string              `gorm:"-" json:"emergency_contact,omitempty"`
 	EmergencyPhone   string              `gorm:"-" json:"emergency_phone,omitempty"`
-	ChronicDiseases  string              `gorm:"-" json:"chronic_diseases,omitempty"`
-	LatestVitalSigns string              `gorm:"-" json:"latest_vital_signs,omitempty"`
+	ChronicDiseases        string                     `gorm:"-" json:"chronic_diseases,omitempty"`
+	LatestVitalSigns       string                     `gorm:"-" json:"latest_vital_signs,omitempty"`
+	EmergencyProfileEditor *EmergencyProfileEditorDTO `gorm:"-" json:"emergency_profile_editor,omitempty"`
+	DerivedChronicDiseases []string                   `gorm:"-" json:"derived_chronic_diseases,omitempty"`
+	DerivedAllergyClues    []string                   `gorm:"-" json:"derived_allergy_clues,omitempty"`
 }
 
 func (User) TableName() string {

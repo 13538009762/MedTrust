@@ -250,7 +250,9 @@ import { ElMessage } from 'element-plus'
 import { getRecordDetailApi } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
-import { formatPatientName, formatRecordStatus, formatHospName, maskIDCard } from '../../utils/recordFormatters'
+import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
+import { formatPatientName, formatRecordStatus, maskIDCard } from '../../utils/recordFormatters'
+import { isErrorToastShown } from '@/utils/passwordPolicy'
 import PatientDirectorySearchPanel from './components/PatientDirectorySearchPanel.vue'
 import CrossRecordResultTable from './components/CrossRecordResultTable.vue'
 import CrossExamOverviewCard from './components/CrossExamOverviewCard.vue'
@@ -283,6 +285,11 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const workspaceTabs = useWorkspaceTabsStore()
+const hospitalStore = useHospitalDirectoryStore()
+
+function formatHospName(hId?: number) {
+  return hospitalStore.resolveName(hId)
+}
 const CROSS_QUERY_SCOPE_KEYS = [
   '/doctor/query/authorized',
   '/doctor/query/local',
@@ -319,6 +326,7 @@ function returnToEncounter() {
 }
 
 onMounted(() => {
+  void hospitalStore.ensureLoaded()
   for (const key of CROSS_QUERY_SCOPE_KEYS) {
     const unregister = workspaceTabs.registerBaseListHandler(key, () => {
       if (currentCrossRouteKey.value === key) {
@@ -558,8 +566,10 @@ async function enterDetailFromAllowed() {
       }
     }
   } catch (err: unknown) {
-    const e = err as { message?: string }
-    ElMessage.error(e?.message || '获取病历详情失败')
+    if (!isErrorToastShown(err)) {
+      const e = err as { message?: string }
+      ElMessage.error(e?.message || '获取病历详情失败')
+    }
   }
 }
 

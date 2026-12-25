@@ -138,16 +138,26 @@ func (r *UserRepository) UpdatePasswordWithPolicy(id uint64, newHash string, mus
 	if DB == nil {
 		return errors.New("database not initialized")
 	}
-	now := time.Now()
-	nowNs := now.UnixNano()
-	err := DB.Model(&model.User{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"password_hash":          newHash,
-		"must_change_pwd":        mustChangePwd,
-		"password_changed_at_ns": nowNs,
-		"failed_login_count":     0,
-		"locked_until":           nil,
-		"updated_at":             now,
-	}).Error
+	var nowNs int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var u model.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, password_changed_at_ns").First(&u, id).Error; err != nil {
+			return err
+		}
+		now := time.Now()
+		nowNs = now.UnixNano()
+		if u.PasswordChangedAtNs >= nowNs {
+			nowNs = u.PasswordChangedAtNs + 1
+		}
+		return tx.Model(&model.User{}).Where("id = ?", id).Updates(map[string]interface{}{
+			"password_hash":          newHash,
+			"must_change_pwd":        mustChangePwd,
+			"password_changed_at_ns": nowNs,
+			"failed_login_count":     0,
+			"locked_until":           nil,
+			"updated_at":             now,
+		}).Error
+	})
 	if err == nil {
 		CachePasswordChangedAtNs(id, nowNs, 24*time.Hour)
 		CacheUserMustChangePwd(id, mustChangePwd, 24*time.Hour)
@@ -189,6 +199,9 @@ func (r *UserRepository) FindHospitalsByIDs(ids []uint64) ([]model.Hospital, err
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
+	if len(ids) == 0 {
+		return []model.Hospital{}, nil
+	}
 	var hosps []model.Hospital
 	err := DB.Where("id IN ?", ids).Find(&hosps).Error
 	return hosps, err
@@ -220,6 +233,31 @@ func (r *UserRepository) ListAllUsers() ([]model.User, error) {
 	return users, err
 }
 
+func applyUserListFilters(q *gorm.DB, role, status, keyword string) *gorm.DB {
+	if role != "" && strings.ToUpper(role) != "ALL" {
+		q = q.Where("role = ?", role)
+	}
+	if status != "" {
+		q = q.Where("status = ?", strings.ToUpper(status))
+	}
+	if keyword != "" {
+		like := "%" + escapeLikePattern(keyword) + "%"
+		q = q.Where("(username LIKE ? OR real_name LIKE ? OR phone = ? OR id_card = ? OR user_no LIKE ?)", like, like, keyword, keyword, like)
+	}
+	return q
+}
+
+// ListUsersFiltered 按角色/状态/关键字过滤用户目录（无分页模式，显式忽略 LONGTEXT avatar 列）
+func (r *UserRepository) ListUsersFiltered(role, status, keyword string) ([]model.User, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	q := applyUserListFilters(DB.Model(&model.User{}).Omit("avatar"), role, status, keyword)
+	var users []model.User
+	err := q.Order("id asc").Limit(500).Find(&users).Error
+	return users, err
+}
+
 // ListUsersPaged 分页及按角色/状态/关键字检索用户目录（显式忽略 LONGTEXT avatar 列防列表 OOM）
 func (r *UserRepository) ListUsersPaged(page, pageSize int, role, status, keyword string) ([]model.User, int64, error) {
 	if DB == nil {
@@ -234,17 +272,7 @@ func (r *UserRepository) ListUsersPaged(page, pageSize int, role, status, keywor
 		pageSize = 200
 	}
 
-	q := DB.Model(&model.User{}).Omit("avatar")
-	if role != "" && strings.ToUpper(role) != "ALL" {
-		q = q.Where("role = ?", role)
-	}
-	if status != "" {
-		q = q.Where("status = ?", strings.ToUpper(status))
-	}
-	if keyword != "" {
-		like := "%" + escapeLikePattern(keyword) + "%"
-		q = q.Where("(username LIKE ? OR real_name LIKE ? OR phone = ? OR id_card = ? OR user_no LIKE ?)", like, like, keyword, keyword, like)
-	}
+	q := applyUserListFilters(DB.Model(&model.User{}).Omit("avatar"), role, status, keyword)
 
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -354,30 +382,38 @@ func (r *UserRepository) UserExistsByField(field, value string) (*model.User, er
 		return nil, errors.New("unsupported user lookup field")
 	}
 	var u model.User
-	if err := DB.Omit("avatar").Where(allowedCol+" = ? OR user_no = ?", value, value).First(&u).Error; err != nil {
+	if err := DB.Omit("avatar").Where(allowedCol+" = ?", value).First(&u).Error; err != nil {
 		return nil, err
 	}
 	return &u, nil
 }
 
-// CountByUsername WP-15: 统计指定用户名是否已存在（注册查重用）
-func (r *UserRepository) CountByUsername(username string) int64 {
+// CountByUsername WP-15: 统计指定用户名是否已存在（注册查重用，Fail-Closed 返回错误）
+func (r *UserRepository) CountByUsername(username string) (int64, error) {
 	if DB == nil {
-		return 0
+		return 0, errors.New("database not initialized")
 	}
 	var count int64
-	DB.Model(&model.User{}).Where("username = ?", username).Count(&count)
-	return count
+	if err := DB.Model(&model.User{}).Where("username = ?", username).Count(&count).Error; err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
-// CountByUserNo G-09: 统计指定业务编号/工号/档案号是否已存在
-func (r *UserRepository) CountByUserNo(userNo string) int64 {
-	if DB == nil || strings.TrimSpace(userNo) == "" {
-		return 0
+// CountByUserNo G-09: 统计指定业务编号/工号/档案号是否已存在（Fail-Closed 返回错误）
+func (r *UserRepository) CountByUserNo(userNo string) (int64, error) {
+	if DB == nil {
+		return 0, errors.New("database not initialized")
+	}
+	trimmed := strings.TrimSpace(userNo)
+	if trimmed == "" {
+		return 0, nil
 	}
 	var count int64
-	DB.Model(&model.User{}).Where("user_no = ?", strings.TrimSpace(userNo)).Count(&count)
-	return count
+	if err := DB.Model(&model.User{}).Where("user_no = ?", trimmed).Count(&count).Error; err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // CountActiveAdmins ADM-07: 统计当前处于 NORMAL 正常状态的平台管理员数量
@@ -442,24 +478,32 @@ func (r *UserRepository) UpdateMedicalKeyMigration(userID uint64, newHash string
 	}).Error
 }
 
-// UserExistsByIDCard WP-15: 检查身份证号是否已被其他用户使用
-func (r *UserRepository) UserExistsByIDCard(idCard string, excludeID uint64) bool {
+// UserExistsByIDCard WP-15: 检查身份证号是否已被其他用户使用（Fail-Closed 返回错误）
+func (r *UserRepository) UserExistsByIDCard(idCard string, excludeID uint64) (bool, error) {
 	if DB == nil {
-		return false
+		return false, errors.New("database not initialized")
 	}
 	var count int64
-	DB.Model(&model.User{}).Where("id_card = ? AND id != ?", idCard, excludeID).Count(&count)
-	return count > 0
+	if err := DB.Model(&model.User{}).Where("id_card = ? AND id != ?", idCard, excludeID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
-// UserExistsByPhone ADM-03: 检查手机号是否已被其他用户使用
-func (r *UserRepository) UserExistsByPhone(phone string, excludeID uint64) bool {
-	if DB == nil || strings.TrimSpace(phone) == "" {
-		return false
+// UserExistsByPhone ADM-03: 检查手机号是否已被其他用户使用（Fail-Closed 返回错误）
+func (r *UserRepository) UserExistsByPhone(phone string, excludeID uint64) (bool, error) {
+	if DB == nil {
+		return false, errors.New("database not initialized")
+	}
+	trimmed := strings.TrimSpace(phone)
+	if trimmed == "" {
+		return false, nil
 	}
 	var count int64
-	DB.Model(&model.User{}).Where("phone = ? AND id != ?", strings.TrimSpace(phone), excludeID).Count(&count)
-	return count > 0
+	if err := DB.Model(&model.User{}).Where("phone = ? AND id != ?", trimmed, excludeID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 // UpdateUserFields WP-15: 按用户 ID 批量更新指定字段

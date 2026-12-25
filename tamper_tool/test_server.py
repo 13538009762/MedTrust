@@ -152,7 +152,7 @@ class TestTamperServerSecurity(unittest.TestCase):
         mock_conn = MagicMock()
         mock_conn.cursor.return_value.__enter__.return_value = mock_cur
         with patch.object(server, "get_db", return_value=mock_conn), patch.object(
-            server, "_pop_snapshot", return_value=None
+            server, "_get_snapshot", return_value=None
         ):
             resp = self.client.post(
                 "/api/rollback",
@@ -180,7 +180,8 @@ class TestTamperServerSecurity(unittest.TestCase):
             self.assertEqual(resp.status_code, 503)
             payload = resp.get_json()
             self.assertEqual(payload.get("code"), 503)
-            self.assertIn("conn refused", payload.get("message", ""))
+            self.assertIn("连接 MySQL", payload.get("message", ""))
+            self.assertNotIn("conn refused", payload.get("message", ""))
 
     def test_records_includes_live_metadata_and_attack_accepts_id(self):
         mock_cur = MagicMock()
@@ -261,6 +262,92 @@ class TestTamperServerSecurity(unittest.TestCase):
         local_dt = dt.datetime(2026, 9, 1, 10, 30, 0)
         expected = local_dt.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.assertEqual(server._format_rfc3339_utc(local_dt), expected)
+
+    def test_rollback_preserves_snapshot_on_db_failure_and_validates_id(self):
+        import os
+        import tempfile
+
+        resp_bad_id = self.client.post(
+            "/api/rollback",
+            json={"id": 0},
+            headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN},
+        )
+        self.assertEqual(resp_bad_id.status_code, 400)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snap_file = os.path.join(tmp, ".tamper_snapshots.json")
+            with open(snap_file, "w", encoding="utf-8") as f:
+                json.dump({"5": {col: f"orig_{col}" for col in server.SNAPSHOT_FIELDS}}, f)
+
+            fail_cur = MagicMock()
+            fail_cur.fetchone.return_value = {"id": 5, "record_no": "REC-5"}
+            fail_cur.execute.side_effect = [None, RuntimeError("mysql timeout")]
+            fail_conn = MagicMock()
+            fail_conn.cursor.return_value.__enter__.return_value = fail_cur
+            with patch.object(server, "SNAPSHOT_FILE", snap_file), patch.object(server, "get_db", return_value=fail_conn):
+                resp_fail = self.client.post(
+                    "/api/rollback",
+                    json={"id": 5},
+                    headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN},
+                )
+                self.assertEqual(resp_fail.status_code, 503)
+                self.assertNotIn("mysql timeout", resp_fail.get_json().get("message", ""))
+                self.assertIn("5", server._load_snapshots(), "snapshot must be preserved when UPDATE fails")
+
+            ok_cur = MagicMock()
+            ok_cur.fetchone.return_value = {"id": 5, "record_no": "REC-5"}
+            ok_conn = MagicMock()
+            ok_conn.cursor.return_value.__enter__.return_value = ok_cur
+            with patch.object(server, "SNAPSHOT_FILE", snap_file), patch.object(server, "get_db", return_value=ok_conn):
+                resp_ok = self.client.post(
+                    "/api/rollback",
+                    json={"id": 5},
+                    headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN},
+                )
+                self.assertEqual(resp_ok.status_code, 200)
+                self.assertNotIn("5", server._load_snapshots(), "snapshot must be deleted after successful UPDATE")
+
+    def test_custom_tamper_handles_non_json_and_db_errors(self):
+        resp_non_json = self.client.post(
+            "/api/custom_tamper",
+            data="not json",
+            content_type="text/plain",
+            headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN},
+        )
+        self.assertEqual(resp_non_json.status_code, 400)
+        self.assertIsNotNone(resp_non_json.get_json())
+
+        with patch.object(server, "get_db", side_effect=RuntimeError("db down")):
+            resp_err = self.client.post(
+                "/api/custom_tamper",
+                json={"id": 1, "field": "diagnosis", "value": "x"},
+                headers={"X-Tamper-Token": server.TAMPER_SESSION_TOKEN},
+            )
+            self.assertEqual(resp_err.status_code, 503)
+            self.assertNotIn("db down", resp_err.get_json().get("message", ""))
+
+    def test_index_offline_icons_frontend_url_and_tamper_cli_reuse(self):
+        import tamper_cli
+
+        with patch.object(server, "FRONTEND_URL", "http://192.168.1.50:5173"):
+            resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertNotIn("cdnjs.cloudflare.com", html)
+        self.assertIn("http://192.168.1.50:5173", html)
+        self.assertIn("isMutating", html)
+        self.assertIs(tamper_cli.compute_hash_v2, server.compute_hash_v2)
+        self.assertIs(tamper_cli.DB_CONFIG, server.DB_CONFIG)
+
+        mock_cur = MagicMock()
+        mock_cur.fetchone.return_value = {"id": 8, "record_no": "REC-8"}
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+        with patch.object(tamper_cli, "get_db", return_value=mock_conn), patch.object(
+            tamper_cli, "_get_snapshot", return_value=None
+        ):
+            with self.assertRaises(SystemExit):
+                tamper_cli.do_rollback(8)
 
 
 if __name__ == "__main__":

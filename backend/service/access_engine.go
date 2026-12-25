@@ -111,9 +111,6 @@ func (p *DBAccessHistoryProvider) GetDoctorStatus(doctorID uint64) string {
 	}
 	status, err := repository.DefaultUserRepository.FindUserStatusByID(doctorID)
 	if err != nil {
-		if repository.IsRecordNotFound(err) {
-			return "NORMAL"
-		}
 		log.Printf("[AccessEngine] ⚠️ 查询医生状态失败 (fail-closed -> RESTRICTED) doctor_id=%d err=%v", doctorID, err)
 		return "RESTRICTED"
 	}
@@ -184,9 +181,7 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 	var baselineEval *risk.RiskEvaluation
 
 	defer func() {
-		if decision != nil && decision.Decision == "REQUIRE_SUPERVISOR_APPROVAL" {
-			decision.Allowed = false
-		}
+		// 注：紧急破窗 (req.IsEmergency=true) 优先保障临床抢救，基线风险仅记入 risk_records 遥测，并依赖事后强制监管复核。
 		if decision != nil && req.UserID > 0 && !req.DryRun && req.Source != "BENCHMARK" && DefaultAuditService != nil {
 			source := req.Source
 			if source == "" {
@@ -267,7 +262,7 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 				TotalScore:      telemetryScore,
 				AnomalyFlag:     anomalyFlag,
 				AnalysisResult:  analysisResult,
-				CreatedAt:       time.Now(),
+				CreatedAt:       e.currentTime(),
 			}
 			_ = repository.DefaultAuditRepository.CreateRiskRecord(&riskRec)
 		}
@@ -356,8 +351,8 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		}, nil
 	}
 
-	// 2.5 医技角色职责隔离兜底拒绝（Fail-Closed，同步拦截存量 doctor JWT 对应的已迁移 technician 账号）
-	if user.Role == "technician" || req.Role == "technician" {
+	// 2.5 医技角色职责隔离兜底拒绝（Fail-Closed，同步拦截存量 doctor JWT 对应的已迁移 technician 账号及 tech_* 医技账号）
+	if user.Role == "technician" || req.Role == "technician" || IsTechAccount(user) {
 		return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "医技角色职责隔离：仅限使用检验/影像检查工作台及本人回传附件，禁止调阅临床病历"}, nil
 	}
 
@@ -430,6 +425,40 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 	}
 
 	now := e.currentTime()
+	// 紧急破窗前置合规核验：24h 内已被患者异议 (OBJECTED) 或监管裁定违规 (CLOSED_VIOLATION) 时，
+	// 必须在同院协同 / 常规同意分支之前硬性阻断，防止通过破窗接口绕开异议冷却。
+	if req.IsEmergency {
+		if blocked, blkErr := repository.DefaultEmergencyRepository.HasRecentObjectedOrViolationEvent(user.ID, record.PatientID, req.RecordID, now.Add(-24*time.Hour)); blkErr != nil {
+			eval := e.riskEngine.Evaluate(user.ID, record.PatientID, isCrossHospital, false, true)
+			b := e.riskEngine.Evaluate(user.ID, record.PatientID, isCrossHospital, false, false)
+			baselineEval = &b
+			return &AccessDecision{
+				Allowed:        false,
+				IsEmergency:    true,
+				Decision:       "REJECTED",
+				Reason:         "紧急破窗历史合规核验异常，为保障隐私安全已拒绝访问",
+				RiskScore:      eval.TotalScore,
+				RiskLevel:      eval.Level,
+				RiskFactors:    eval.Factors,
+				RiskEvaluation: eval,
+			}, fmt.Errorf("核查 24h 破窗异议/违规记录失败: %w", blkErr)
+		} else if blocked {
+			eval := e.riskEngine.Evaluate(user.ID, record.PatientID, isCrossHospital, false, true)
+			b := e.riskEngine.Evaluate(user.ID, record.PatientID, isCrossHospital, false, false)
+			baselineEval = &b
+			return &AccessDecision{
+				Allowed:        false,
+				IsEmergency:    true,
+				Decision:       "REJECTED",
+				Reason:         ErrBreakGlassBlockedByObjection.Error(),
+				RiskScore:      eval.TotalScore,
+				RiskLevel:      eval.Level,
+				RiskFactors:    eval.Factors,
+				RiskEvaluation: eval,
+			}, nil
+		}
+	}
+
 	auths, authsErr := repository.DefaultAuthPolicyRepository.ListAuthorizations(record.PatientID, "ACTIVE")
 	if authsErr != nil {
 		return &AccessDecision{Allowed: false, Decision: "REJECTED", Reason: "授权策略校验异常，为保障隐私安全拒绝访问"}, fmt.Errorf("查询患者有效授权策略失败: %w", authsErr)
@@ -444,27 +473,9 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		if user.DepartmentID > 0 {
 			docDept, deptErr := repository.DefaultUserRepository.FindDepartmentByID(user.DepartmentID)
 			if deptErr == nil && docDept != nil && IsSameDepartmentCollab(user, docDept.Name, record) {
-				eval := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, req.IsEmergency)
-				if req.IsEmergency {
-					b := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, false)
-					baselineEval = &b
-				}
-				if !req.IsEmergency && user.Status != "RESTRICTED" && eval.Level == "MEDIUM" {
-					if hasValidBreakGlassFollowup(user.ID, record.PatientID, req.RecordID, auths, now) {
-						return &AccessDecision{
-							Allowed:         true,
-							IsEmergency:     true,
-							Decision:        "ALLOWED",
-							Reason:          "已在紧急破窗 24 小时急救与随诊有效期内核准放行 (无患者异议与监管违规)，免重复申请直接放行",
-							RiskScore:       eval.TotalScore,
-							RiskLevel:       eval.Level,
-							RiskFactors:     eval.Factors,
-							AuthorizationOK: hasConsent,
-							RiskEvaluation:  eval,
-						}, nil
-					}
-				}
-				return buildConsentedDecision(eval, "病历归属当前医生所属医院同科室诊疗协同，经动态风控核验放行"), nil
+				decision, bEval := e.evaluateSameHospitalCollab(user, record, req, auths, hasConsent, hasActivePrivateLock, now, "病历归属当前医生所属医院同科室诊疗协同，经动态风控核验放行")
+				baselineEval = bEval
+				return decision, nil
 			}
 		}
 
@@ -472,27 +483,9 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		if !hasConsent {
 			isSenior := user.Title == "主任医师" || user.Title == "副主任医师"
 			if isSenior {
-				eval := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, req.IsEmergency)
-				if req.IsEmergency {
-					b := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, false)
-					baselineEval = &b
-				}
-				if !req.IsEmergency && user.Status != "RESTRICTED" && eval.Level == "MEDIUM" {
-					if hasValidBreakGlassFollowup(user.ID, record.PatientID, req.RecordID, auths, now) {
-						return &AccessDecision{
-							Allowed:         true,
-							IsEmergency:     true,
-							Decision:        "ALLOWED",
-							Reason:          "已在紧急破窗 24 小时急救与随诊有效期内核准放行 (无患者异议与监管违规)，免重复申请直接放行",
-							RiskScore:       eval.TotalScore,
-							RiskLevel:       eval.Level,
-							RiskFactors:     eval.Factors,
-							AuthorizationOK: hasConsent,
-							RiskEvaluation:  eval,
-						}, nil
-					}
-				}
-				return buildConsentedDecision(eval, "同院跨科室专家会诊协同调阅，经高级职称属性（ABAC）与动态风控核验放行"), nil
+				decision, bEval := e.evaluateSameHospitalCollab(user, record, req, auths, hasConsent, hasActivePrivateLock, now, "同院跨科室专家会诊协同调阅，经高级职称属性（ABAC）与动态风控核验放行")
+				baselineEval = bEval
+				return decision, nil
 			}
 		}
 	}
@@ -529,13 +522,13 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		if isAllDoctorsConsent {
 			reason = "患者已将该病历设置为向全体执业医生公开可见，系统核验放行"
 		}
-		// 解除 18:00-08:00 夜间跨院授权死锁：仅触发跨院(D1)/非工作时段(T1)基线因子且无异常行为(F1/F2/H1/S1/A1)时，
-		// 若患者近期（30分钟内）刚在线批准或现场密钥解锁了面向该医生的显式授权，则直接核验放行。
-		if eval.Level == "MEDIUM" && hasOnlyBaselineCrossOrTimeRisk(eval) && hasRecentExplicitDoctorConfirm(auths, user.ID, req.RecordID, now) {
+		// 解除 MEDIUM 死锁（决策 1）：仅触发 D1/T1/H1（30天观察期）基线因子且无异常行为/受限状态(S1/F1/F2/A1/DB1)时，
+		// 若患者近期（30分钟内）刚在线批准或现场密钥解锁了面向该医生的显式授权，则核验放行；HIGH(>=60)仍强制阻断。
+		if eval.Level == "MEDIUM" && canWaiveMediumWithExplicitConfirm(eval, isCrossHospital, user.Status) && hasRecentExplicitDoctorConfirm(auths, user.ID, req.RecordID, now) {
 			return &AccessDecision{
 				Allowed:         true,
 				Decision:        "ALLOWED",
-				Reason:          "患者近期已完成在线确认或密钥解锁，夜间跨院授权核验放行",
+				Reason:          "患者近期已完成在线确认或密钥解锁，中风险授权核验放行",
 				RiskScore:       eval.TotalScore,
 				RiskLevel:       eval.Level,
 				RiskFactors:     eval.Factors,
@@ -561,31 +554,7 @@ func (e *AccessEngine) Evaluate(req AccessRequest) (decision *AccessDecision, er
 		}, nil
 	}
 
-	// 分支 C: 触发 Break-Glass 抢救放行前，强制核查 24h 内是否已被患者异议 (OBJECTED) 或监管裁定违规 (CLOSED_VIOLATION)
-	if blocked, blkErr := repository.DefaultEmergencyRepository.HasRecentObjectedOrViolationEvent(user.ID, record.PatientID, req.RecordID, now.Add(-24*time.Hour)); blkErr != nil {
-		return &AccessDecision{
-			Allowed:        false,
-			IsEmergency:    true,
-			Decision:       "REJECTED",
-			Reason:         "紧急破窗历史合规核验异常，为保障隐私安全已拒绝访问",
-			RiskScore:      eval.TotalScore,
-			RiskLevel:      eval.Level,
-			RiskFactors:    eval.Factors,
-			RiskEvaluation: eval,
-		}, fmt.Errorf("核查 24h 破窗异议/违规记录失败: %w", blkErr)
-	} else if blocked {
-		return &AccessDecision{
-			Allowed:        false,
-			IsEmergency:    true,
-			Decision:       "REJECTED",
-			Reason:         ErrBreakGlassBlockedByObjection.Error(),
-			RiskScore:      eval.TotalScore,
-			RiskLevel:      eval.Level,
-			RiskFactors:    eval.Factors,
-			RiskEvaluation: eval,
-		}, nil
-	}
-
+	// 分支 C: Break-Glass 24h 异议/违规已在上方常规同意与同院协同之前统一拦截
 	return &AccessDecision{
 		Allowed:         true,
 		IsEmergency:     true,
@@ -621,6 +590,64 @@ func (e *AccessEngine) RecordSuccessfulAccess(doctorID, patientID uint64) {
 		return
 	}
 	e.riskEngine.RecordSuccessfulAccess(doctorID, patientID)
+}
+
+func (e *AccessEngine) evaluateSameHospitalCollab(
+	user model.User,
+	record model.MedicalRecord,
+	req AccessRequest,
+	auths []model.Authorization,
+	hasConsent bool,
+	hasActivePrivateLock bool,
+	now time.Time,
+	allowReason string,
+) (*AccessDecision, *risk.RiskEvaluation) {
+	eval := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, req.IsEmergency)
+	var baselineEval *risk.RiskEvaluation
+	if req.IsEmergency {
+		b := e.riskEngine.Evaluate(user.ID, record.PatientID, false, true, false)
+		baselineEval = &b
+	}
+	if !req.IsEmergency && eval.Level == "MEDIUM" {
+		if user.Status != "RESTRICTED" && hasValidBreakGlassFollowup(user.ID, record.PatientID, req.RecordID, auths, now) {
+			return &AccessDecision{
+				Allowed:         true,
+				IsEmergency:     true,
+				Decision:        "ALLOWED",
+				Reason:          "已在紧急破窗 24 小时急救与随诊有效期内核准放行 (无患者异议与监管违规)，免重复申请直接放行",
+				RiskScore:       eval.TotalScore,
+				RiskLevel:       eval.Level,
+				RiskFactors:     eval.Factors,
+				AuthorizationOK: hasConsent,
+				RiskEvaluation:  eval,
+			}, baselineEval
+		}
+		if !hasActivePrivateLock && isOnlyRestrictedStatusMedium(eval) {
+			return &AccessDecision{
+				Allowed:         true,
+				Decision:        "ALLOWED",
+				Reason:          "本院非私密协同诊疗放行（受限状态仅限制跨院与紧急破窗，当前无其他异常风控因子）",
+				RiskScore:       eval.TotalScore,
+				RiskLevel:       eval.Level,
+				RiskFactors:     eval.Factors,
+				AuthorizationOK: hasConsent,
+				RiskEvaluation:  eval,
+			}, baselineEval
+		}
+		if canWaiveMediumWithExplicitConfirm(eval, false, user.Status) && hasRecentExplicitDoctorConfirm(auths, user.ID, req.RecordID, now) {
+			return &AccessDecision{
+				Allowed:         true,
+				Decision:        "ALLOWED",
+				Reason:          "患者近期已完成在线确认或密钥解锁，本院协同风控核验放行",
+				RiskScore:       eval.TotalScore,
+				RiskLevel:       eval.Level,
+				RiskFactors:     eval.Factors,
+				AuthorizationOK: hasConsent,
+				RiskEvaluation:  eval,
+			}, baselineEval
+		}
+	}
+	return buildConsentedDecision(eval, allowReason), baselineEval
 }
 
 func buildConsentedDecision(eval risk.RiskEvaluation, allowReason string) *AccessDecision {
@@ -673,8 +700,29 @@ func buildConsentedDecision(eval risk.RiskEvaluation, allowReason string) *Acces
 	}
 }
 
-func hasOnlyBaselineCrossOrTimeRisk(eval risk.RiskEvaluation) bool {
+// IsTechAccount 判断账号是否属于医技/检验账号（兼容存量 role="doctor" 但用户名/工号为 tech_/TECH* 的账号）
+func IsTechAccount(u model.User) bool {
+	if strings.EqualFold(strings.TrimSpace(u.Role), "technician") {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(u.Username)), "tech_") {
+		return true
+	}
+	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(u.UserNo)), "TECH") {
+		return true
+	}
+	return false
+}
+
+// canWaiveMediumWithExplicitConfirm 判定 MEDIUM 风险是否允许被 30 分钟内的患者显式确认或密钥解锁豁免：
+// 1. HIGH (>=60) 绝不允许豁免；
+// 2. 跨院场景下 RESTRICTED 医生绝不允许豁免（决策 1 红线）；
+// 3. 仅允许触发规则为 {RULE-D1, RULE-T1, RULE-H1} 子集（严禁豁免 S1/F1/F2/A1/DB1）。
+func canWaiveMediumWithExplicitConfirm(eval risk.RiskEvaluation, isCrossHospital bool, doctorStatus string) bool {
 	if eval.Level != "MEDIUM" {
+		return false
+	}
+	if isCrossHospital && doctorStatus == "RESTRICTED" {
 		return false
 	}
 	for _, f := range eval.Factors {
@@ -682,7 +730,7 @@ func hasOnlyBaselineCrossOrTimeRisk(eval risk.RiskEvaluation) bool {
 			continue
 		}
 		switch f.RuleID {
-		case "RULE-D1", "RULE-T1":
+		case "RULE-D1", "RULE-T1", "RULE-H1":
 		default:
 			return false
 		}
@@ -690,8 +738,35 @@ func hasOnlyBaselineCrossOrTimeRisk(eval risk.RiskEvaluation) bool {
 	return true
 }
 
+// isOnlyRestrictedStatusMedium 判定是否仅因 RULE-S1（RESTRICTED 受限状态）单独触发 MEDIUM 风险（用于本院非私密协同免死锁）
+func isOnlyRestrictedStatusMedium(eval risk.RiskEvaluation) bool {
+	if eval.Level != "MEDIUM" {
+		return false
+	}
+	triggered := 0
+	for _, f := range eval.Factors {
+		if !f.Triggered {
+			continue
+		}
+		triggered++
+		if f.RuleID != "RULE-S1" {
+			return false
+		}
+	}
+	return triggered > 0
+}
+
 func hasRecentExplicitDoctorConfirm(auths []model.Authorization, doctorID, recordID uint64, now time.Time) bool {
 	const confirmWindow = 30 * time.Minute
+	var latestPriv *model.Authorization
+	for _, a := range auths {
+		if a.ScopeType == "SINGLE" && a.RecordID == recordID && a.AuthTargetType == "PRIVATE" && a.IsActiveAt(now) {
+			copyA := a
+			if latestPriv == nil || repository.IsAuthorizationNewerThan(copyA, *latestPriv) {
+				latestPriv = &copyA
+			}
+		}
+	}
 	for _, a := range auths {
 		if !a.IsActiveAt(now) {
 			continue
@@ -699,10 +774,20 @@ func hasRecentExplicitDoctorConfirm(auths []model.Authorization, doctorID, recor
 		if a.AuthTargetType != "DOCTOR" || a.AuthTargetID != doctorID {
 			continue
 		}
-		if a.ScopeType == "SINGLE" && a.RecordID != recordID {
-			continue
-		}
-		if a.ScopeType != "ALL" && a.ScopeType != "SINGLE" {
+		if a.ScopeType == "SINGLE" {
+			if a.RecordID != recordID {
+				continue
+			}
+			if latestPriv != nil && !repository.IsAuthorizationNewerThan(a, *latestPriv) {
+				continue
+			}
+		} else if a.ScopeType == "ALL" {
+			if latestPriv != nil {
+				if !strings.HasPrefix(a.AuthNo, "AUTH-KEY-ALL-") || !repository.IsAuthorizationNewerThan(a, *latestPriv) {
+					continue
+				}
+			}
+		} else {
 			continue
 		}
 		if a.CreatedAt.IsZero() {

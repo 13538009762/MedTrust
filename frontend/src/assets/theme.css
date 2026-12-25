@@ -294,7 +294,7 @@ body {
   --el-table-tr-bg-color: transparent;
   --el-table-header-bg-color: rgba(235, 244, 255, 0.56);
   --el-table-border-color: rgba(214, 228, 246, 0.58);
-  --el-table-row-hover-bg-color: rgba(222, 238, 255, 0.64);
+  --el-table-row-hover-bg-color: #e4f1ff;
   --el-table-fixed-right-column: inset -10px 0 12px -10px rgba(20, 76, 160, 0.14);
   --el-table-fixed-left-column: inset 10px 0 12px -10px rgba(20, 76, 160, 0.14);
 }
@@ -328,10 +328,6 @@ body {
   background-color: rgba(242, 248, 255, 0.42) !important;
 }
 
-.el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell {
-  background-color: rgba(222, 239, 255, 0.66) !important;
-}
-
 .edms-content-card .el-table,
 .edms-content-card .el-table__expanded-cell,
 .edms-content-card .el-table tr {
@@ -344,10 +340,6 @@ body {
 
 .edms-content-card .el-table th {
   background-color: rgba(235, 244, 255, 0.58) !important;
-}
-
-.edms-content-card .el-table tbody tr:hover > td {
-  background-color: rgba(222, 239, 255, 0.66) !important;
 }
 
 /* 固定列（fixed="left"/"right"）采用与毛玻璃画布精准融合的实色冰瓷底，彻底杜绝横向滚动时底层文字透叠 */
@@ -374,20 +366,44 @@ body {
   background-color: #f3f9ff !important;
 }
 
+/* 选中行（current-row）整行统一高亮（含普通列、斑马纹行与左右固定列） */
+.el-table .el-table__body tr.current-row > td.el-table__cell,
+.el-table--striped .el-table__body tr.el-table__row--striped.current-row > td.el-table__cell,
+.el-table .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--right,
+.el-table .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--left,
+.el-table--striped .el-table__body tr.el-table__row--striped.current-row > td.el-table__cell.el-table-fixed-column--right,
+.el-table--striped .el-table__body tr.el-table__row--striped.current-row > td.el-table__cell.el-table-fixed-column--left,
+.edms-content-card .el-table tbody tr.current-row > td.el-table__cell {
+  background-color: #e6f2ff !important;
+}
+
+/* 悬停行（:hover / Element Plus .hover-row）整行统一冰蓝高亮，消除斑马纹权重压制与固定列断层 */
+.el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell,
+.el-table--striped .el-table__body tr.el-table__row--striped:hover > td.el-table__cell,
+.el-table .el-table__body tr.hover-row > td.el-table__cell,
+.el-table--striped .el-table__body tr.el-table__row--striped.hover-row > td.el-table__cell,
+.el-table .el-table__body tr > td.el-table__cell.hover-cell,
 .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell.el-table-fixed-column--right,
 .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell.el-table-fixed-column--left,
 .el-table--striped .el-table__body tr.el-table__row--striped:hover > td.el-table__cell.el-table-fixed-column--right,
 .el-table--striped .el-table__body tr.el-table__row--striped:hover > td.el-table__cell.el-table-fixed-column--left,
 .el-table .el-table__body tr.hover-row > td.el-table__cell.el-table-fixed-column--right,
 .el-table .el-table__body tr.hover-row > td.el-table__cell.el-table-fixed-column--left,
+.el-table--striped .el-table__body tr.el-table__row--striped.hover-row > td.el-table__cell.el-table-fixed-column--right,
+.el-table--striped .el-table__body tr.el-table__row--striped.hover-row > td.el-table__cell.el-table-fixed-column--left,
+.edms-content-card .el-table tbody tr:hover > td,
+.edms-content-card .el-table tbody tr.hover-row > td,
+.edms-content-card .el-table--striped .el-table__body tr.el-table__row--striped:hover > td.el-table__cell,
+.edms-content-card .el-table--striped .el-table__body tr.el-table__row--striped.hover-row > td.el-table__cell,
 .edms-content-card .el-table tbody tr:hover > td.el-table__cell.el-table-fixed-column--right,
-.edms-content-card .el-table tbody tr:hover > td.el-table__cell.el-table-fixed-column--left {
+.edms-content-card .el-table tbody tr:hover > td.el-table__cell.el-table-fixed-column--left,
+.edms-content-card .el-table tbody tr.hover-row > td.el-table__cell.el-table-fixed-column--right,
+.edms-content-card .el-table tbody tr.hover-row > td.el-table__cell.el-table-fixed-column--left,
+.edms-content-card .el-table--striped .el-table__body tr.el-table__row--striped:hover > td.el-table__cell.el-table-fixed-column--right,
+.edms-content-card .el-table--striped .el-table__body tr.el-table__row--striped:hover > td.el-table__cell.el-table-fixed-column--left,
+.edms-content-card .el-table--striped .el-table__body tr.el-table__row--striped.hover-row > td.el-table__cell.el-table-fixed-column--right,
+.edms-content-card .el-table--striped .el-table__body tr.el-table__row--striped.hover-row > td.el-table__cell.el-table-fixed-column--left {
   background-color: #e4f1ff !important;
-}
-
-.el-table .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--right,
-.el-table .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--left {
-  background-color: #e6f2ff !important;
 }
 
 .el-table .el-table__footer-wrapper tr td.el-table__cell.el-table-fixed-column--right,
@@ -855,14 +871,14 @@ body {
 }
 
 /* --------------------------------------------------------------------------
-   全局零掉帧纯 GPU 合成层自下而上视图切换动效 (enter-only)
+   全局顺滑自下而上视图切换动效 (enter-only)
    - 仅动画 transform: translate3d 与 opacity，零 layout / paint 重排
    - 省略 leave 动画，点击后旧视图第 0 帧即退出，无空窗白闪与输入延迟
-   - fill-mode 使用 backwards，动画结束即释放 transform，不破坏 sticky 定位
+   - fill-mode 使用 backwards 且不保留持久 will-change，动画结束即释放合成层，不破坏 sticky 定位
    -------------------------------------------------------------------------- */
 @keyframes mt-view-rise-in {
   from {
-    opacity: 0.08;
+    opacity: 0.12;
     transform: translate3d(0, 18px, 0);
   }
   to {
@@ -872,7 +888,6 @@ body {
 }
 
 .mt-view-rise-enter-active {
-  will-change: transform, opacity;
   animation: mt-view-rise-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
@@ -888,7 +903,6 @@ body {
 }
 
 .mt-panel-rise-enter-active {
-  will-change: transform, opacity;
   animation: mt-panel-rise-in 0.19s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 

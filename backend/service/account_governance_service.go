@@ -80,13 +80,7 @@ func needsOffboardingHandoverConfirm(role string, summary *model.OffboardingWork
 	if summary == nil {
 		return false
 	}
-	if summary.PendingEncounters > 0 {
-		return true
-	}
-	if role == "technician" && summary.PendingExamOrders > 0 {
-		return true
-	}
-	return false
+	return summary.PendingEncounters > 0 || summary.PendingExamOrders > 0
 }
 
 type SubmitAccountRequestInput struct {
@@ -161,14 +155,6 @@ func (s *AccountGovernanceService) SubmitRequest(userID uint64, input SubmitAcco
 	proofNote := truncateRunes(input.ProofNote, 255)
 	handoverNote := truncateRunes(input.HandoverNote, 500)
 
-	hasPending, err := repository.DefaultAccountChangeRepository.HasPendingByUserAndType(u.ID, reqType)
-	if err != nil {
-		return nil, fmt.Errorf("检查待审批工单失败: %w", err)
-	}
-	if hasPending {
-		return nil, ErrDuplicatePendingAccountRequest
-	}
-
 	now := time.Now()
 	reqNo := fmt.Sprintf("ACR%s%04d", now.Format("20060102150405"), cryptoRandInt(10000))
 	acr := &model.AccountChangeRequest{
@@ -208,13 +194,8 @@ func (s *AccountGovernanceService) SubmitRequest(userID uint64, input SubmitAcco
 		if !nameChanged && !idChanged {
 			return nil, errors.New("请至少修改真实姓名或居民身份证号中的一项")
 		}
-		if idChanged {
-			if !reCNIDCard.MatchString(newIDCard) {
-				return nil, errors.New("新居民身份证号格式不正确，请输入合法的 18 位身份证号码")
-			}
-			if repository.DefaultUserRepository.UserExistsByIDCard(newIDCard, u.ID) {
-				return nil, ErrIDCardConflict
-			}
+		if idChanged && !reCNIDCard.MatchString(newIDCard) {
+			return nil, errors.New("新居民身份证号格式不正确，请输入合法的 18 位身份证号码")
 		}
 		acr.NewRealName = newRealName
 		acr.NewIDCard = newIDCard
@@ -226,8 +207,61 @@ func (s *AccountGovernanceService) SubmitRequest(userID uint64, input SubmitAcco
 		acr.NewIDCard = strings.TrimSpace(u.IDCard)
 	}
 
-	if err := repository.DefaultAccountChangeRepository.Create(acr); err != nil {
-		return nil, fmt.Errorf("提交审批工单失败: %w", err)
+	txErr := repository.Transaction(func(tx *repository.TxRunner) error {
+		var lockedUser model.User
+		if err := tx.FirstForUpdate(&lockedUser, userID); err != nil {
+			if repository.IsRecordNotFound(err) {
+				return errors.New("用户不存在")
+			}
+			return err
+		}
+		if lockedUser.Status == "DISABLED" {
+			return errors.New("当前账号已停用或已离职注销，无法提交新工单")
+		}
+		// 以行锁读取到的最新用户快照校准旧实名与所属医院，避免并发变更导致工单快照陈旧
+		acr.HospitalID = lockedUser.HospitalID
+		acr.OldRealName = strings.TrimSpace(lockedUser.RealName)
+		acr.OldIDCard = strings.TrimSpace(lockedUser.IDCard)
+		if reqType == AccountRequestTypeIdentityUpdate {
+			if strings.TrimSpace(input.NewRealName) == "" {
+				acr.NewRealName = acr.OldRealName
+			}
+			if strings.TrimSpace(input.NewIDCard) == "" {
+				acr.NewIDCard = acr.OldIDCard
+			}
+			if acr.NewRealName == "" {
+				return errors.New("变更后的真实姓名不能为空")
+			}
+			if acr.NewRealName == acr.OldRealName && acr.NewIDCard == acr.OldIDCard {
+				return errors.New("请至少修改真实姓名或居民身份证号中的一项")
+			}
+		} else {
+			acr.NewRealName = acr.OldRealName
+			acr.NewIDCard = acr.OldIDCard
+		}
+		var existing []model.AccountChangeRequest
+		if err := tx.WhereFind(&existing, "user_id = ? AND request_type = ? AND status = ?", lockedUser.ID, reqType, AccountRequestStatusPending); err != nil {
+			return fmt.Errorf("检查待审批工单失败: %w", err)
+		}
+		if len(existing) > 0 {
+			return ErrDuplicatePendingAccountRequest
+		}
+		if reqType == AccountRequestTypeIdentityUpdate && acr.NewIDCard != strings.TrimSpace(lockedUser.IDCard) {
+			var conflicts []model.User
+			if err := tx.WhereFind(&conflicts, "id_card = ? AND id != ?", acr.NewIDCard, lockedUser.ID); err != nil {
+				return err
+			}
+			if len(conflicts) > 0 {
+				return ErrIDCardConflict
+			}
+		}
+		return tx.Create(acr)
+	})
+	if txErr != nil {
+		if errors.Is(txErr, ErrDuplicatePendingAccountRequest) || errors.Is(txErr, ErrIDCardConflict) {
+			return nil, txErr
+		}
+		return nil, fmt.Errorf("提交审批工单失败: %w", txErr)
 	}
 
 	if DefaultAuditService != nil {
@@ -391,10 +425,18 @@ func (s *AccountGovernanceService) ReviewRequest(requestID, reviewerID uint64, i
 			}
 			newRealName := strings.TrimSpace(req.NewRealName)
 			newIDCard := strings.TrimSpace(req.NewIDCard)
-			if newRealName == "" {
-				return errors.New("工单中变更后姓名为空，无法核准")
+			nameChanged := newRealName != "" && newRealName != strings.TrimSpace(req.OldRealName)
+			idChanged := newIDCard != "" && newIDCard != strings.TrimSpace(req.OldIDCard)
+			if !nameChanged && !idChanged {
+				return errors.New("工单未包含有效实名变更项")
 			}
-			if newIDCard != "" && newIDCard != strings.TrimSpace(target.IDCard) {
+			updates := map[string]interface{}{
+				"updated_at": now,
+			}
+			if nameChanged {
+				updates["real_name"] = newRealName
+			}
+			if idChanged {
 				if !reCNIDCard.MatchString(newIDCard) {
 					return errors.New("新居民身份证号格式无效")
 				}
@@ -405,12 +447,9 @@ func (s *AccountGovernanceService) ReviewRequest(requestID, reviewerID uint64, i
 				if len(conflicts) > 0 {
 					return ErrIDCardConflict
 				}
+				updates["id_card"] = newIDCard
 			}
-			if err := tx.Model(&model.User{}).Where("id = ?", target.ID).Updates(map[string]interface{}{
-				"real_name":  newRealName,
-				"id_card":    newIDCard,
-				"updated_at": now,
-			}); err != nil {
+			if err := tx.Model(&model.User{}).Where("id = ?", target.ID).Updates(updates); err != nil {
 				return err
 			}
 
@@ -579,7 +618,7 @@ func (s *AccountGovernanceService) executeResignationInTx(
 		return nil, ErrUserAlreadyResigned
 	}
 
-	summary, err := repository.DefaultAccountChangeRepository.GetOffboardingWorkloadSummary(target.ID, target.Role)
+	summary, err := repository.DefaultAccountChangeRepository.GetOffboardingWorkloadSummaryInTx(tx, target.ID, target.Role)
 	if err != nil {
 		return nil, err
 	}
@@ -596,6 +635,9 @@ func (s *AccountGovernanceService) executeResignationInTx(
 	}
 	note = truncateRunes(note, 255)
 	nowNs := now.UnixNano()
+	if target.PasswordChangedAtNs >= nowNs {
+		nowNs = target.PasswordChangedAtNs + 1
+	}
 
 	if err := tx.Model(&model.User{}).Where("id = ?", target.ID).Updates(map[string]interface{}{
 		"status":                 "DISABLED",
@@ -607,6 +649,18 @@ func (s *AccountGovernanceService) executeResignationInTx(
 		"locked_until":           nil,
 		"updated_at":             now,
 	}); err != nil {
+		return nil, err
+	}
+
+	// 释放离职人员当前接单处理中的检查单，防止医技工作台永久卡死
+	if err := tx.Model(&model.MedicalExamOrder{}).
+		Where("technician_id = ? AND status = ?", target.ID, "PROCESSING").
+		Updates(map[string]interface{}{
+			"status":          "PENDING",
+			"technician_id":   0,
+			"technician_name": "",
+			"updated_at":      now,
+		}); err != nil {
 		return nil, err
 	}
 
@@ -710,7 +764,7 @@ func (s *AccountGovernanceService) finalizeResignationPostCommit(
 			if a.AuthNo == "" {
 				continue
 			}
-			_, _, cErr := CommitAssetWithCompensation("REVOKE_AUTH", a.AuthNo, map[string]interface{}{
+			txID, _, cErr := CommitAssetWithCompensation("REVOKE_AUTH", a.AuthNo, map[string]interface{}{
 				"auth_no":    a.AuthNo,
 				"patient_id": a.PatientID,
 				"status":     "REVOKED",
@@ -718,7 +772,11 @@ func (s *AccountGovernanceService) finalizeResignationPostCommit(
 				"timestamp":  ts,
 			})
 			if cErr != nil {
-				AuditChainAnchoringPending(operatorID, "REVOKE_AUTH_ON_RESIGN_PENDING", "AUTHORIZATION", a.AuthNo, res.HospitalID, cErr)
+				AuditChainAnchoringPending(operatorID, "REVOKE_AUTH_ON_RESIGN_PENDING", "AUTH", a.AuthNo, res.HospitalID, cErr)
+			} else if txID != "" && repository.DB != nil {
+				_ = repository.DB.Model(&model.Authorization{}).
+					Where("id = ? AND (revoke_tx_id = '' OR revoke_tx_id IS NULL)", a.ID).
+					Update("revoke_tx_id", txID).Error
 			}
 		}
 	}

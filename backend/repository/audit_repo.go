@@ -40,8 +40,13 @@ func (r *AuditRepository) List(userID, hospitalID uint64, opType, riskLevel stri
 	}
 
 	var total int64
-	_ = query.Count(&total)
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
 
+	if offset < 0 {
+		offset = 0
+	}
 	if limit <= 0 {
 		limit = 50
 	} else if limit > 200 {
@@ -254,13 +259,14 @@ func (r *AuditRepository) GetAccessHeatmapMatrix() [][3]int {
 		Count   int `gorm:"column:cnt"`
 	}
 	var dbItems []HeatItem
+	since := time.Now().AddDate(0, 0, -7)
 	DB.Raw(`
 		SELECT WEEKDAY(created_at) AS wd, HOUR(created_at) AS hr, COUNT(*) AS cnt
 		FROM audit_logs
-		WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+		WHERE created_at >= ?
 			AND operation_type IN ('ACCESS', 'ACCESS_EVALUATE', 'VIEW', 'DOWNLOAD', 'BREAK_GLASS', 'KEY_UNLOCK_SUCCESS', 'LIST_RECORDS')
 		GROUP BY wd, hr
-	`).Scan(&dbItems)
+	`, since).Scan(&dbItems)
 
 	matrix := make(map[string]int, 7*24)
 	for _, item := range dbItems {
@@ -302,11 +308,12 @@ func (r *AuditRepository) GetAuthFunnelStats() (total, handled, approved, active
 	if DB == nil {
 		return 0, 0, 0, 0
 	}
+	now := time.Now()
 	DB.Model(&model.AccessRequest{}).Count(&total)
 	DB.Model(&model.AccessRequest{}).Where("status IN ('APPROVED', 'REJECTED')").Count(&handled)
 	DB.Model(&model.AccessRequest{}).Where("status = 'APPROVED'").Count(&approved)
 	DB.Model(&model.Authorization{}).
-		Where("status = 'ACTIVE' AND auth_target_type != 'PRIVATE' AND end_time > ?", time.Now()).
+		Where("status = 'ACTIVE' AND auth_target_type != 'PRIVATE' AND (start_time IS NULL OR start_time <= ?) AND end_time > ?", now, now).
 		Count(&active)
 	return total, handled, approved, active
 }
@@ -341,8 +348,13 @@ func (r *AuditRepository) ListBlockchainTransactions(businessType, txID, status 
 	}
 
 	var total int64
-	query.Count(&total)
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
 
+	if offset < 0 {
+		offset = 0
+	}
 	if limit <= 0 {
 		limit = 50
 	} else if limit > 200 {
@@ -353,6 +365,18 @@ func (r *AuditRepository) ListBlockchainTransactions(businessType, txID, status 
 	return list, total, err
 }
 
+func filterValidAuditTargets(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		t := strings.TrimSpace(v)
+		if t == "" || t == "__EMPTY__" {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
 func applyAuditLogFilters(query *gorm.DB, opType, riskLevel, keyword string, filter *PatientAuditFilter) *gorm.DB {
 	if opType != "" {
 		query = query.Where("operation_type = ?", opType)
@@ -361,8 +385,33 @@ func applyAuditLogFilters(query *gorm.DB, opType, riskLevel, keyword string, fil
 		query = query.Where("risk_level = ?", riskLevel)
 	}
 	if filter != nil {
-		query = query.Where("user_id = ? OR (target_type = 'RECORD' AND target_id IN (?)) OR (target_type = 'PATIENT' AND (target_id = ? OR target_id = ?)) OR (target_type = 'AUTH' AND target_id IN (?)) OR (target_type = 'EVENT' AND target_id IN (?)) OR (target_type = 'REQUEST' AND target_id IN (?))",
-			filter.PatientID, filter.RecordTargets, filter.UserNo, fmt.Sprintf("PATIENT_%d", filter.PatientID), filter.AuthNos, filter.EventNos, filter.RequestNos)
+		clauses := []string{"user_id = ?"}
+		args := []interface{}{filter.PatientID}
+
+		patientTargets := []string{fmt.Sprintf("PATIENT_%d", filter.PatientID), fmt.Sprintf("%d", filter.PatientID)}
+		if u := strings.TrimSpace(filter.UserNo); u != "" {
+			patientTargets = append(patientTargets, u)
+		}
+		clauses = append(clauses, "target_type = 'PATIENT' AND target_id IN ?")
+		args = append(args, patientTargets)
+
+		if recs := filterValidAuditTargets(filter.RecordTargets); len(recs) > 0 {
+			clauses = append(clauses, "target_type = 'RECORD' AND target_id IN ?")
+			args = append(args, recs)
+		}
+		if auths := filterValidAuditTargets(filter.AuthNos); len(auths) > 0 {
+			clauses = append(clauses, "target_type IN ('AUTH', 'AUTHORIZATION') AND target_id IN ?")
+			args = append(args, auths)
+		}
+		if evs := filterValidAuditTargets(filter.EventNos); len(evs) > 0 {
+			clauses = append(clauses, "target_type IN ('EVENT', 'EMERGENCY') AND target_id IN ?")
+			args = append(args, evs)
+		}
+		if reqs := filterValidAuditTargets(filter.RequestNos); len(reqs) > 0 {
+			clauses = append(clauses, "target_type IN ('REQUEST', 'ACCESS_REQUEST') AND target_id IN ?")
+			args = append(args, reqs)
+		}
+		query = query.Where("("+strings.Join(clauses, " OR ")+")", args...)
 	}
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := "%" + escapeLikePattern(kw) + "%"
@@ -419,29 +468,35 @@ func (r *AuditRepository) RecentAuditAccessCount(doctorID, patientID uint64, dur
 	return count
 }
 
-// RecentAuditAccessCountWithErr 查询指定用户在窗口期内的有效独立访问次数（30s 子资源合并去重，并显式返回 DB 错误供风控引擎 Fail-Safe 保守加分）
+// RecentAuditAccessCountWithErr 查询指定用户在窗口期内的有效独立访问次数（SQL 按整数秒去重消除 LIMIT 500 致盲，Go 滑窗 30s 合并去重，并显式返回 DB 错误供风控引擎 Fail-Safe 保守加分）
 func (r *AuditRepository) RecentAuditAccessCountWithErr(doctorID, patientID uint64, duration time.Duration) (int64, error) {
 	if DB == nil {
 		return 0, errors.New("database not initialized")
 	}
-	var timestamps []time.Time
 	since := time.Now().Add(-duration)
-	err := DB.Table("audit_logs").
-		Joins("JOIN medical_records ON audit_logs.target_id = medical_records.record_no").
-		Where("audit_logs.user_id = ? AND medical_records.patient_id = ? AND audit_logs.operation_type IN ('ACCESS', 'ACCESS_EVALUATE') AND audit_logs.result IN ('SUCCESS', 'ALLOWED') AND audit_logs.created_at >= ?", doctorID, patientID, since).
-		Order("audit_logs.created_at ASC").
-		Limit(500).
-		Pluck("audit_logs.created_at", &timestamps).Error
+	var secs []int64
+	err := DB.Raw(`
+		SELECT DISTINCT FLOOR(UNIX_TIMESTAMP(al.created_at)) AS sec
+		FROM audit_logs al
+		LEFT JOIN medical_records mr ON al.target_id = mr.record_no
+		LEFT JOIN users pat ON al.target_type = 'PATIENT' AND al.target_id = pat.user_no
+		WHERE al.user_id = ?
+			AND al.created_at >= ?
+			AND al.operation_type IN ('ACCESS', 'ACCESS_EVALUATE', 'KEY_UNLOCK_SUCCESS')
+			AND al.result IN ('SUCCESS', 'ALLOWED')
+			AND (mr.patient_id = ? OR pat.id = ?)
+		ORDER BY sec ASC
+	`, doctorID, since, patientID, patientID).Scan(&secs).Error
 	if err != nil {
 		return 0, err
 	}
 	// 30 秒同患者子资源合并去重：打开单病历并发触发详情+院感+多影像+验真仅计 1 次独立就诊调阅
 	var count int64
-	var lastKept time.Time
-	for _, ts := range timestamps {
-		if count == 0 || ts.Sub(lastKept) >= 30*time.Second {
+	var lastKept int64
+	for _, sec := range secs {
+		if count == 0 || sec-lastKept >= 30 {
 			count++
-			lastKept = ts
+			lastKept = sec
 		}
 	}
 	return count, nil
@@ -453,18 +508,24 @@ func (r *AuditRepository) DistinctPatientsAccessedByDoctor(doctorID uint64, dura
 	return count
 }
 
-// DistinctPatientsAccessedByDoctorWithErr 查询指定医生在窗口期内访问的不同患者数，显式返回 DB 错误供风控 Fail-Safe 处理
+// DistinctPatientsAccessedByDoctorWithErr 查询指定医生在窗口期内访问的不同患者数（纳入 KEY_UNLOCK_SUCCESS 记录级与患者级解锁），显式返回 DB 错误供风控 Fail-Safe 处理
 func (r *AuditRepository) DistinctPatientsAccessedByDoctorWithErr(doctorID uint64, duration time.Duration) (int64, error) {
 	if DB == nil {
 		return 0, errors.New("database not initialized")
 	}
 	var count int64
 	since := time.Now().Add(-duration)
-	err := DB.Table("audit_logs").
-		Joins("JOIN medical_records ON audit_logs.target_id = medical_records.record_no").
-		Where("audit_logs.user_id = ? AND audit_logs.operation_type IN ('ACCESS', 'ACCESS_EVALUATE') AND audit_logs.result IN ('SUCCESS', 'ALLOWED') AND audit_logs.created_at >= ?", doctorID, since).
-		Distinct("medical_records.patient_id").
-		Count(&count).Error
+	err := DB.Raw(`
+		SELECT COUNT(DISTINCT COALESCE(mr.patient_id, pat.id))
+		FROM audit_logs al
+		LEFT JOIN medical_records mr ON al.target_id = mr.record_no
+		LEFT JOIN users pat ON al.target_type = 'PATIENT' AND al.target_id = pat.user_no
+		WHERE al.user_id = ?
+			AND al.created_at >= ?
+			AND al.operation_type IN ('ACCESS', 'ACCESS_EVALUATE', 'KEY_UNLOCK_SUCCESS')
+			AND al.result IN ('SUCCESS', 'ALLOWED')
+			AND COALESCE(mr.patient_id, pat.id) IS NOT NULL
+	`, doctorID, since).Scan(&count).Error
 	if err != nil {
 		return 0, err
 	}

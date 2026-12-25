@@ -178,6 +178,20 @@ describe('useCrossRecordQuery transition & lifecycle optimization', () => {
     void q1
   })
 
+  it('deduplicates refreshData on unfiltered all scope to a single listRecordsApi call', async () => {
+    listRecordsApiMock.mockResolvedValue({ code: 200, data: sampleRecords })
+    const routeAll = createMockRoute('all')
+    const q = useCrossRecordQuery(routeAll, computed(() => routeAll.params.scope as CrossQueryScope))
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+
+    vi.clearAllMocks()
+    listRecordsApiMock.mockResolvedValue({ code: 200, data: sampleRecords })
+    q.refreshData()
+    await flushMicrotasks()
+    expect(listRecordsApiMock).toHaveBeenCalledTimes(1)
+  })
+
   it('supports in-place scope switching when reuseAcrossScopes is enabled without stray refetches on other routes', async () => {
     const route = createMockRoute('authorized')
     const currentScope = computed(() => route.params.scope as CrossQueryScope)
@@ -370,6 +384,41 @@ describe('useCrossRecordQuery transition & lifecycle optimization', () => {
     expect(q.loading.value).toBe(false)
 
     // Even when backend takes 300ms (>180ms), background revalidation must NOT flash loading mask
+    vi.advanceTimersByTime(300)
+    expect(q.loading.value).toBe(false)
+
+    resolveSlow({ code: 200, data: sampleRecords })
+    await flushMicrotasks()
+    expect(q.results.value.map((r) => r.id)).toEqual([1])
+    expect(q.loading.value).toBe(false)
+
+    hooks.unmounted.forEach((fn) => fn())
+  })
+
+  it('keeps stale-while-revalidate instant paint after >5min idle when switching to local scope', async () => {
+    const route = createMockRoute('authorized')
+    const currentScope = computed(() => route.params.scope as CrossQueryScope)
+    const q = useCrossRecordQuery(route, currentScope, { reuseAcrossScopes: true })
+
+    hooks.mounted.forEach((fn) => fn())
+    await flushMicrotasks()
+    expect(q.results.value.map((r) => r.id)).toEqual([2])
+
+    // Simulate 15 minutes idle (> old 5min SWR display TTL), then click local scope with slow backend (>180ms)
+    vi.advanceTimersByTime(15 * 60_000)
+
+    let resolveSlow!: (val: { code: number; data: typeof sampleRecords }) => void
+    listRecordsApiMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSlow = resolve })
+    )
+
+    route.path = '/doctor/query/local'
+    route.params.scope = 'local'
+    await nextTick()
+
+    expect(q.results.value.map((r) => r.id)).toEqual([1])
+    expect(q.loading.value).toBe(false)
+
     vi.advanceTimersByTime(300)
     expect(q.loading.value).toBe(false)
 

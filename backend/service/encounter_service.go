@@ -79,11 +79,18 @@ func (s *MedicalService) CreateEncounterInitial(p CreateEncounterInitialParams) 
 	} else {
 		doc = *d
 	}
-	if doc.Status == "DISABLED" {
+	if doc.Role != "doctor" || IsTechAccount(doc) || doc.Status == "DISABLED" {
 		return nil, nil, ErrEncounterDoctorDisabled
 	}
 	if err := ensureHospitalActiveForActor(doc.HospitalID, 0); err != nil {
 		return nil, nil, err
+	}
+	pat, pErr := repository.DefaultUserRepository.FindByID(p.PatientID)
+	if pErr != nil || pat == nil || pat.Role != "patient" {
+		return nil, nil, ErrPatientNotFound
+	}
+	if p.NeedExam && p.DirectComplete {
+		return nil, nil, ErrEncounterContradictoryParams
 	}
 
 	// DOC-16: 清洗空白检查项，防止 need_exam=true 且全部为空白时卡死 WAITING_EXAM 且无任何检查单
@@ -148,8 +155,10 @@ func (s *MedicalService) CreateEncounterInitial(p CreateEncounterInitialParams) 
 		}
 		if p.NeedExam && len(cleanExamItems) > 0 {
 			for i, trimmed := range cleanExamItems {
-				ordRand := make([]byte, 3)
-				_, _ = rand.Read(ordRand)
+				ordRand := make([]byte, 6)
+				if _, err := rand.Read(ordRand); err != nil {
+					return fmt.Errorf("生成检查申请单号随机熵失败: %w", err)
+				}
 				orderNo := fmt.Sprintf("ORD%s%s%02d", time.Now().Format("20060102"), hex.EncodeToString(ordRand), i+1)
 
 				order := &model.MedicalExamOrder{
@@ -202,7 +211,7 @@ func (s *MedicalService) CreateEncounterInitial(p CreateEncounterInitialParams) 
 			ClientIP:      p.ClientIP,
 		})
 		if err != nil {
-			return nil, nil, err
+			return &record, nil, fmt.Errorf("初诊记录(%s)已建档但终诊存证失败，请在待诊列表继续归档: %w", record.RecordNo, err)
 		}
 		return finalRec, nil, nil
 	}
@@ -300,11 +309,14 @@ func (s *MedicalService) ProcessExamOrder(orderID uint64, technicianID uint64, t
 		order = *o
 	}
 	actor, aErr := repository.DefaultUserRepository.FindByID(technicianID)
-	if aErr != nil || actor == nil || actor.Status == "DISABLED" {
+	if aErr != nil || actor == nil || (actor.Role != "doctor" && actor.Role != "technician") || actor.Status == "DISABLED" || actor.HospitalID == 0 || actor.HospitalID != order.HospitalID {
 		return ErrEncounterDoctorDisabled
 	}
 	if err := ensureHospitalActiveForActor(actor.HospitalID, order.HospitalID); err != nil {
 		return err
+	}
+	if rn := strings.TrimSpace(actor.RealName); rn != "" {
+		technicianName = rn
 	}
 	if order.Status == "COMPLETED" {
 		return fmt.Errorf("%w: 检查单已完成，禁止重复接单或变更状态", ErrExamOrderAlreadyClaimed)
@@ -378,14 +390,20 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 		order = *o
 	}
 	actor, aErr := repository.DefaultUserRepository.FindByID(p.TechnicianID)
-	if aErr != nil || actor == nil || actor.Status == "DISABLED" {
+	if aErr != nil || actor == nil || (actor.Role != "doctor" && actor.Role != "technician") || actor.Status == "DISABLED" || actor.HospitalID == 0 || actor.HospitalID != order.HospitalID {
 		return nil, ErrEncounterDoctorDisabled
 	}
 	if err := ensureHospitalActiveForActor(actor.HospitalID, order.HospitalID); err != nil {
 		return nil, err
 	}
+	if rn := strings.TrimSpace(actor.RealName); rn != "" {
+		p.TechnicianName = rn
+	}
 	if order.Status == "COMPLETED" {
 		return nil, fmt.Errorf("检查单已完成，禁止重复提交或覆盖")
+	}
+	if order.Status == "PROCESSING" && order.TechnicianID > 0 && order.TechnicianID != p.TechnicianID {
+		return nil, ErrExamOrderClaimedByOther
 	}
 
 	var rec model.MedicalRecord
@@ -412,9 +430,12 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 
 	// 若上传了影像/报告附件
 	if len(p.FileData) > 0 {
-		targetRecordNo := order.OrderNo
-		if recFound && rec.RecordNo != "" {
-			targetRecordNo = rec.RecordNo
+		if order.RecordID > 0 && (!recFound || strings.TrimSpace(rec.RecordNo) == "") {
+			return nil, fmt.Errorf("无法解析关联病历编号，拒绝使用检查单号作为错误 AAD 加密附件")
+		}
+		targetRecordNo := strings.TrimSpace(rec.RecordNo)
+		if targetRecordNo == "" {
+			targetRecordNo = order.OrderNo
 		}
 		// WP-09: 统一 AES-256-GCM 信封加密 (随机 DEK + MasterKey 封装 + AAD 绑定)，EncryptedDEK/IVNonce 持久化至 medical_files
 		masterKey := config.AppConfig.GetAESMasterKey()
@@ -512,12 +533,17 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 			"file_hash":        order.FileHash,
 		}
 		rows, err := tx.Model(&model.MedicalExamOrder{}).
-			Where("id = ? AND status != ?", order.ID, "COMPLETED").
+			Where("id = ? AND status != ? AND (technician_id = 0 OR technician_id = ?)", order.ID, "COMPLETED", p.TechnicianID).
 			UpdatesRows(orderUpdates)
 		if err != nil {
 			return fmt.Errorf("更新检查单失败: %w", err)
 		}
 		if rows == 0 {
+			if curOrd, curErr := repository.DefaultMedicalRepository.FindExamOrderByID(order.ID); curErr == nil && curOrd != nil {
+				if curOrd.Status == "PROCESSING" && curOrd.TechnicianID != 0 && curOrd.TechnicianID != p.TechnicianID {
+					return ErrExamOrderClaimedByOther
+				}
+			}
 			return fmt.Errorf("检查单已完成或状态已变更，禁止重复提交或覆盖")
 		}
 
@@ -532,8 +558,13 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 		}
 
 		techHospNameMap := make(map[uint64]string)
-		techIDSet := make([]uint64, 0, len(allOrders))
+		techRealNameMap := make(map[uint64]string)
+		techIDSet := make([]uint64, 0, len(allOrders)+1)
 		techSeen := make(map[uint64]bool)
+		if p.TechnicianID > 0 {
+			techSeen[p.TechnicianID] = true
+			techIDSet = append(techIDSet, p.TechnicianID)
+		}
 		for _, o := range allOrders {
 			if o.TechnicianID > 0 && !techSeen[o.TechnicianID] {
 				techSeen[o.TechnicianID] = true
@@ -546,6 +577,9 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 				hospSeen := make(map[uint64]bool)
 				userHospID := make(map[uint64]uint64, len(techUsers))
 				for _, u := range techUsers {
+					if rn := strings.TrimSpace(u.RealName); rn != "" {
+						techRealNameMap[u.ID] = rn
+					}
 					if u.HospitalID > 0 {
 						userHospID[u.ID] = u.HospitalID
 						if !hospSeen[u.HospitalID] {
@@ -577,14 +611,14 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 				techHosp := techHospNameMap[o.TechnicianID]
 				cleanTechName := strings.TrimSpace(o.TechnicianName)
 				if cleanTechName == "" {
-					cleanTechName = "医技主管"
+					if rn := techRealNameMap[o.TechnicianID]; rn != "" {
+						cleanTechName = rn
+					} else {
+						cleanTechName = "执业医技人员"
+					}
 				}
-				cleanTechName = strings.ReplaceAll(cleanTechName, " (省立二院-检验科)", "")
-				cleanTechName = strings.ReplaceAll(cleanTechName, " (第二人民医院)", "")
-				cleanTechName = strings.ReplaceAll(cleanTechName, "（第二人民医院·检验科）", "（省立中心医院·检验科）")
-				cleanTechName = strings.ReplaceAll(cleanTechName, "第二人民医院", "省立中心医院")
 				if techHosp != "" && !strings.Contains(cleanTechName, techHosp) && !strings.Contains(cleanTechName, "（") && !strings.Contains(cleanTechName, "(") {
-					cleanTechName = fmt.Sprintf("%s（%s·检验科）", cleanTechName, techHosp)
+					cleanTechName = fmt.Sprintf("%s（%s·医技科）", cleanTechName, techHosp)
 				}
 				execTimeStr := now.Format("2006-01-02 15:04")
 				if o.ExecutedAt != nil {
@@ -597,12 +631,17 @@ func (s *MedicalService) CompleteExamOrder(p CompleteExamOrderParams) (*model.Me
 
 		cleanDoc := strings.TrimSpace(p.TechnicianName)
 		if cleanDoc == "" {
-			cleanDoc = "刘主管（省立中心医院·检验科）"
+			if rn := techRealNameMap[p.TechnicianID]; rn != "" {
+				cleanDoc = rn
+			} else if rn := strings.TrimSpace(actor.RealName); rn != "" {
+				cleanDoc = rn
+			} else {
+				cleanDoc = "执业医技人员"
+			}
 		}
-		cleanDoc = strings.ReplaceAll(cleanDoc, " (省立二院-检验科)", "")
-		cleanDoc = strings.ReplaceAll(cleanDoc, " (第二人民医院)", "")
-		cleanDoc = strings.ReplaceAll(cleanDoc, "（第二人民医院·检验科）", "（省立中心医院·检验科）")
-		cleanDoc = strings.ReplaceAll(cleanDoc, "第二人民医院", "省立中心医院")
+		if hospName := techHospNameMap[p.TechnicianID]; hospName != "" && !strings.Contains(cleanDoc, hospName) && !strings.Contains(cleanDoc, "（") && !strings.Contains(cleanDoc, "(") {
+			cleanDoc = fmt.Sprintf("%s（%s·医技科）", cleanDoc, hospName)
+		}
 
 		nextStatus := "PROCESSING_EXAM"
 		if allCompleted {
@@ -673,7 +712,7 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 		doc = *dPtr
 	}
 
-	if doc.Status == "DISABLED" || (doc.Status == "RESTRICTED" && rec.HospitalID != doc.HospitalID) {
+	if doc.Role != "doctor" || IsTechAccount(doc) || doc.Status == "DISABLED" || (doc.Status == "RESTRICTED" && rec.HospitalID != doc.HospitalID) {
 		return nil, ErrEncounterDoctorDisabled
 	}
 	if err := ensureHospitalActiveForActor(doc.HospitalID, rec.HospitalID); err != nil {
@@ -743,18 +782,16 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 		}
 	}
 	if rec.HospitalName == "" {
-		if hosp, err := repository.DefaultHospitalRepository.FindByID(doc.HospitalID); err == nil && hosp != nil {
+		hospID := rec.HospitalID
+		if hospID == 0 {
+			hospID = doc.HospitalID
+		}
+		if hosp, err := repository.DefaultHospitalRepository.FindByID(hospID); err == nil && hosp != nil {
 			rec.HospitalName = hosp.Name
 		}
 	}
 
 	// 1. 生成规范 PDF 归档文件并计算原始文件 SHA-256 指纹与结构化临床综合哈希
-	rawClinicalSummary := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s",
-		rec.RecordNo, rec.DataType, rec.OnsetTime, rec.Duration, rec.Symptoms, rec.Etiology, rec.TreatmentPlan, rec.Diagnosis)
-	if p.SOAPContent != "" {
-		rawClinicalSummary = p.SOAPContent
-	}
-
 	pdfTime := rec.CreatedAt.UTC().Truncate(time.Second)
 	if pdfTime.IsZero() {
 		pdfTime = time.Now().UTC().Truncate(time.Second)
@@ -783,12 +820,13 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 		TreatmentPlan:    rec.TreatmentPlan,
 		SOAPContent:      strings.TrimSpace(p.SOAPContent),
 	})
-	var fileBytes []byte
-	if pdfErr == nil && len(pdfBytes) > 0 {
-		fileBytes = pdfBytes
-	} else {
-		fileBytes = []byte(rawClinicalSummary)
+	if pdfErr != nil {
+		return nil, fmt.Errorf("生成临床就诊规范归档 PDF 凭据失败: %w", pdfErr)
 	}
+	if len(pdfBytes) == 0 {
+		return nil, errors.New("生成临床就诊规范归档 PDF 凭据失败: PDF 内容为空")
+	}
+	fileBytes := pdfBytes
 
 	// 2. AES-256-GCM 信封加密（绑定 AAD patient:ID|record:NO）并持久化至 IPFS 密文存储区
 	masterKey := config.AppConfig.GetAESMasterKey()
@@ -895,7 +933,7 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 			"record_no":      lockedRec.RecordNo,
 			"patient_id":     lockedRec.PatientID,
 			"doctor_id":      p.DoctorID,
-			"hospital_id":    doc.HospitalID,
+			"hospital_id":    lockedRec.HospitalID,
 			"cid":            cid,
 			"file_hash":      fileHash,
 			"clinical_hash":  clinicalHash,
@@ -903,7 +941,11 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 			"encounter_type": lockedRec.EncounterType,
 			"create_time":    now.Format(time.RFC3339),
 		}
-		payloadJSON, _ := json.Marshal(chainPayload)
+		payloadJSON, marshalErr := json.Marshal(chainPayload)
+		if marshalErr != nil {
+			return fmt.Errorf("序列化链上存证载荷失败: %w", marshalErr)
+		}
+		initialNextRetry := time.Now().Add(90 * time.Second)
 		outboxTask = model.ConsistencyTask{
 			BusinessType: "MEDICAL_RECORD",
 			BusinessID:   lockedRec.RecordNo,
@@ -911,6 +953,7 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 			Status:       "PENDING_RETRY",
 			RetryCount:   0,
 			LastError:    "awaiting initial blockchain commit",
+			NextRetryAt:  &initialNextRetry,
 			CreatedAt:    now,
 			UpdatedAt:    now,
 		}
@@ -956,16 +999,75 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 	dbCommitted = true
 
 	// 4. 提交联盟链存证（失败时严禁删除 IPFS 块，由 Outbox 后台幂等收敛）
-	txID, height, chainErr := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", rec.RecordNo, chainPayload)
+	var (
+		txID     string
+		height   uint64
+		chainErr error
+	)
+	if blockchain.DefaultService == nil {
+		chainErr = errors.New("区块链存证服务未初始化")
+	} else {
+		txID, height, chainErr = blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", rec.RecordNo, chainPayload)
+	}
 	if chainErr != nil {
+		if blockchain.DefaultService != nil && isChainAlreadyExistsOrTerminalErr(chainErr) {
+			if chainData, exists := blockchain.DefaultService.QueryAsset(rec.RecordNo); exists && chainData != nil {
+				recTxID, recHeight := recoverMedicalRecordTxMeta(rec.RecordNo)
+				rec.FabricTxID = recTxID
+				rec.BlockHeight = recHeight
+				rec.SyncStatus = SyncStatusCompleted
+				if repository.DB != nil {
+					_ = repository.Transaction(func(tx *repository.TxRunner) error {
+						if err := tx.Model(&model.MedicalRecord{}).
+							Where("id = ? AND sync_status != ?", rec.ID, SyncStatusCompleted).
+							Updates(map[string]interface{}{
+								"fabric_tx_id": recTxID,
+								"block_height": recHeight,
+								"sync_status":  SyncStatusCompleted,
+								"sync_error":   "",
+							}); err != nil {
+							return err
+						}
+						return tx.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
+							"status":        "DONE",
+							"last_error":    "",
+							"next_retry_at": nil,
+							"updated_at":    time.Now(),
+						})
+					})
+				}
+				allFiles[len(allFiles)-1] = fileRecord
+				rec.Files = allFiles
+				DefaultAuditService.LogDetailed(AuditEntry{
+					UserID:        p.DoctorID,
+					OperationType: "COMPLETE_ENCOUNTER",
+					TargetType:    "RECORD",
+					TargetID:      rec.RecordNo,
+					HospitalID:    rec.HospitalID,
+					Result:        "SUCCESS",
+					RiskLevel:     "LOW",
+					Source:        "WEB",
+					IPAddress:     resolveAuditIP(p.ClientIP),
+					Reason:        fmt.Sprintf("最终确诊归档并完成链上存证幂等收敛(tx=%s)", recTxID),
+				})
+				s.VerifyRecord(&rec)
+				rec.HasAccess = true
+				rec.PatientIDCard = maskIDCardService(rec.PatientIDCard)
+				rec.PatientPhone = maskPhoneService(rec.PatientPhone)
+				return &rec, nil
+			}
+		}
 		if repository.DB != nil {
-			_ = repository.DB.Model(&model.MedicalRecord{}).Where("id = ?", rec.ID).Updates(map[string]interface{}{
-				"sync_status": SyncStatusRetrying,
-				"sync_error":  fmt.Sprintf("区块链存证待补偿: %v", chainErr),
-			}).Error
+			_ = repository.DB.Model(&model.MedicalRecord{}).
+				Where("id = ? AND sync_status != ?", rec.ID, SyncStatusCompleted).
+				Updates(map[string]interface{}{
+					"sync_status": SyncStatusRetrying,
+					"sync_error":  fmt.Sprintf("区块链存证待补偿: %v", chainErr),
+				}).Error
 			_ = repository.DB.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
-				"last_error": chainErr.Error(),
-				"updated_at": time.Now(),
+				"last_error":    chainErr.Error(),
+				"next_retry_at": nil,
+				"updated_at":    time.Now(),
 			}).Error
 		}
 		return nil, fmt.Errorf("区块链存证写入失败(已写入 Outbox 待补偿): %w", chainErr)
@@ -984,9 +1086,10 @@ func (s *MedicalService) CompleteEncounterFinal(p CompleteEncounterFinalParams) 
 			return err
 		}
 		return tx.Model(&model.ConsistencyTask{}).Where("id = ?", outboxTask.ID).Updates(map[string]interface{}{
-			"status":     "DONE",
-			"last_error": "",
-			"updated_at": time.Now(),
+			"status":        "DONE",
+			"last_error":    "",
+			"next_retry_at": nil,
+			"updated_at":    time.Now(),
 		})
 	}); uErr != nil {
 		log.Printf("[CompleteEncounterFinal] ⚠️ 链上存证已确认但回写终态失败 record_no=%s tx=%s err=%v（保留 Outbox 待后台幂等收口）", rec.RecordNo, txID, uErr)

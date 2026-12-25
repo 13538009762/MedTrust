@@ -39,19 +39,23 @@ func (ctrl *AccessController) CreateAuthorization(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "授权范围无效，仅支持 ALL 或 SINGLE"})
 		return
 	}
+	if req.AuthTargetType == "PRIVATE" && req.ScopeType == "ALL" {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "隐私锁定 (PRIVATE) 仅支持针对单份病历 (SINGLE) 设置，全局私密请使用批量共享策略接口"})
+		return
+	}
 	if req.AuthTargetType != "ALL_DOCTORS" && req.AuthTargetType != "PRIVATE" && req.AuthTargetID == 0 {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "请选择具体的授权目标医生或医疗机构"})
 		return
 	}
-	// PAT-06: 校验授权目标存在性、角色与机构启停状态
+	// PAT-06: 校验授权目标存在性、角色、医技隔离与机构启停状态
 	if req.AuthTargetType == "DOCTOR" {
 		doc, docErr := repository.DefaultUserRepository.FindByID(req.AuthTargetID)
 		if docErr != nil || doc == nil {
 			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "目标医生不存在"})
 			return
 		}
-		if doc.Role != "doctor" {
-			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "授权目标必须是执业医生账号"})
+		if doc.Role != "doctor" || service.IsTechAccount(*doc) {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "授权目标必须是临床执业医生账号"})
 			return
 		}
 		if doc.Status != "NORMAL" {
@@ -76,6 +80,7 @@ func (ctrl *AccessController) CreateAuthorization(c *gin.Context) {
 			return
 		}
 	}
+	var targetRec *model.MedicalRecord
 	if req.ScopeType == "ALL" {
 		if req.RecordID != 0 {
 			service.DefaultAuditService.Log(patientID, "AUTHORIZE_DENIED", "RECORD", fmt.Sprintf("%d", req.RecordID), 0, "INTERCEPTED", "HIGH", c.ClientIP())
@@ -98,6 +103,26 @@ func (ctrl *AccessController) CreateAuthorization(c *gin.Context) {
 			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "越权拦截：无权针对非本人名下的病历建立授权策略"})
 			return
 		}
+		targetRec = rec
+	}
+
+	// SINGLE + PRIVATE 统一委托给 SetRecordAccessPolicy，生成长期不可过期隐私锁并同步收回冲突单条授权
+	if req.AuthTargetType == "PRIVATE" {
+		res, pErr := service.DefaultAccessPolicyService.SetRecordAccessPolicy(serviceCtx(c), patientID, targetRec, service.SetRecordAccessPolicyInput{
+			RecordID:   req.RecordID,
+			PolicyType: "PRIVATE",
+		})
+		if pErr != nil {
+			respondAccessPolicyError(c, pErr)
+			return
+		}
+		auditID := fmt.Sprintf("%d", req.RecordID)
+		if targetRec != nil && targetRec.RecordNo != "" {
+			auditID = targetRec.RecordNo
+		}
+		service.DefaultAuditService.Log(patientID, res.AuditOp, "RECORD", auditID, 0, "SUCCESS", "LOW", c.ClientIP())
+		c.JSON(http.StatusOK, model.Response{Code: 200, Message: res.Message, Data: res.Auth})
+		return
 	}
 
 	now := time.Now()
@@ -136,6 +161,24 @@ func (ctrl *AccessController) CreateAuthorization(c *gin.Context) {
 	_, _ = rand.Read(randBytes)
 	authNo := fmt.Sprintf("AUTH%s%s", time.Now().Format("20060102"), hex.EncodeToString(randBytes))
 
+	auth := model.Authorization{
+		AuthNo:         authNo,
+		PatientID:      patientID,
+		AuthTargetType: req.AuthTargetType,
+		AuthTargetID:   req.AuthTargetID,
+		ScopeType:      req.ScopeType,
+		RecordID:       req.RecordID,
+		StartTime:      req.StartTime,
+		EndTime:        req.EndTime,
+		Status:         "ACTIVE",
+		CreatedAt:      time.Now(),
+	}
+	// DB 先行落库，提交成功后再执行链上存证并回填 FabricTxID，避免 DB 失败留下孤儿链上交易
+	if err := repository.DefaultAuthPolicyRepository.CreateAuthorization(&auth); err != nil {
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "授权策略写入数据库失败"})
+		return
+	}
+
 	txID, _, chainErr := service.CommitAssetWithCompensation("AUTHORIZATION", authNo, map[string]interface{}{
 		"auth_no":     authNo,
 		"patient_id":  patientID,
@@ -147,30 +190,21 @@ func (ctrl *AccessController) CreateAuthorization(c *gin.Context) {
 		"expire_time": req.EndTime.Format(time.RFC3339),
 		"timestamp":   time.Now().Format(time.RFC3339),
 	})
+	respMsg := "授权策略建立并上链成功"
 	if chainErr != nil {
+		auth.ChainPending = true
+		respMsg = "授权策略已生效落库，链上存证已进入后台补偿队列待确认"
 		service.AuditChainAnchoringPending(patientID, "GRANT_AUTH", "AUTH", authNo, 0, chainErr)
-	}
-
-	auth := model.Authorization{
-		AuthNo:         authNo,
-		PatientID:      patientID,
-		AuthTargetType: req.AuthTargetType,
-		AuthTargetID:   req.AuthTargetID,
-		ScopeType:      req.ScopeType,
-		RecordID:       req.RecordID,
-		StartTime:      req.StartTime,
-		EndTime:        req.EndTime,
-		Status:         "ACTIVE",
-		FabricTxID:     txID,
-		CreatedAt:      time.Now(),
-	}
-	if err := repository.DefaultAuthPolicyRepository.CreateAuthorization(&auth); err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "授权策略写入数据库失败"})
-		return
+	} else if txID != "" {
+		auth.FabricTxID = txID
+		_ = repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(auth.ID, map[string]interface{}{
+			"fabric_tx_id": txID,
+			"updated_at":   time.Now(),
+		})
 	}
 
 	service.DefaultAuditService.Log(patientID, "AUTHORIZE", "AUTH", authNo, 0, "SUCCESS", "LOW", c.ClientIP())
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "授权策略建立并上链成功", Data: auth})
+	c.JSON(http.StatusOK, model.Response{Code: 200, Message: respMsg, Data: auth})
 }
 
 func (ctrl *AccessController) ListAuthorizations(c *gin.Context) {
@@ -179,11 +213,17 @@ func (ctrl *AccessController) ListAuthorizations(c *gin.Context) {
 
 	statusFilter := strings.ToUpper(strings.TrimSpace(c.Query("status")))
 
-	// WP-03: RBAC + 行级租户过滤
+	// WP-03: RBAC + 行级租户过滤（医生视角强制读取实时 DB 身份与医院归属，拒绝技师账号）
 	var list []model.Authorization
+	var callerDoc *model.User
+	var listErr error
 	switch role {
 	case "patient":
-		rawList, _ := repository.DefaultAuthPolicyRepository.ListAuthorizations(patientID, statusFilter)
+		rawList, err := repository.DefaultAuthPolicyRepository.ListAuthorizations(patientID, statusFilter)
+		if err != nil {
+			listErr = err
+			break
+		}
 		list = make([]model.Authorization, 0, len(rawList))
 		for _, item := range rawList {
 			// PAT-03: 隐私锁定策略 (PRIVATE) 属于单份病历可见性锁，由病历共享设置管理，严禁混入患者授权管理表误显或误撤
@@ -193,23 +233,30 @@ func (ctrl *AccessController) ListAuthorizations(c *gin.Context) {
 			list = append(list, item)
 		}
 	case "doctor":
-		doctorHospID := c.GetUint64("hospital_id")
-		if doctorHospID == 0 {
-			if doc, dErr := repository.DefaultUserRepository.FindByID(patientID); dErr == nil && doc != nil {
-				doctorHospID = doc.HospitalID
-			}
+		doc, dErr := repository.DefaultUserRepository.FindByID(patientID)
+		if dErr != nil || doc == nil || doc.Role != "doctor" || service.IsTechAccount(*doc) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限拦截：仅临床执业医生可查询授出给本人或本院的授权策略"})
+			return
 		}
-		list, _ = repository.DefaultAuthPolicyRepository.ListAuthorizationsForDoctor(patientID, doctorHospID, statusFilter)
+		callerDoc = doc
+		list, listErr = repository.DefaultAuthPolicyRepository.ListAuthorizationsForDoctor(patientID, doc.HospitalID, statusFilter)
 	case "supervisor":
 		// 监管全局审计视图
-		list, _ = repository.DefaultAuthPolicyRepository.ListAuthorizations(0, statusFilter)
+		list, listErr = repository.DefaultAuthPolicyRepository.ListAuthorizations(0, statusFilter)
 	default:
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限拦截：系统管理员按临床隐私隔离原则禁止调阅患者授权策略"})
 		return
 	}
+	if listErr != nil {
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "查询授权策略失败，请稍后重试"})
+		return
+	}
 
 	docIDs := make([]uint64, 0, len(list))
-	hospIDs := make([]uint64, 0, len(list))
+	hospIDs := make([]uint64, 0, len(list)+1)
+	if callerDoc != nil && callerDoc.HospitalID > 0 {
+		hospIDs = append(hospIDs, callerDoc.HospitalID)
+	}
 	recIDs := make([]uint64, 0, len(list))
 
 	for _, a := range list {
@@ -278,13 +325,11 @@ func (ctrl *AccessController) ListAuthorizations(c *gin.Context) {
 		}
 	} else if role == "doctor" {
 		now := time.Now()
-		docRestrictedOrDisabled := false
-		if docStatus, dErr := repository.DefaultUserRepository.FindUserStatusByID(patientID); dErr == nil {
-			if docStatus == "RESTRICTED" || docStatus == "DISABLED" {
+		docRestrictedOrDisabled := callerDoc == nil || callerDoc.Status == "RESTRICTED" || callerDoc.Status == "DISABLED"
+		if !docRestrictedOrDisabled && callerDoc.HospitalID > 0 {
+			if h, ok := hospMap[callerDoc.HospitalID]; ok && h.Status == 0 {
 				docRestrictedOrDisabled = true
 			}
-		} else if !repository.IsRecordNotFound(dErr) {
-			docRestrictedOrDisabled = true
 		}
 
 		latestPrivByRecord := make(map[uint64]model.Authorization)
@@ -302,16 +347,27 @@ func (ctrl *AccessController) ListAuthorizations(c *gin.Context) {
 			if list[i].RecordID == 0 {
 				continue
 			}
-			isEffective := !docRestrictedOrDisabled &&
-				list[i].Status == "ACTIVE" &&
-				(list[i].StartTime.IsZero() || !now.Before(list[i].StartTime)) &&
-				(list[i].EndTime.IsZero() || list[i].EndTime.After(now))
+			isEffective := !docRestrictedOrDisabled && list[i].IsActiveAt(now)
+			if isEffective {
+				if rec, ok := recMap[list[i].RecordID]; ok && rec.HospitalID > 0 {
+					if rh, hOk := hospMap[rec.HospitalID]; hOk && rh.ID > 0 && rh.Status == 0 {
+						isEffective = false
+					}
+				}
+			}
 			if isEffective {
 				if priv, hasPriv := latestPrivByRecord[list[i].RecordID]; hasPriv {
-					if !repository.IsAuthorizationNewerThan(list[i], priv) ||
-						list[i].AuthTargetType == "ALL_DOCTORS" ||
-						list[i].AuthTargetType == "HOSPITAL" {
-						isEffective = false
+					if list[i].ScopeType == "SINGLE" {
+						// 与 EvaluateConsentInAuthorizations 对齐：晚于 PRIVATE 锁的单份显式授权（DOCTOR/HOSPITAL/ALL_DOCTORS）有效
+						if !repository.IsAuthorizationNewerThan(list[i], priv) {
+							isEffective = false
+						}
+					} else {
+						// 全局授权仅在晚于 PRIVATE 锁的现场密钥定向解锁 AUTH-KEY-ALL-* 时有效
+						isOnSiteKey := list[i].AuthTargetType == "DOCTOR" && strings.HasPrefix(list[i].AuthNo, "AUTH-KEY-ALL-")
+						if !isOnSiteKey || !repository.IsAuthorizationNewerThan(list[i], priv) {
+							isEffective = false
+						}
 					}
 				}
 			}

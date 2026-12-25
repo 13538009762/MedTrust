@@ -153,27 +153,39 @@ describe('clinicalSafetyHelpers', () => {
   })
 
   describe('resolveTopologyNodeInfo', () => {
-    it('maps Org1 to :7051, Org2 to :9051, and Org3 to shared gateway proxy', () => {
+    it('uses real gateway metadata for the directly probed node and marks other members honestly', () => {
       const org1 = resolveTopologyNodeInfo({ id: 1, name: '第一医院' }, 0, {
         mode: 'fabric',
         connected: true,
+        peer: 'peer0.org1.example.com',
+        gateway_msp_id: 'Org1MSP',
+        gateway_endpoint: 'localhost:7051',
+        gateway_tls_enabled: true,
       })
-      expect(org1.peer).toBe('peer0.org1.example.com:7051')
+      expect(org1.peer).toBe('peer0.org1.example.com (localhost:7051)')
       expect(org1.dotClass).toBe('dot-green')
       expect(org1.isIndependentPeer).toBe(true)
+      expect(org1.tlsVersion).toContain('TLS 已启用')
 
       const org2 = resolveTopologyNodeInfo({ id: 2, name: '第二医院' }, 1, {
         mode: 'fabric',
         connected: true,
+        peer: 'peer0.org1.example.com',
+        gateway_msp_id: 'Org1MSP',
+        gateway_endpoint: 'localhost:7051',
+        gateway_tls_enabled: true,
       })
-      expect(org2.peer).toBe('peer0.org2.example.com:9051')
-      expect(org2.dotClass).toBe('dot-green')
+      expect(org2.peer).toContain('未配置逐节点独立探活')
+      expect(org2.peer).not.toContain('9051')
+      expect(org2.dotClass).toBe('dot-amber')
+      expect(org2.isIndependentPeer).toBe(false)
 
       const org3 = resolveTopologyNodeInfo({ id: 3, name: '第三医院' }, 2, {
         mode: 'fabric',
         connected: true,
+        gateway_msp_id: 'Org1MSP',
       })
-      expect(org3.peer).toContain('共享代理')
+      expect(org3.peer).toContain('共享通道接入')
       expect(org3.dotClass).toBe('dot-amber')
       expect(org3.isIndependentPeer).toBe(false)
     })
@@ -185,10 +197,12 @@ describe('clinicalSafetyHelpers', () => {
       })
       expect(mockNode.dotClass).toBe('dot-amber')
       expect(mockNode.statusLabel).toContain('模拟账本')
+      expect(mockNode.tlsVersion).toContain('无 TLS')
 
       const offlineNode = resolveTopologyNodeInfo({ id: 1, name: '第一医院' }, 0, {
         mode: 'fabric',
         connected: false,
+        gateway_msp_id: 'Org1MSP',
       })
       expect(offlineNode.dotClass).toBe('dot-red')
       expect(offlineNode.statusLabel).toContain('离线')

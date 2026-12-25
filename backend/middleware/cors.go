@@ -3,44 +3,75 @@ package middleware
 import (
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	"medtrust-backend/config"
 )
 
+type corsCacheState struct {
+	isProd     bool
+	rawOrigins string
+	allowedMap map[string]bool
+}
+
+var (
+	corsCacheMu sync.RWMutex
+	corsCache   corsCacheState
+)
+
+func getAllowedOriginsMap() map[string]bool {
+	isProd := config.AppConfig.IsProduction()
+	cfgOrigins := strings.TrimSpace(config.AppConfig.Security.CORSAllowedOrigins)
+
+	corsCacheMu.RLock()
+	if corsCache.allowedMap != nil && corsCache.isProd == isProd && corsCache.rawOrigins == cfgOrigins {
+		cached := corsCache.allowedMap
+		corsCacheMu.RUnlock()
+		return cached
+	}
+	corsCacheMu.RUnlock()
+
+	allowedMap := make(map[string]bool)
+	// 1. 读取配置中的白名单列表（严格忽略通配符 *，严禁与 Allow-Credentials: true 组合反射任意 Origin）
+	if cfgOrigins != "" {
+		for _, o := range strings.Split(cfgOrigins, ",") {
+			o = strings.TrimSpace(o)
+			if o != "" && o != "*" {
+				allowedMap[o] = true
+			}
+		}
+	}
+
+	// 2. 在 demo/开发模式下，若未配置则注入安全的本地域名默认白名单
+	if len(allowedMap) == 0 && !isProd {
+		defaultOrigins := []string{
+			"http://localhost:5173",
+			"http://127.0.0.1:5173",
+			"http://localhost:3000",
+			"http://127.0.0.1:3000",
+			"http://localhost:8080",
+			"http://127.0.0.1:8080",
+		}
+		for _, d := range defaultOrigins {
+			allowedMap[d] = true
+		}
+	}
+
+	corsCacheMu.Lock()
+	corsCache = corsCacheState{
+		isProd:     isProd,
+		rawOrigins: cfgOrigins,
+		allowedMap: allowedMap,
+	}
+	corsCacheMu.Unlock()
+	return allowedMap
+}
+
 // CORSMiddleware 生产级严格 CORS 白名单中间件
 func CORSMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		origin := c.GetHeader("Origin")
-
-		// 构造当前允许的 Origin 白名单集合
-		allowedMap := make(map[string]bool)
-
-		// 1. 读取配置中的白名单列表（严格忽略通配符 *，严禁与 Allow-Credentials: true 组合反射任意 Origin）
-		cfgOrigins := strings.TrimSpace(config.AppConfig.Security.CORSAllowedOrigins)
-		if cfgOrigins != "" {
-			for _, o := range strings.Split(cfgOrigins, ",") {
-				o = strings.TrimSpace(o)
-				if o != "" && o != "*" {
-					allowedMap[o] = true
-				}
-			}
-		}
-
-		// 2. 在 demo/开发模式下，若未配置则注入安全的本地域名默认白名单
-		if len(allowedMap) == 0 && !config.AppConfig.IsProduction() {
-			defaultOrigins := []string{
-				"http://localhost:5173",
-				"http://127.0.0.1:5173",
-				"http://localhost:3000",
-				"http://127.0.0.1:3000",
-				"http://localhost:8080",
-				"http://127.0.0.1:8080",
-			}
-			for _, d := range defaultOrigins {
-				allowedMap[d] = true
-			}
-		}
 
 		// 如果未提供 Origin 标头 (同源请求或命令行工具)，直接放行
 		if origin == "" {
@@ -48,7 +79,7 @@ func CORSMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		isAllowed := allowedMap[origin]
+		isAllowed := getAllowedOriginsMap()[origin]
 
 		if isAllowed {
 			c.Writer.Header().Set("Access-Control-Allow-Origin", origin)

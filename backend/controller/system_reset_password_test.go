@@ -117,6 +117,24 @@ func TestAdminResetUserPassword_RouteMountedAndGeneratesUsableTempPassword(t *te
 		t.Fatalf("管理员自重置密码期望 400, 实际 %d: %s", wSelf.Code, wSelf.Body.String())
 	}
 
+	// 2.6 畸形 JSON 请求体必须返回 400，严禁误触发随机重置密码
+	reqBadJSON := httptest.NewRequest(http.MethodPost, resetPath, bytes.NewBufferString(`{invalid`))
+	reqBadJSON.Header.Set("Authorization", "Bearer "+adminToken)
+	reqBadJSON.Header.Set("Content-Type", "application/json")
+	reqBadJSON.RemoteAddr = "198.51.100.15:12345"
+	wBadJSON := httptest.NewRecorder()
+	r.ServeHTTP(wBadJSON, reqBadJSON)
+	if wBadJSON.Code != http.StatusBadRequest {
+		t.Fatalf("畸形 JSON 请求体重置密码期望 400, 实际 %d: %s", wBadJSON.Code, wBadJSON.Body.String())
+	}
+	var afterBadJSON model.User
+	if err := repository.DB.First(&afterBadJSON, targetUser.ID).Error; err != nil {
+		t.Fatalf("回查目标用户失败: %v", err)
+	}
+	if afterBadJSON.PasswordHash != targetUser.PasswordHash {
+		t.Fatalf("畸形 JSON 请求不应修改用户密码哈希")
+	}
+
 	// 等待极短时间确保 password_changed_at_ns 严格大于 oldTargetToken.IssuedAtNano
 	time.Sleep(10 * time.Millisecond)
 

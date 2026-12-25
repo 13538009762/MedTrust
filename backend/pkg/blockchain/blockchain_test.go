@@ -34,6 +34,9 @@ func TestMockLedgerService(t *testing.T) {
 	if status.Message != "MockLedger Active" && status.Message != "MockLedger Development Mode" {
 		t.Errorf("Expected message 'MockLedger Active', got '%s'", status.Message)
 	}
+	if status.GatewayMSPID != "MockMSP" || status.GatewayEndpoint != "local-mock-ledger" || status.GatewayTLSEnabled == nil || *status.GatewayTLSEnabled {
+		t.Errorf("Unexpected mock gateway metadata: %+v", status)
+	}
 
 	// 2. 验证存证提交
 	payload := map[string]interface{}{
@@ -86,6 +89,9 @@ func TestFabricOfflineMode(t *testing.T) {
 	}
 	if !strings.HasPrefix(status.Message, "Fabric Unavailable") {
 		t.Errorf("Expected status message to start with 'Fabric Unavailable', got '%s'", status.Message)
+	}
+	if status.GatewayMSPID != "Org1MSP" || status.GatewayTLSEnabled == nil {
+		t.Errorf("Expected fabric gateway metadata to be populated, got %+v", status)
 	}
 
 	// 2. 验证严格拒绝上链存证，绝不虚假伪造成功或私自回退到 Mock
@@ -550,5 +556,31 @@ func TestMockLedgerService_PrefixedKeysDuplicateRejectionAndJSONLHalfLineHeal(t 
 	gotHealed, ok := reloaded2.QueryAsset("REC_AFTER_HEAL")
 	if !ok || gotHealed["clinical_hash"] != "hash-after-heal" {
 		t.Fatalf("record committed after corrupt JSONL half-line was lost on reload: ok=%v got=%v", ok, gotHealed)
+	}
+}
+
+func TestMockLedgerService_PersistFailureDoesNotMutateState(t *testing.T) {
+	// 将 ledgerDir 指向已存在的普通文件，必然导致 appendRecord 写盘失败
+	blockingFile := filepath.Join(t.TempDir(), "not_a_dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0644); err != nil {
+		t.Fatalf("write blocking file failed: %v", err)
+	}
+	mock := &MockLedgerService{
+		ledgerDir:     blockingFile,
+		currentHeight: 10,
+		stateStore:    make(map[string]string),
+		history:       make([]ChainRecord, 0),
+	}
+	if _, _, err := mock.CommitAsset("MEDICAL_RECORD", "REC_FAIL_PERSIST", map[string]interface{}{
+		"record_no":     "REC_FAIL_PERSIST",
+		"clinical_hash": "hash-fail",
+	}); err == nil {
+		t.Fatalf("expected CommitAsset to fail when appendRecord cannot write to disk")
+	}
+	if _, ok := mock.QueryAsset("REC_FAIL_PERSIST"); ok {
+		t.Fatalf("stateStore must NOT contain record when persistence failed")
+	}
+	if _, h := mock.GetStats(); h != 10 {
+		t.Fatalf("currentHeight should be rolled back to 10, got %d", h)
 	}
 }

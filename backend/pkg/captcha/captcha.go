@@ -294,6 +294,9 @@ func VerifyCaptcha(token string, answer string) (bool, string) {
 	if token == "" || answer == "" {
 		return false, "请输入计算验证码"
 	}
+	if strings.ContainsAny(token, " \t\r\n") {
+		return false, "验证码令牌格式非法"
+	}
 
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 {
@@ -303,18 +306,18 @@ func VerifyCaptcha(token string, answer string) (bool, string) {
 	payloadB64, sigB64 := parts[0], parts[1]
 	secret := resolveCaptchaSecret()
 
-	// 先验签：拒绝任何伪造或格式错误令牌污染已消费缓存
+	// 先严格验签（Strict 模式拒绝未用填充位改写及嵌入换行）：杜绝 Base64URL 签名延展性绕过防重放
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(payloadB64))
 	expectedSig := mac.Sum(nil)
 
-	actualSig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	actualSig, err := base64.RawURLEncoding.Strict().DecodeString(sigB64)
 	if err != nil || !hmac.Equal(actualSig, expectedSig) {
 		return false, "验证码签名校验失败"
 	}
 
-	// Decode payload
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	// Decode payload strictly
+	payloadBytes, err := base64.RawURLEncoding.Strict().DecodeString(payloadB64)
 	if err != nil {
 		return false, "验证码数据损坏"
 	}
@@ -323,20 +326,24 @@ func VerifyCaptcha(token string, answer string) (bool, string) {
 	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
 		return false, "验证码格式异常"
 	}
+	if payload.Nonce == 0 {
+		return false, "验证码格式异常"
+	}
 
 	// Check expiration
 	if time.Now().Unix() > payload.ExpiresAt {
 		return false, "验证码已过期，请刷新"
 	}
 
-	// 原子检查并立即消费 token（Redis SETNX 优先实现跨节点防重放，离线降级本地互斥表，且错答即作废杜绝穷举）
-	if !consumeTokenAtomic(token, payload.ExpiresAt) {
+	// 原子检查并立即消费规范 Nonce+ExpiresAt（而非原始 token 字符串），彻底阻断签名变体防重放绕过与答案穷举
+	canonicalKey := fmt.Sprintf("nonce:%d:%d", payload.Nonce, payload.ExpiresAt)
+	if !consumeTokenAtomic(canonicalKey, payload.ExpiresAt) {
 		return false, "验证码已被使用，请刷新后重试"
 	}
 
 	// Check answer MAC in constant time
-	expectedAnswerMAC, err1 := base64.RawURLEncoding.DecodeString(computeAnswerMAC(secret, payload.Nonce, payload.ExpiresAt, answer))
-	actualAnswerMAC, err2 := base64.RawURLEncoding.DecodeString(payload.AnswerMAC)
+	expectedAnswerMAC, err1 := base64.RawURLEncoding.Strict().DecodeString(computeAnswerMAC(secret, payload.Nonce, payload.ExpiresAt, answer))
+	actualAnswerMAC, err2 := base64.RawURLEncoding.Strict().DecodeString(payload.AnswerMAC)
 	if err1 != nil || err2 != nil || len(actualAnswerMAC) == 0 || !hmac.Equal(actualAnswerMAC, expectedAnswerMAC) {
 		return false, "验证码计算错误，请重新输入"
 	}

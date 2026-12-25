@@ -150,3 +150,39 @@ func TestCacheDomainIsolation_TicketFloodDoesNotEvictSecurityCache(t *testing.T)
 		t.Fatalf("【安全漏洞】刷 SSE Ticket 驱逐了密钥防爆破锁定记录")
 	}
 }
+
+func TestDualRead_SecurityCacheSurvivesRedisMissAndNewRecordQueryGuardsNilDB(t *testing.T) {
+	origSecurity := SecurityCache
+	origDB := DB
+	SecurityCache = NewMemoryCacheWithCap(5*time.Minute, 100)
+	DB = nil
+	t.Cleanup(func() {
+		SecurityCache.Close()
+		SecurityCache = origSecurity
+		DB = origDB
+	})
+
+	// 1. P0-1: NewRecordQuery on nil DB must return error instead of panicking
+	if q, err := DefaultMedicalRepository.NewRecordQuery(); err == nil || q != nil {
+		t.Fatalf("expected NewRecordQuery() error on nil DB, got q=%v err=%v", q, err)
+	}
+
+	// 2. P1-1: Dual-read honors SecurityCache entries even when Redis is available/empty
+	tok := "hdr.payload.sig123456"
+	key := canonicalBlacklistKey(tok)
+	SecurityCache.Set(key, true, 5*time.Minute)
+	if !IsTokenBlacklisted(tok) {
+		t.Fatalf("IsTokenBlacklisted must honor SecurityCache entry")
+	}
+
+	expectedTs := time.Now().UnixNano()
+	SecurityCache.Set(fmt.Sprintf("%s%d", UserPwdChangedPrefix, 888), expectedTs, 5*time.Minute)
+	if ts, ok := GetPasswordChangedAtNs(888); !ok || ts != expectedTs {
+		t.Fatalf("GetPasswordChangedAtNs must honor SecurityCache entry: ok=%v ts=%d want=%d", ok, ts, expectedTs)
+	}
+
+	SecurityCache.Set(KeyUnlockLockPrefix+"doc:888", time.Now().Add(10*time.Minute), 10*time.Minute)
+	if locked, mins := GetKeyUnlockLockRemaining("doc:888"); !locked || mins <= 0 {
+		t.Fatalf("GetKeyUnlockLockRemaining must honor SecurityCache entry: locked=%v mins=%d", locked, mins)
+	}
+}

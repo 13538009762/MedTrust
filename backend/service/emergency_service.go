@@ -3,7 +3,9 @@ package service
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -52,7 +54,7 @@ func (s *EmergencyService) SubmitEmergencyAccessWithBatch(doctorID, recordID uin
 	if doctorPtr != nil {
 		doctor = *doctorPtr
 	}
-	if doctor.Role != "doctor" || doctor.Status == "DISABLED" || doctor.Status == "RESTRICTED" {
+	if doctor.Role != "doctor" || IsTechAccount(doctor) || doctor.Status == "DISABLED" || doctor.Status == "RESTRICTED" {
 		return nil, ErrEncounterDoctorDisabled
 	}
 
@@ -81,12 +83,56 @@ func (s *EmergencyService) SubmitEmergencyAccessWithBatch(doctorID, recordID uin
 	}
 
 	// 生成事件单号并锚定破窗事件 + 24小时临时应急授权凭证上链（保证后续患者撤销时链码端 AUTH_EMG* 条目存在）
-	randBytes := make([]byte, 3)
-	_, _ = rand.Read(randBytes)
+	randBytes := make([]byte, 6)
+	if _, err := rand.Read(randBytes); err != nil {
+		return nil, fmt.Errorf("生成破窗事件单号随机熵失败: %w", err)
+	}
 	eventNo := fmt.Sprintf("EA%s%s", now.Format("20060102"), hex.EncodeToString(randBytes))
 	authNo := fmt.Sprintf("AUTH_EMG%s%s", now.Format("20060102"), hex.EncodeToString(randBytes))
 	startTime := now
 	endTime := now.Add(24 * time.Hour)
+
+	// DB 先行原子提交事件单与 24h 临时应急授权，再提交链上存证并回填真实 TxID（严禁将事件 TxID 冒充授权 TxID）
+	event := model.EmergencyAccessEvent{
+		EventNo:          eventNo,
+		BatchNo:          batchNo,
+		DoctorID:         doctorID,
+		PatientID:        record.PatientID,
+		RecordID:         recordID,
+		SourceHospitalID: doctor.HospitalID,
+		TargetHospitalID: record.HospitalID,
+		EmergencyReason:  reason,
+		Description:      desc,
+		DoctorConfirmed:  1,
+		PatientFeedback:  "PENDING",
+		AuditStatus:      "PENDING_AUDIT",
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+
+	// 自动生成 24 小时紧急破窗临时通行授权，确保急救期间及随诊期间直接放行，重启服务依然生效
+	emgAuth := model.Authorization{
+		AuthNo:         authNo,
+		PatientID:      record.PatientID,
+		AuthTargetType: "DOCTOR",
+		AuthTargetID:   doctorID,
+		ScopeType:      "SINGLE",
+		RecordID:       recordID,
+		StartTime:      startTime,
+		EndTime:        endTime,
+		Status:         "ACTIVE",
+		CreatedAt:      now,
+	}
+
+	// WP-10: 事件单与 24 小时临时绿色通道授权必须包裹在同一本地事务中，保证原子性
+	if err := repository.Transaction(func(tx *repository.TxRunner) error {
+		if err := tx.Create(&event); err != nil {
+			return err
+		}
+		return tx.Create(&emgAuth)
+	}); err != nil {
+		return nil, err
+	}
 
 	// 上链存证 (WP-10: 失败自动登记补偿队列，而非硬失败中断急救流程)
 	eventPayload := map[string]interface{}{
@@ -107,6 +153,12 @@ func (s *EmergencyService) SubmitEmergencyAccessWithBatch(doctorID, recordID uin
 	if cErr != nil {
 		// 修复 5：破窗事件已落库（急救不中断），但链上凭证缺失必须显式审计，禁止静默
 		AuditChainAnchoringPending(doctorID, "BREAK_GLASS_ANCHOR_PENDING", "EVENT", eventNo, doctor.HospitalID, cErr)
+	} else if txID != "" {
+		event.FabricTxID = txID
+		_ = repository.DefaultEmergencyRepository.UpdateEventFields(event.ID, map[string]interface{}{
+			"fabric_tx_id": txID,
+			"updated_at":   time.Now(),
+		})
 	}
 
 	authTxID, _, authChainErr := CommitAssetWithCompensation("AUTHORIZATION", authNo, map[string]interface{}{
@@ -123,52 +175,12 @@ func (s *EmergencyService) SubmitEmergencyAccessWithBatch(doctorID, recordID uin
 	})
 	if authChainErr != nil {
 		AuditChainAnchoringPending(doctorID, "BREAK_GLASS_AUTH_ANCHOR_PENDING", "AUTH", authNo, doctor.HospitalID, authChainErr)
-	}
-	if authTxID == "" {
-		authTxID = txID
-	}
-
-	event := model.EmergencyAccessEvent{
-		EventNo:          eventNo,
-		BatchNo:          batchNo,
-		DoctorID:         doctorID,
-		PatientID:        record.PatientID,
-		RecordID:         recordID,
-		SourceHospitalID: doctor.HospitalID,
-		TargetHospitalID: record.HospitalID,
-		EmergencyReason:  reason,
-		Description:      desc,
-		DoctorConfirmed:  1,
-		PatientFeedback:  "PENDING",
-		AuditStatus:      "PENDING_AUDIT",
-		FabricTxID:       txID,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}
-
-	// 自动生成 24 小时紧急破窗临时通行授权，确保急救期间及随诊期间直接放行，重启服务依然生效
-	emgAuth := model.Authorization{
-		AuthNo:         authNo,
-		PatientID:      record.PatientID,
-		AuthTargetType: "DOCTOR",
-		AuthTargetID:   doctorID,
-		ScopeType:      "SINGLE",
-		RecordID:       recordID,
-		StartTime:      startTime,
-		EndTime:        endTime,
-		Status:         "ACTIVE",
-		FabricTxID:     authTxID,
-		CreatedAt:      now,
-	}
-
-	// WP-10: 事件单与 24 小时临时绿色通道授权必须包裹在同一本地事务中，保证原子性
-	if err := repository.Transaction(func(tx *repository.TxRunner) error {
-		if err := tx.Create(&event); err != nil {
-			return err
-		}
-		return tx.Create(&emgAuth)
-	}); err != nil {
-		return nil, err
+	} else if authTxID != "" {
+		emgAuth.FabricTxID = authTxID
+		_ = repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(emgAuth.ID, map[string]interface{}{
+			"fabric_tx_id": authTxID,
+			"updated_at":   time.Now(),
+		})
 	}
 
 	DefaultAuditService.Log(doctorID, "BREAK_GLASS", "EVENT", eventNo, doctor.HospitalID, "SUCCESS", "HIGH", ip)
@@ -208,19 +220,24 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 	}
 
 	var revokedAuths []model.Authorization
-	var targetEvents []model.EmergencyAccessEvent
 	var reopenedEvents []model.EmergencyAccessEvent
-	targetEvents = append(targetEvents, event)
-	if feedback == "OBJECTED" {
-		if siblings, sibErr := repository.DefaultEmergencyRepository.FindPendingFeedbackSiblings(event, now.Add(-24*time.Hour)); sibErr == nil && len(siblings) > 0 {
-			targetEvents = append(targetEvents, siblings...)
-		}
-	}
 
 	if err := repository.Transaction(func(tx *repository.TxRunner) error {
+		// SUP-02 TOCTOU 防护：事务内对主事件施加 FOR UPDATE 排他锁后再核验状态与 AuditStatus
+		var lockedEvent model.EmergencyAccessEvent
+		if err := tx.FirstForUpdate(&lockedEvent, event.ID); err != nil {
+			return fmt.Errorf("锁定紧急事件单失败: %w", err)
+		}
+		if lockedEvent.PatientID != patientID {
+			return fmt.Errorf("未找到该紧急事件单或无权操作")
+		}
+		if lockedEvent.PatientFeedback != "" && lockedEvent.PatientFeedback != "PENDING" {
+			return fmt.Errorf("该紧急事件单已完成患者反馈 (%s)，终态不可修改", lockedEvent.PatientFeedback)
+		}
+
 		// 条件 CAS：仅允许从 PENDING（或空初态）迁移到终态 CONFIRMED/OBJECTED
 		rows, err := tx.Model(&model.EmergencyAccessEvent{}).
-			Where("event_no = ? AND patient_id = ? AND (patient_feedback = 'PENDING' OR patient_feedback = '')", eventNo, patientID).
+			Where("id = ? AND patient_id = ? AND (patient_feedback = 'PENDING' OR patient_feedback = '')", lockedEvent.ID, patientID).
 			UpdatesRows(updates)
 		if err != nil {
 			return fmt.Errorf("更新事件反馈失败: %w", err)
@@ -229,24 +246,46 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 			return fmt.Errorf("该紧急事件单已完成患者反馈或无权操作，终态不可修改")
 		}
 
-		// SUP-02: 若监管已提前合规结案 (CLOSED_APPROVED)，患者提出异议后自动重开为 UNDER_INVESTIGATION
-		if feedback == "OBJECTED" && event.AuditStatus == "CLOSED_APPROVED" {
+		// SUP-02: 若监管已提前合规结案 (CLOSED_APPROVED)，基于锁定行判断并自动重开为 UNDER_INVESTIGATION
+		if feedback == "OBJECTED" && lockedEvent.AuditStatus == "CLOSED_APPROVED" {
 			if reRows, reErr := tx.Model(&model.EmergencyAccessEvent{}).
-				Where("event_no = ? AND patient_id = ? AND audit_status = 'CLOSED_APPROVED'", eventNo, patientID).
+				Where("id = ? AND patient_id = ? AND audit_status = 'CLOSED_APPROVED'", lockedEvent.ID, patientID).
 				UpdatesRows(map[string]interface{}{
 					"audit_status": "UNDER_INVESTIGATION",
 					"updated_at":   now,
 				}); reErr != nil {
 				return fmt.Errorf("重开已结案紧急事件单失败: %w", reErr)
 			} else if reRows > 0 {
-				reopenedEvents = append(reopenedEvents, event)
+				reopenedEvents = append(reopenedEvents, lockedEvent)
 			}
 		}
 
-		// PAT-04: 患者提出异议 (OBJECTED) 时，整批级联标记同批次/24h内同医生-患者活跃破窗事件为 OBJECTED 并收回全部 AUTH_EMG*
+		// PAT-04: 患者提出异议 (OBJECTED) 时，事务内加锁并整批级联标记同批次或 24h 内同医生-患者活跃破窗事件为 OBJECTED 并收回全部 AUTH_EMG*
 		if feedback == "OBJECTED" {
-			for i := 1; i < len(targetEvents); i++ {
-				sib := targetEvents[i]
+			windowStart := now.Add(-24 * time.Hour)
+			var siblings []model.EmergencyAccessEvent
+			var sibErr error
+			if lockedEvent.BatchNo != "" {
+				sibErr = tx.WhereFindForUpdate(
+					&siblings,
+					"doctor_id = ? AND patient_id = ? AND event_no != ? AND (patient_feedback = 'PENDING' OR patient_feedback = '') AND (batch_no = ? OR created_at >= ?)",
+					lockedEvent.DoctorID, lockedEvent.PatientID, lockedEvent.EventNo, lockedEvent.BatchNo, windowStart,
+				)
+			} else {
+				sibErr = tx.WhereFindForUpdate(
+					&siblings,
+					"doctor_id = ? AND patient_id = ? AND event_no != ? AND (patient_feedback = 'PENDING' OR patient_feedback = '') AND created_at >= ?",
+					lockedEvent.DoctorID, lockedEvent.PatientID, lockedEvent.EventNo, windowStart,
+				)
+			}
+			if sibErr != nil {
+				return fmt.Errorf("查询并锁定同批破窗事件失败: %w", sibErr)
+			}
+
+			recordIDs := make([]uint64, 0, len(siblings)+1)
+			recordIDs = append(recordIDs, lockedEvent.RecordID)
+			for _, sib := range siblings {
+				recordIDs = append(recordIDs, sib.RecordID)
 				sibUpdates := map[string]interface{}{
 					"patient_feedback": "OBJECTED",
 					"updated_at":       now,
@@ -257,13 +296,13 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 					sibUpdates["patient_comment"] = fmt.Sprintf("[同批级联异议自 %s]", eventNo)
 				}
 				if _, sibErr := tx.Model(&model.EmergencyAccessEvent{}).
-					Where("event_no = ? AND patient_id = ? AND (patient_feedback = 'PENDING' OR patient_feedback = '')", sib.EventNo, patientID).
+					Where("id = ? AND patient_id = ? AND (patient_feedback = 'PENDING' OR patient_feedback = '')", sib.ID, patientID).
 					UpdatesRows(sibUpdates); sibErr != nil {
 					return fmt.Errorf("级联更新同批破窗事件 %s 失败: %w", sib.EventNo, sibErr)
 				}
 				if sib.AuditStatus == "CLOSED_APPROVED" {
 					if reRows, reErr := tx.Model(&model.EmergencyAccessEvent{}).
-						Where("event_no = ? AND patient_id = ? AND audit_status = 'CLOSED_APPROVED'", sib.EventNo, patientID).
+						Where("id = ? AND patient_id = ? AND audit_status = 'CLOSED_APPROVED'", sib.ID, patientID).
 						UpdatesRows(map[string]interface{}{
 							"audit_status": "UNDER_INVESTIGATION",
 							"updated_at":   now,
@@ -275,25 +314,28 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 				}
 			}
 
-			recordIDs := make([]uint64, 0, len(targetEvents))
-			for _, te := range targetEvents {
-				recordIDs = append(recordIDs, te.RecordID)
-			}
-			if activeEmgAuths, findErr := repository.DefaultAuthPolicyRepository.FindAuthorizationsByMultiField(
+			// 事务内锁定并读取待撤销 AUTH_EMG*，确保 DB 撤销集合与链上 REVOKE_AUTH 集合严格一致
+			if findErr := tx.WhereFindForUpdate(
+				&revokedAuths,
 				"patient_id = ? AND auth_target_id = ? AND record_id IN (?) AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
-				event.PatientID, event.DoctorID, recordIDs,
-			); findErr == nil {
-				revokedAuths = activeEmgAuths
+				lockedEvent.PatientID, lockedEvent.DoctorID, recordIDs,
+			); findErr != nil {
+				return fmt.Errorf("锁定待收回紧急授权失败: %w", findErr)
 			}
-			if err := tx.Model(&model.Authorization{}).
-				Where("patient_id = ? AND auth_target_id = ? AND record_id IN (?) AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
-					event.PatientID, event.DoctorID, recordIDs).
-				Updates(map[string]interface{}{
-					"status":        "REVOKED",
-					"revoke_reason": "患者对破窗行为提出异议，紧急放行即时终止",
-					"updated_at":    now,
-				}); err != nil {
-				return fmt.Errorf("收回紧急放行授权失败: %w", err)
+			if len(revokedAuths) > 0 {
+				revokeAuthIDs := make([]uint64, 0, len(revokedAuths))
+				for _, a := range revokedAuths {
+					revokeAuthIDs = append(revokeAuthIDs, a.ID)
+				}
+				if err := tx.Model(&model.Authorization{}).
+					Where("id IN ? AND patient_id = ?", revokeAuthIDs, patientID).
+					Updates(map[string]interface{}{
+						"status":        "REVOKED",
+						"revoke_reason": "患者对破窗行为提出异议，紧急放行即时终止",
+						"updated_at":    now,
+					}); err != nil {
+					return fmt.Errorf("收回紧急放行授权失败: %w", err)
+				}
 			}
 		}
 		return nil
@@ -328,7 +370,10 @@ func (s *EmergencyService) SubmitPatientFeedback(patientID uint64, eventNo, feed
 
 	// SUP-02: 对从 CLOSED_APPROVED 自动重开的事件，上链留痕并实时 SSE 推送监管员
 	if len(reopenedEvents) > 0 {
-		supervisors, _ := repository.DefaultUserRepository.ListUsers("supervisor", "", 0)
+		supervisors, supErr := repository.DefaultUserRepository.ListUsers("supervisor", "", 0)
+		if supErr != nil {
+			log.Printf("[EmergencyService] ⚠️ 查询监管员列表失败，重开破窗工单可能无法推送 SSE 告警: %v", supErr)
+		}
 		reopenComment := strings.TrimSpace("[PATIENT_OBJECTED_REOPEN] " + comment)
 		for _, reEv := range reopenedEvents {
 			if blockchain.DefaultService != nil {
@@ -416,11 +461,19 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 
 	now := time.Now()
 	var revokedAuths []model.Authorization
+	var disabledPwdChangedNs int64
 
-	// WP-10 / Task 6: 事件审核采用条件 CAS 更新与阶梯式惩戒同事务原子提交，防止并发覆写终态裁决
+	// WP-10 / Task 6: 事件审核采用行锁 + 条件 CAS 更新与阶梯式惩戒同事务原子提交，防止并发覆写终态裁决
 	if err := repository.Transaction(func(tx *repository.TxRunner) error {
+		var lockedEvent model.EmergencyAccessEvent
+		if err := tx.FirstForUpdate(&lockedEvent, event.ID); err != nil {
+			return fmt.Errorf("锁定紧急事件单失败: %w", err)
+		}
+		if lockedEvent.AuditStatus == "CLOSED_APPROVED" || lockedEvent.AuditStatus == "CLOSED_VIOLATION" {
+			return fmt.Errorf("该紧急事件单已完成终态裁决 (%s)，禁止重复修改", lockedEvent.AuditStatus)
+		}
 		rows, err := tx.Model(&model.EmergencyAccessEvent{}).
-			Where("event_no = ? AND audit_status NOT IN ('CLOSED_APPROVED', 'CLOSED_VIOLATION')", eventNo).
+			Where("id = ? AND audit_status NOT IN ('CLOSED_APPROVED', 'CLOSED_VIOLATION')", lockedEvent.ID).
 			UpdatesRows(map[string]interface{}{
 				"audit_status":  auditStatus,
 				"supervisor_id": supervisorID,
@@ -436,24 +489,69 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 
 		// 执行惩戒联动 (RESTRICTED, DISABLED)
 		if auditStatus == "CLOSED_VIOLATION" || (punishment != "" && punishment != "NORMAL") {
-			if activeEmgAuths, findErr := repository.DefaultAuthPolicyRepository.FindAuthorizationsByMultiField(
-				"patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
-				event.PatientID, event.DoctorID, event.RecordID,
-			); findErr == nil {
-				revokedAuths = activeEmgAuths
+			recordIDSet := map[uint64]bool{lockedEvent.RecordID: true}
+			recordIDs := []uint64{lockedEvent.RecordID}
+			// 若为批量破窗裁定违规，级联收回同 BatchNo 下全部关联病历的 AUTH_EMG* 授权
+			if auditStatus == "CLOSED_VIOLATION" && lockedEvent.BatchNo != "" {
+				var batchSibs []model.EmergencyAccessEvent
+				if err := tx.WhereFind(&batchSibs, "batch_no = ? AND doctor_id = ? AND patient_id = ?", lockedEvent.BatchNo, lockedEvent.DoctorID, lockedEvent.PatientID); err != nil {
+					return fmt.Errorf("查询同批破窗事件失败: %w", err)
+				}
+				for _, sib := range batchSibs {
+					if !recordIDSet[sib.RecordID] {
+						recordIDSet[sib.RecordID] = true
+						recordIDs = append(recordIDs, sib.RecordID)
+					}
+				}
 			}
-			if err := tx.Model(&model.Authorization{}).
-				Where("patient_id = ? AND auth_target_id = ? AND record_id = ? AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
-					event.PatientID, event.DoctorID, event.RecordID).
-				Updates(map[string]interface{}{"status": "REVOKED", "revoke_reason": "监管裁定违规破窗，收回紧急放行权限", "updated_at": now}); err != nil {
-				return err
+			if findErr := tx.WhereFindForUpdate(
+				&revokedAuths,
+				"patient_id = ? AND auth_target_id = ? AND record_id IN (?) AND auth_no LIKE 'AUTH_EMG%' AND status = 'ACTIVE'",
+				lockedEvent.PatientID, lockedEvent.DoctorID, recordIDs,
+			); findErr != nil {
+				return fmt.Errorf("锁定待收回紧急授权失败: %w", findErr)
+			}
+			if len(revokedAuths) > 0 {
+				revokeAuthIDs := make([]uint64, 0, len(revokedAuths))
+				for _, a := range revokedAuths {
+					revokeAuthIDs = append(revokeAuthIDs, a.ID)
+				}
+				if err := tx.Model(&model.Authorization{}).
+					Where("id IN ? AND patient_id = ?", revokeAuthIDs, lockedEvent.PatientID).
+					Updates(map[string]interface{}{"status": "REVOKED", "revoke_reason": "监管裁定违规破窗，收回紧急放行权限", "updated_at": now}); err != nil {
+					return err
+				}
 			}
 		}
-		if punishment != "" && punishment != "NORMAL" {
+		if punishment == "DISABLED" {
+			var doc model.User
+			if err := tx.FirstForUpdate(&doc, event.DoctorID); err != nil {
+				return err
+			}
+			pwdNs := now.UnixNano()
+			if doc.PasswordChangedAtNs >= pwdNs {
+				pwdNs = doc.PasswordChangedAtNs + 1
+			}
+			disabledPwdChangedNs = pwdNs
+			updates := map[string]interface{}{
+				"status":                 "DISABLED",
+				"password_changed_at_ns": pwdNs,
+				"updated_at":             now,
+			}
+			if doc.DeactivatedReason != DeactivatedReasonResigned {
+				updates["deactivated_reason"] = "SUPERVISOR_DISABLED"
+			}
+			if doc.DeactivatedAt == nil {
+				updates["deactivated_at"] = &now
+			}
+			if err := tx.Model(&model.User{}).Where("id = ?", event.DoctorID).Updates(updates); err != nil {
+				return err
+			}
+		} else if punishment != "" && punishment != "NORMAL" {
 			// 安全铁律：严禁通过后续破窗审核将管理员永久封禁(DISABLED)账号降级为 RESTRICTED，防止借道复权解封
 			query := tx.Model(&model.User{}).Where("id = ?", event.DoctorID)
 			if punishment == "RESTRICTED" {
-				query = query.Where("status != ?", "DISABLED")
+				query = query.Where("status != ? AND (deactivated_reason != ? OR deactivated_reason IS NULL)", "DISABLED", DeactivatedReasonResigned)
 			}
 			if err := query.Update("status", punishment); err != nil {
 				return err
@@ -465,6 +563,9 @@ func (s *EmergencyService) AuditEvent(supervisorID uint64, eventNo, auditStatus,
 	}
 	repository.InvalidateUserStatus(event.DoctorID)
 	if punishment == "DISABLED" {
+		if disabledPwdChangedNs > 0 {
+			repository.CachePasswordChangedAtNs(event.DoctorID, disabledPwdChangedNs, 24*time.Hour)
+		}
 		sse.Default.DisconnectUser(event.DoctorID)
 	} else if punishment == "RESTRICTED" {
 		sse.Default.Publish(event.DoctorID, sse.NotifyEvent{
@@ -528,34 +629,49 @@ func (s *EmergencyService) LiftDoctorRestriction(supervisorID, doctorID uint64, 
 		ip = clientIP[0]
 	}
 
-	docPtr, dbErr := repository.DefaultUserRepository.FindByID(doctorID)
-	if dbErr != nil {
-		return fmt.Errorf("医生不存在: %w", dbErr)
-	}
 	var doc model.User
-	if docPtr != nil {
-		doc = *docPtr
-	}
-
-	if doc.Role != "doctor" || doc.Status != "RESTRICTED" {
-		DefaultAuditService.LogDetailed(AuditEntry{
-			UserID:        supervisorID,
-			OperationType: "UNRESTRICT_DOCTOR_BLOCKED",
-			TargetType:    "USER",
-			TargetID:      fmt.Sprintf("%d", doctorID),
-			HospitalID:    doc.HospitalID,
-			Result:        "INTERCEPTED",
-			RiskLevel:     "HIGH",
-			RiskScore:     70,
-			Source:        "WEB",
-			IPAddress:     ip,
-			Reason:        fmt.Sprintf("拦截越权解除限制：目标账号角色=%s，当前状态=%s（仅允许解除 RESTRICTED 执业医生）", doc.Role, doc.Status),
-		})
-		return ErrInvalidRestrictionTarget
-	}
-
-	if err := repository.DefaultUserRepository.UpdateStatus(doctorID, "NORMAL"); err != nil {
-		return err
+	txErr := repository.Transaction(func(tx *repository.TxRunner) error {
+		if err := tx.FirstForUpdate(&doc, doctorID); err != nil {
+			if repository.IsRecordNotFound(err) {
+				return fmt.Errorf("医生不存在: %w", err)
+			}
+			return err
+		}
+		if doc.Role != "doctor" || doc.Status != "RESTRICTED" || doc.DeactivatedReason == DeactivatedReasonResigned {
+			return ErrInvalidRestrictionTarget
+		}
+		rows, err := tx.Model(&model.User{}).
+			Where("id = ? AND role = ? AND status = ? AND (deactivated_reason = '' OR deactivated_reason IS NULL)", doctorID, "doctor", "RESTRICTED").
+			UpdatesRows(map[string]interface{}{
+				"status":     "NORMAL",
+				"updated_at": time.Now(),
+			})
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return ErrInvalidRestrictionTarget
+		}
+		return nil
+	})
+	if txErr != nil {
+		if errors.Is(txErr, ErrInvalidRestrictionTarget) {
+			DefaultAuditService.LogDetailed(AuditEntry{
+				UserID:        supervisorID,
+				OperationType: "UNRESTRICT_DOCTOR_BLOCKED",
+				TargetType:    "USER",
+				TargetID:      fmt.Sprintf("%d", doctorID),
+				HospitalID:    doc.HospitalID,
+				Result:        "INTERCEPTED",
+				RiskLevel:     "HIGH",
+				RiskScore:     70,
+				Source:        "WEB",
+				IPAddress:     ip,
+				Reason:        fmt.Sprintf("拦截越权解除限制：目标账号角色=%s，当前状态=%s，注销原因=%s（仅允许解除 RESTRICTED 执业医生）", doc.Role, doc.Status, doc.DeactivatedReason),
+			})
+			return ErrInvalidRestrictionTarget
+		}
+		return txErr
 	}
 	repository.InvalidateUserStatus(doctorID)
 	sse.Default.Publish(doctorID, sse.NotifyEvent{
@@ -633,7 +749,7 @@ func (s *EmergencyService) EvaluateRulePreScreenWithCount(event *model.Emergency
 	return "RULE_WARN_SUSPICIOUS", "[规则初筛：未命中明确急诊危急重症指征或破窗原因笼统，建议重点复核临床记录]"
 }
 
-// GenerateAuditComparisonSummary 关卡二：AI 医患陈述争议对比辅助摘要 (仅客观列举争议焦点，裁决权保留在监管专员手中)
+// GenerateAuditComparisonSummary 关卡二：医患陈述争议焦点规则比对辅助摘要 (基于关键词规则客观列举争议焦点，裁决权保留在监管专员手中)
 func (s *EmergencyService) GenerateAuditComparisonSummary(event *model.EmergencyAccessEvent) string {
 	if event == nil {
 		return ""
@@ -650,22 +766,22 @@ func (s *EmergencyService) GenerateAuditComparisonSummary(event *model.Emergency
 		if patientClaim == "" {
 			patientClaim = "患者已完成知情核验，确认本次紧急破窗调阅情况属实且无异议。"
 		}
-		sb.WriteString("【AI 医患核验陈述客观对比】\n")
+		sb.WriteString("【医患核验陈述规则比对摘要】\n")
 		sb.WriteString(fmt.Sprintf("• 【医生抢救陈述】：%s\n", docClaim))
 		sb.WriteString(fmt.Sprintf("• 【患者核验反馈】：%s\n", patientClaim))
 		sb.WriteString("• 【合规状态说明】：患者已确认无异议，请结合急诊病程与规则初筛结果进行合规归档或例行抽查。\n")
-		sb.WriteString("• 【监管裁决提示】：AI 严禁自动作出裁决或惩戒。请由监管人员复核后人工结案。")
+		sb.WriteString("• 【监管裁决提示】：系统规则摘要严禁自动作出裁决或惩戒。请由监管人员复核后人工结案。")
 		return sb.String()
 	}
 	if event.PatientFeedback != "OBJECTED" {
 		if patientClaim == "" {
 			patientClaim = "患者暂未提交异议或确认反馈（状态：等待知情核验）。"
 		}
-		sb.WriteString("【AI 医患核验陈述客观对比】\n")
+		sb.WriteString("【医患核验陈述规则比对摘要】\n")
 		sb.WriteString(fmt.Sprintf("• 【医生抢救陈述】：%s\n", docClaim))
 		sb.WriteString(fmt.Sprintf("• 【患者当前状态】：%s\n", patientClaim))
 		sb.WriteString("• 【合规状态说明】：当前尚未收到患者异议申诉；若需先行合规结案，后续患者一旦提交异议系统将自动重开为立案调查。\n")
-		sb.WriteString("• 【监管裁决提示】：AI 严禁自动作出裁决或惩戒。请依据临床抢救证据链审慎决定是否等待患者反馈或先行结案。")
+		sb.WriteString("• 【监管裁决提示】：系统规则摘要严禁自动作出裁决或惩戒。请依据临床抢救证据链审慎决定是否等待患者反馈或先行结案。")
 		return sb.String()
 	}
 
@@ -673,7 +789,7 @@ func (s *EmergencyService) GenerateAuditComparisonSummary(event *model.Emergency
 		patientClaim = "患者对本次紧急破窗调阅提出异议，声明就诊时段自身意识清醒未授权或未在该院急诊接受抢救。"
 	}
 
-	sb.WriteString("【AI 医患陈述争议焦点客观对比】\n")
+	sb.WriteString("【医患陈述争议焦点规则比对摘要】\n")
 	sb.WriteString(fmt.Sprintf("• 【医生抢救陈述】：%s\n", docClaim))
 	sb.WriteString(fmt.Sprintf("• 【患者异议申诉】：%s\n", patientClaim))
 	sb.WriteString("• 【核心合规争议焦点】：\n")
@@ -686,7 +802,7 @@ func (s *EmergencyService) GenerateAuditComparisonSummary(event *model.Emergency
 		sb.WriteString("  1. 调阅必要性争议：患者对病历调阅的急迫性与范围提出异议，需复核当时生命体征；\n")
 	}
 	sb.WriteString("  2. 临床证据链要求：请监管人员核验当日急诊抢救流水号、急查心电图/生化检验开立时间戳与病程签名；\n")
-	sb.WriteString("• 【监管裁决提示】：AI 严禁自动实施封号惩戒。请依据真实抢救证据，人工裁定【合规结案】或【确认违规并执行 RESTRICTED 权限降级】。")
+	sb.WriteString("• 【监管裁决提示】：系统规则摘要严禁自动实施封号惩戒。请依据真实抢救证据，人工裁定【合规结案】或【确认违规并执行 RESTRICTED 权限降级】。")
 
 	return sb.String()
 }

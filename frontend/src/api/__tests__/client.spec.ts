@@ -178,4 +178,46 @@ describe('API client 401 handler', () => {
     expect(sessionStorage.getItem('medtrust_token')).toBe('active-doc-token')
     expect(mockRouter.replace).not.toHaveBeenCalled()
   })
+
+  it('rejects 409 require_handover_confirm with unwrapped payload and suppresses global toast', async () => {
+    const auth = useAuthStore()
+    auth.setAuth('admin-token', {
+      id: 10,
+      user_no: 'ADM01',
+      username: 'admin',
+      real_name: '管理员',
+      role: 'admin',
+      hospital_id: 0,
+      department_id: 0,
+      status: 'NORMAL',
+    })
+
+    api.defaults.adapter = async (cfg) => {
+      throw new axios.AxiosError('Conflict', 'ERR_BAD_REQUEST', cfg, undefined, {
+        status: 409,
+        statusText: 'Conflict',
+        headers: {},
+        config: cfg,
+        data: {
+          code: 409,
+          message: '存在未完结工作量',
+          data: {
+            require_handover_confirm: true,
+            summary: { pending_encounters: 2 },
+          },
+        },
+      })
+    }
+
+    await expect(api.post('/system/users/5/resign', { reason: '离职' })).rejects.toMatchObject({
+      code: 409,
+      data: {
+        require_handover_confirm: true,
+        summary: { pending_encounters: 2 },
+      },
+    })
+
+    const { ElMessage } = await import('element-plus')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
 })

@@ -52,6 +52,12 @@ var (
 	ErrDoctorNotFound = errors.New("指定的医生不存在或非执业医生")
 	// ErrAuthDaysExceeded 授权有效期超过统一上限
 	ErrAuthDaysExceeded = fmt.Errorf("授权有效天数超过上限（最多 %d 天），请缩短授权窗口", MaxAuthDays)
+	// ErrTargetHospitalDisabled 目标医疗机构已停用
+	ErrTargetHospitalDisabled = errors.New("目标医疗机构已停用，暂不支持新增授权")
+	// ErrTargetDoctorIneligible 目标医生不符合新增授权条件
+	ErrTargetDoctorIneligible = errors.New("目标医生当前处于受限/停用状态、所属医疗机构已停用或非临床执业医生，暂不支持新增授权")
+	// ErrRequestDoctorIneligible 申请医生不符合核准授权条件
+	ErrRequestDoctorIneligible = errors.New("申请医生当前账号已受限/停用、所属机构已停用或无临床执业资格，无法核准该调阅申请")
 	// ErrEncounterForbidden 终诊归档越权拦截（非开立该次初诊的经治医生本人）
 	ErrEncounterForbidden = errors.New("越权拦截：仅开立该次初诊的经治医生本人可签署终审确诊归档")
 	// ErrEncounterDoctorDisabled 执业医生账号或所属医疗机构停用/受限
@@ -62,6 +68,10 @@ var (
 	ErrEncounterPendingExams = errors.New("尚有未完成的医技检查申请单，请等待检验/影像中心回传结果后再下达最终确诊")
 	// ErrEncounterEmptyExamItems 已选择开立医技检查但未提供有效检查项目
 	ErrEncounterEmptyExamItems = errors.New("已选择开立医技辅助检查，请至少指定 1 项有效的检查项目")
+	// ErrEncounterContradictoryParams need_exam 与 direct_complete 互斥冲突
+	ErrEncounterContradictoryParams = errors.New("参数冲突：开具医技检查 (need_exam=true) 与直接终诊归档 (direct_complete=true) 不可同时启用")
+	// ErrExamOrderClaimedByOther 检查单已被其他医技人员接单处理中
+	ErrExamOrderClaimedByOther = errors.New("该检查申请单已由其他医技人员接单处理中，禁止越权覆盖或抢单回传")
 	// ErrMedicalKeyNotSet 患者尚未设置专属调阅密钥
 	ErrMedicalKeyNotSet = errors.New("该患者尚未在个人中心设置专属病历调阅密钥，无法通过密钥解锁，请改用在线知情同意申请或紧急破窗通道")
 	// ErrExamOrderAlreadyClaimed 检查单已被接单处理或已完成

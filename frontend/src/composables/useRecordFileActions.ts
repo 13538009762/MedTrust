@@ -78,6 +78,7 @@ export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null
     a.href = url
     a.download = fileName || 'medical_file'
     a.target = '_blank'
+    a.rel = 'noopener noreferrer'
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)

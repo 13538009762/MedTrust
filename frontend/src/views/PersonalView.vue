@@ -11,9 +11,9 @@
           <p class="page-sub">{{ roleCopy.heroSubtitle }}</p>
         </div>
       </div>
-      <div class="header-right-chip">
+      <div :class="['header-right-chip', `is-${identityAnchorBadge.level}`]">
         <span class="chain-status-dot"></span>
-        <span>联盟链身份已锚定生效</span>
+        <span>{{ identityAnchorBadge.label }}</span>
       </div>
     </div>
 
@@ -304,6 +304,95 @@
           <span class="strip-value" :class="auth.user?.status === 'NORMAL' ? 'text-green' : 'text-amber'">
             {{ auth.user?.status === 'NORMAL' ? roleCopy.normalStatusText : '监管受限状态' }}
           </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2.2 患者个人急救健康档案（可自行维护；医生核验补充后自动保留最新编辑人身份） -->
+    <div v-if="auth.user?.role === 'patient'" class="profile-card" style="margin-top: 18px;">
+      <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
+        <div>
+          <h3 style="margin: 0; font-size: 16px; font-weight: 700; color: #0f172a;">个人急救健康档案</h3>
+          <p style="margin: 4px 0 0; font-size: 12.5px; color: #64748b;">
+            供急诊医生抢救时快速核验血型、过敏史、既往慢病及紧急家属联系方式；保存后自动记录最新编辑人身份
+          </p>
+        </div>
+        <el-button type="primary" :icon="Edit" @click="emergencyProfileDialogVisible = true">
+          维护急救档案
+        </el-button>
+      </div>
+
+      <div
+        style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 12px; margin-bottom: 14px; border-radius: 8px; background: #f4f9ff; border: 1px solid #dbeafe; font-size: 12.5px; color: #334155;"
+      >
+        <strong style="color: #1e3a5f;">最近编辑溯源：</strong>
+        <template v-if="auth.user?.emergency_profile_editor">
+          <el-tag
+            size="small"
+            :type="auth.user.emergency_profile_editor.role === 'doctor' ? 'primary' : 'success'"
+            effect="light"
+            disable-transitions
+          >
+            {{ auth.user.emergency_profile_editor.role === 'doctor' ? '医生核验' : '患者自填' }}
+          </el-tag>
+          <span>{{ formatEmergencyEditorLabel(auth.user.emergency_profile_editor) }}</span>
+          <span v-if="auth.user.emergency_profile_editor.updated_at" style="color: #64748b;">
+            · {{ auth.user.emergency_profile_editor.updated_at }}
+          </span>
+        </template>
+        <span v-else style="color: #b45309;">尚未登记急救档案，建议立即完善以保障急诊救治安全</span>
+      </div>
+
+      <div class="info-blocks-grid">
+        <div class="info-block-card">
+          <div class="block-card-body">
+            <div class="field-item">
+              <span class="field-label">ABO / Rh 血型</span>
+              <div class="field-val font-bold">
+                <el-tag
+                  size="small"
+                  :type="normalizeClinicalValue(auth.user?.blood_type) ? 'primary' : 'warning'"
+                  effect="plain"
+                  disable-transitions
+                >
+                  {{ normalizeClinicalValue(auth.user?.blood_type) || '未登记（输血前须现场复核）' }}
+                </el-tag>
+              </div>
+            </div>
+            <div class="field-item">
+              <span class="field-label">药物过敏史</span>
+              <div class="field-val">
+                <el-tag
+                  size="small"
+                  :type="patientAllergyState === 'danger' ? 'danger' : (patientAllergyState === 'safe' ? 'success' : 'warning')"
+                  effect="light"
+                  disable-transitions
+                >
+                  {{ patientAllergyState === 'danger' ? auth.user?.allergies : (patientAllergyState === 'safe' ? (auth.user?.allergies || '无已知药物过敏史') : '未登记 · 须核实') }}
+                </el-tag>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="info-block-card">
+          <div class="block-card-body">
+            <div class="field-item">
+              <span class="field-label">既往重大慢病 / 基础病</span>
+              <div class="field-val">
+                {{ normalizeClinicalValue(auth.user?.chronic_diseases) || '暂未登记' }}
+              </div>
+            </div>
+            <div class="field-item">
+              <span class="field-label">紧急家属联系人 / 电话</span>
+              <div class="field-val">
+                {{ normalizeClinicalValue(auth.user?.emergency_contact) || '未登记' }}
+                <span v-if="normalizeClinicalValue(auth.user?.emergency_phone)" class="font-mono" style="margin-left: 8px; color: #0369a1;">
+                  {{ auth.user?.emergency_phone }}
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -880,6 +969,16 @@
         </div>
       </template>
     </el-dialog>
+
+    <!-- 患者维护个人急救健康档案弹窗 -->
+    <EmergencyProfileEditDialog
+      v-if="auth.user?.role === 'patient'"
+      v-model="emergencyProfileDialogVisible"
+      mode="patient"
+      :initial-profile="auth.user"
+      :saving="savingEmergencyProfile"
+      @submit="handleSaveMyEmergencyProfile"
+    />
   </div>
 </template>
 
@@ -894,13 +993,21 @@ import {
   getMeApi,
   updateAvatarApi,
   updateProfileApi,
+  updateMyEmergencyProfileApi,
   updatePasswordApi,
   updateMedicalKeyApi,
   listMyAccountRequestsApi,
   submitAccountRequestApi,
   cancelMyAccountRequestApi,
+  getBlockchainStatusApi,
 } from '../api'
-import type { AccountChangeRequest } from '@/types'
+import type { AccountChangeRequest, BlockchainStatus, UpdateEmergencyProfileReq } from '@/types'
+import EmergencyProfileEditDialog from '@/components/EmergencyProfileEditDialog.vue'
+import {
+  normalizeClinicalValue,
+  resolveAllergyState,
+  formatEmergencyEditorLabel,
+} from '@/utils/emergencyPatientUtils'
 import {
   getRoleTagType,
   getRoleName,
@@ -924,6 +1031,32 @@ const isGovernedStaff = computed(() => {
   return role === 'doctor' || role === 'technician' || role === 'supervisor'
 })
 
+const chainStatus = ref<BlockchainStatus | null>(null)
+const chainStatusChecked = ref(false)
+
+const identityAnchorBadge = computed(() => {
+  const userStatus = auth.user?.status
+  if (userStatus === 'DISABLED') {
+    return { label: '账号已停用 · 链上权限冻结', level: 'danger' }
+  }
+  if (userStatus === 'RESTRICTED') {
+    return { label: '账号受限 · 仅限只读访问', level: 'warning' }
+  }
+  if (!chainStatusChecked.value) {
+    return { label: '联盟链节点状态检测中...', level: 'neutral' }
+  }
+  if (chainStatus.value?.connected && chainStatus.value.mode !== 'mock') {
+    return {
+      label: `Fabric 实网身份在线 · 块高 #${chainStatus.value.latest_block || 0}`,
+      level: 'success',
+    }
+  }
+  if (chainStatus.value?.mode === 'mock') {
+    return { label: '本地沙盒账本模式（非实网节点）', level: 'warning' }
+  }
+  return { label: '联盟链节点离线 · 本地身份就绪', level: 'danger' }
+})
+
 onMounted(async () => {
   if (auth.user?.must_change_pwd) {
     openPassDialog()
@@ -934,6 +1067,16 @@ onMounted(async () => {
       auth.setUser(meRes.data)
     }
   } catch {}
+  try {
+    const stRes = await getBlockchainStatusApi({ silent: true })
+    if (stRes && stRes.data && stRes.data.mode) {
+      chainStatus.value = stRes.data
+    }
+  } catch {
+    chainStatus.value = null
+  } finally {
+    chainStatusChecked.value = true
+  }
   if (isGovernedStaff.value) {
     void loadMyAccountRequests()
   }
@@ -1269,7 +1412,7 @@ async function handleSaveProfile() {
     const res: any = await updateProfileApi(payload)
     if (res.code === 200) {
       ElMessage.success('个人档案信息更新成功！')
-      // 同步更新 Pinia 状态及 LocalStorage
+      // 同步更新 Pinia 状态及 sessionStorage
       auth.setUser(res.data)
       editVisible.value = false
     }
@@ -1355,6 +1498,27 @@ async function handleSavePassword() {
 // ── 跨院病历调阅专属密钥 ───────────────────
 const medicalKeyVisible = ref(false)
 const savingMedicalKey = ref(false)
+const emergencyProfileDialogVisible = ref(false)
+const savingEmergencyProfile = ref(false)
+const patientAllergyState = computed(() => resolveAllergyState(auth.user))
+
+async function handleSaveMyEmergencyProfile(payload: UpdateEmergencyProfileReq) {
+  savingEmergencyProfile.value = true
+  try {
+    const res = await updateMyEmergencyProfileApi(payload)
+    if (res?.code === 200 && res.data) {
+      auth.setUser(res.data)
+      emergencyProfileDialogVisible.value = false
+      ElMessage.success('个人急救健康档案已保存')
+    }
+  } catch (err: unknown) {
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(extractApiErrorMessage(err, '保存个人急救健康档案失败'))
+    }
+  } finally {
+    savingEmergencyProfile.value = false
+  }
+}
 const medicalKeyForm = ref({
   old_key: '',
   new_key: '',

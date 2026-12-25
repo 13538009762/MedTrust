@@ -25,6 +25,7 @@ type Authorization struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 
 	// 辅助展示
+	ChainPending       bool   `gorm:"-" json:"chain_pending,omitempty"`
 	TargetName         string `gorm:"-" json:"target_name,omitempty"`
 	RecordNo           string `gorm:"-" json:"record_no,omitempty"`
 	RecordHospitalName string `gorm:"-" json:"record_hospital_name,omitempty"`

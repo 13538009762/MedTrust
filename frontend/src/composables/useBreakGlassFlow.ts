@@ -102,22 +102,47 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
     }
   })
 
+  function buildFallbackRiskEval(level: 'HIGH' | 'MEDIUM', isDirect = false) {
+    if (isDirect) {
+      return {
+        strategy: 'RULE_ENGINE_WEIGHTED',
+        level: 'HIGH' as const,
+        total_score: 0,
+        factors: [
+          { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 35, triggered: true, description: '跨医疗机构调阅（非本院开具且无有效门诊关联）' },
+          { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '患者未显式预签发有效知情授权策略' },
+          { rule_id: 'RULE-E1', factor_name: '急诊危重救治标记', weight: 30, score: 30, triggered: true, description: '危重患者急救破窗通道触发（实际风控分值以提交后服务端评估为准）' },
+        ],
+      }
+    }
+    return {
+      strategy: 'RULE_ENGINE_WEIGHTED',
+      level,
+      total_score: level === 'HIGH' ? 75 : 45,
+      factors:
+        level === 'HIGH'
+          ? [
+              { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 35, triggered: true, description: '跨医疗机构调阅（非本院开具且无有效门诊关联）' },
+              { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '患者未显式预签发有效知情授权策略' },
+              { rule_id: 'RULE-T1', factor_name: '调阅时间窗口与频次', weight: 20, score: 20, triggered: true, description: '非工作时间/夜间跨机构调阅，触发敏感时段防泄露预警' },
+              { rule_id: 'RULE-F1', factor_name: '病历敏感度等级', weight: 15, score: 0, triggered: false, description: '常规病历数据，未触及极高敏感隐私标记' },
+            ]
+          : [
+              { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 25, triggered: true, description: '跨医疗机构协同调阅' },
+              { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '需患者在线知情授权二次核准' },
+              { rule_id: 'RULE-T1', factor_name: '调阅时间窗口与频次', weight: 15, score: 0, triggered: false, description: '正常工作时间窗口且调阅频次正常' },
+              { rule_id: 'RULE-F1', factor_name: '病历敏感度等级', weight: 15, score: 0, triggered: false, description: '常规病历数据，未触及极高敏感隐私标记' },
+            ],
+    }
+  }
+
   /** 直接从列表打开破窗通道（危重急救快捷入口，不经风控评估） */
   function openBreakGlassDirect(row: MedicalRecordRow) {
     target.value = row
     accessChannel.value = 'BREAK_GLASS'
     riskDecisionState.value = 'REJECTED'
     riskDecisionReason.value = '触发高风险阻断/危重急救场景，请核验责任声明后启用 Break-Glass 紧急破窗调阅通道'
-    interceptRiskEval.value = {
-      strategy: 'RULE_ENGINE_WEIGHTED',
-      level: 'HIGH',
-      total_score: 85,
-      factors: [
-        { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 35, triggered: true, description: '跨医疗机构调阅（非本院开具且无有效门诊关联）' },
-        { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '患者未显式预签发有效知情授权策略' },
-        { rule_id: 'RULE-E1', factor_name: '急诊危重救治标记', weight: 30, score: 30, triggered: true, description: '危重患者急救破窗通道触发' }
-      ]
-    }
+    interceptRiskEval.value = buildFallbackRiskEval('HIGH', true)
     breakGlassVisible.value = true
   }
 
@@ -163,22 +188,9 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
           accessChannel.value = 'BREAK_GLASS'
         }
 
-        const resEval = d.risk_evaluation || {
-          strategy: 'RULE_ENGINE_WEIGHTED',
-          level: (riskDecisionState.value === 'REJECTED' ? 'HIGH' : 'MEDIUM'),
-          total_score: (riskDecisionState.value === 'REJECTED' ? 75 : 45),
-          factors: riskDecisionState.value === 'REJECTED' ? [
-            { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 35, triggered: true, description: '跨医疗机构调阅（非本院开具且无有效门诊关联）' },
-            { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '患者未显式预签发有效知情授权策略' },
-            { rule_id: 'RULE-T1', factor_name: '调阅时间窗口与频次', weight: 20, score: 20, triggered: true, description: '非工作时间/夜间跨机构调阅，触发敏感时段防泄露预警' },
-            { rule_id: 'RULE-F1', factor_name: '病历敏感度等级', weight: 15, score: 0, triggered: false, description: '常规病历数据，未触及极高敏感隐私标记' },
-          ] : [
-            { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 25, triggered: true, description: '跨医疗机构协同调阅' },
-            { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '需患者在线知情授权二次核准' },
-            { rule_id: 'RULE-T1', factor_name: '调阅时间窗口与频次', weight: 15, score: 0, triggered: false, description: '正常工作时间窗口且调阅频次正常' },
-            { rule_id: 'RULE-F1', factor_name: '病历敏感度等级', weight: 15, score: 0, triggered: false, description: '常规病历数据，未触及极高敏感隐私标记' },
-          ]
-        }
+        const resEval =
+          d.risk_evaluation ||
+          buildFallbackRiskEval(riskDecisionState.value === 'REJECTED' ? 'HIGH' : 'MEDIUM')
         if (resEval.factors && resEval.factors.length > 0) {
           const sumScore = resEval.factors.reduce((acc: number, cur: any) => acc + (cur.score || 0), 0)
           if (sumScore > 0) resEval.total_score = sumScore
@@ -210,22 +222,9 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
           accessChannel.value = 'BREAK_GLASS'
         }
 
-        const catchEval = errData.risk_evaluation || {
-          strategy: 'RULE_ENGINE_WEIGHTED',
-          level: isPendingConfirm ? 'MEDIUM' : 'HIGH',
-          total_score: isPendingConfirm ? 45 : 75,
-          factors: isPendingConfirm ? [
-            { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 25, triggered: true, description: '跨医疗机构协同调阅' },
-            { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '需患者在线知情授权二次核准' },
-            { rule_id: 'RULE-T1', factor_name: '调阅时间窗口与频次', weight: 15, score: 0, triggered: false, description: '正常工作时间窗口且调阅频次正常' },
-            { rule_id: 'RULE-F1', factor_name: '病历敏感度等级', weight: 15, score: 0, triggered: false, description: '常规病历数据，未触及极高敏感隐私标记' },
-          ] : [
-            { rule_id: 'RULE-D1', factor_name: '医生执业机构与病历归属', weight: 35, score: 35, triggered: true, description: '跨医疗机构调阅（非本院开具且无有效门诊关联）' },
-            { rule_id: 'RULE-A1', factor_name: '知情授权策略状态', weight: 20, score: 20, triggered: true, description: '患者未显式预签发有效知情授权策略' },
-            { rule_id: 'RULE-T1', factor_name: '调阅时间窗口与频次', weight: 20, score: 20, triggered: true, description: '非工作时间/夜间跨机构调阅，触发敏感时段防泄露预警' },
-            { rule_id: 'RULE-F1', factor_name: '病历敏感度等级', weight: 15, score: 0, triggered: false, description: '常规病历数据，未触及极高敏感隐私标记' },
-          ]
-        }
+        const catchEval =
+          errData.risk_evaluation ||
+          buildFallbackRiskEval(isPendingConfirm ? 'MEDIUM' : 'HIGH')
         if (catchEval.factors && catchEval.factors.length > 0) {
           const sumScore = catchEval.factors.reduce((acc: number, cur: any) => acc + (cur.score || 0), 0)
           if (sumScore > 0) catchEval.total_score = sumScore
@@ -352,7 +351,9 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
         })
 
         breakGlassVisible.value = false
-        options.onReleased(res.data.record, 'BREAK_GLASS')
+        if (res.data?.record) {
+          options.onReleased(res.data.record, 'BREAK_GLASS')
+        }
         options.onRefresh?.()
       }
     } catch (err: any) {

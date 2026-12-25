@@ -5,6 +5,25 @@
 export type UserRole = 'doctor' | 'technician' | 'patient' | 'admin' | 'supervisor'
 export type UserStatus = 'NORMAL' | 'RESTRICTED' | 'DISABLED'
 
+export interface EmergencyProfileEditor {
+  user_id: number
+  name: string
+  role: 'patient' | 'doctor' | string
+  role_label: string
+  title?: string
+  hospital?: string
+  department?: string
+  updated_at?: string
+}
+
+export interface UpdateEmergencyProfileReq {
+  blood_type: string
+  allergies: string
+  chronic_diseases: string
+  emergency_contact: string
+  emergency_phone: string
+}
+
 export interface User {
   id: number
   user_no: string
@@ -30,6 +49,16 @@ export interface User {
   department_name?: string
   has_medical_key?: boolean
   avatar?: string
+  blood_type?: string
+  allergies?: string
+  has_allergies?: boolean
+  chronic_diseases?: string
+  emergency_contact?: string
+  emergency_phone?: string
+  latest_vital_signs?: string
+  emergency_profile_editor?: EmergencyProfileEditor | null
+  derived_chronic_diseases?: string[]
+  derived_allergy_clues?: string[]
   created_at?: string
   updated_at?: string
 }

@@ -16,7 +16,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from agent import MedTrustAgent
 from tools import (
-    PermissionError as JWTAuthError,
+    JWTAuthError,
+    _is_tech_profile,
     close_async_http_client,
     extract_jwt_claims,
     get_async_http_client,
@@ -88,9 +89,20 @@ app.add_middleware(
 
 agent = MedTrustAgent()
 
+def _parse_positive_int_env(name: str, default: int, minimum: int = 1) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return max(val, minimum)
+
+
 # V-08 / Task 8: OrderedDict LRU (8192 桶上限) + time.monotonic() 单调时钟滑动窗口限流保护
-AI_CHAT_RATE_LIMIT = int(os.environ.get("AI_CHAT_RATE_LIMIT", "30"))
-AI_CHAT_RATE_WINDOW = int(os.environ.get("AI_CHAT_RATE_WINDOW", "60"))
+AI_CHAT_RATE_LIMIT = _parse_positive_int_env("AI_CHAT_RATE_LIMIT", 30, minimum=1)
+AI_CHAT_RATE_WINDOW = _parse_positive_int_env("AI_CHAT_RATE_WINDOW", 60, minimum=1)
 AI_CHAT_RATE_MAX_BUCKETS = 8192
 _rate_limit_buckets: "OrderedDict[str, List[float]]" = OrderedDict()
 _rate_limit_lock = threading.Lock()
@@ -147,8 +159,12 @@ async def chat(req: ChatRequest, request: Request, authorization: str | None = H
     except JWTAuthError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
 
-    # 1.5 五角色职责隔离：医技角色禁止调用临床 AI 助手
-    if str(claims.get("role", "")).strip().lower() == "technician":
+    # 1.5 五角色职责隔离：医技角色及 tech_*/TECH* 账号禁止调用临床 AI 助手
+    if _is_tech_profile(
+        str(claims.get("role", "")),
+        str(claims.get("username", "")),
+        str(claims.get("user_no", "")),
+    ):
         raise HTTPException(
             status_code=403,
             detail="职责隔离拦截：医技角色仅限使用检验/影像检查工作台，禁止调用受控 AI 辅助检索",
@@ -164,7 +180,7 @@ async def chat(req: ChatRequest, request: Request, authorization: str | None = H
 
     # 3. 向 Go 统一安全网关实时核验会话有效性（直接走事件循环异步 httpx 连接池，不占用工作线程池）
     if verify_session_with_gateway is _ORIG_VERIFY_SESSION_FN:
-        ok, status_code, err_msg = await verify_session_with_gateway_async(token, request_id)
+        ok, status_code, err_msg = await verify_session_with_gateway_async(token, request_id, expected_claims=claims)
     else:
         maybe_verified = verify_session_with_gateway(token, request_id)
         if inspect.isawaitable(maybe_verified):
@@ -185,6 +201,7 @@ async def chat(req: ChatRequest, request: Request, authorization: str | None = H
             res = maybe_res
     if res.get("tool_status") == "AUTH_REJECTED":
         raise HTTPException(status_code=401, detail=res.get("reply", "Unauthorized"))
+    # RBAC_DENIED (HTTP 403) 仅用于账号级硬阻断（如 technician 职责隔离）；对话内单个越权工具软拦截返回 INTERCEPTED (HTTP 200)
     if res.get("tool_status") == "RBAC_DENIED":
         raise HTTPException(status_code=403, detail=res.get("reply", "Forbidden"))
 

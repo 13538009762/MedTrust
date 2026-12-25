@@ -141,8 +141,12 @@ ROLE_TOOL_ALLOWLIST: Dict[str, Set[str]] = {
     },
 }
 
-class PermissionError(Exception):
+class JWTAuthError(Exception):
     """JWT 签名/有效期校验失败——拒绝信任 token 内的 role/user_id (应映射 HTTP 401)"""
+
+
+# 兼容旧测试与调用方的别名，避免外部直接引用 builtins.PermissionError
+PermissionError = JWTAuthError
 
 
 def _b64url_decode(data: str) -> bytes:
@@ -153,20 +157,20 @@ def _b64url_decode(data: str) -> bytes:
 def extract_jwt_claims(token: str) -> Dict[str, Any]:
     """密码学 JWT 校验——HMAC-SHA256 签名比对 (hmac.compare_digest 防 timing attack) + exp 过期校验。
 
-    fail-closed 语义：未配置共享密钥时一律拒绝（抛 PermissionError → HTTP 401），
+    fail-closed 语义：未配置共享密钥时一律拒绝（抛 JWTAuthError → HTTP 401），
     绝不"跳过验签仅解析 payload"，否则攻击者可自签任意角色 token 提权。"""
     if not MEDTRUST_JWT_SECRET:
-        raise PermissionError("服务端未配置 JWT 共享密钥 (MEDTRUST_JWT_SECRET/JWT_SECRET)，拒绝所有令牌")
+        raise JWTAuthError("服务端未配置 JWT 共享密钥 (MEDTRUST_JWT_SECRET/JWT_SECRET)，拒绝所有令牌")
 
     try:
         parts = token.split(".")
         if len(parts) != 3:
-            raise PermissionError("JWT 结构非法")
+            raise JWTAuthError("JWT 结构非法")
         header = json.loads(_b64url_decode(parts[0]))
         if not isinstance(header, dict):
-            raise PermissionError("JWT 头部必须为 JSON 对象")
+            raise JWTAuthError("JWT 头部必须为 JSON 对象")
         if header.get("alg") != "HS256":
-            raise PermissionError(f"不支持的 JWT 签名算法: {header.get('alg')}")
+            raise JWTAuthError(f"不支持的 JWT 签名算法: {header.get('alg')}")
 
         signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
         expected_sig = hmac.new(
@@ -174,25 +178,25 @@ def extract_jwt_claims(token: str) -> Dict[str, Any]:
         ).digest()
         actual_sig = _b64url_decode(parts[2])
         if not hmac.compare_digest(expected_sig, actual_sig):
-            raise PermissionError("JWT HMAC-SHA256 签名校验失败 (疑似伪造 token)")
+            raise JWTAuthError("JWT HMAC-SHA256 签名校验失败 (疑似伪造 token)")
 
         claims = json.loads(_b64url_decode(parts[1]))
         if not isinstance(claims, dict):
-            raise PermissionError("JWT 载荷必须为 JSON 对象")
+            raise JWTAuthError("JWT 载荷必须为 JSON 对象")
 
         exp = claims.get("exp")
         if exp is None:
-            raise PermissionError("JWT 缺少必填过期时间字段 (exp)")
+            raise JWTAuthError("JWT 缺少必填过期时间字段 (exp)")
         if isinstance(exp, bool) or not isinstance(exp, (int, float)):
-            raise PermissionError("JWT exp 字段非法")
+            raise JWTAuthError("JWT exp 字段非法")
         if exp < time.time():
-            raise PermissionError("JWT 已过期 (exp)")
+            raise JWTAuthError("JWT 已过期 (exp)")
 
         return claims
-    except PermissionError:
+    except JWTAuthError:
         raise
     except (ValueError, KeyError, TypeError, UnicodeDecodeError) as exc:
-        raise PermissionError(f"JWT 解析失败: {exc}") from exc
+        raise JWTAuthError(f"JWT 解析失败: {exc}") from exc
 
 
 def _parse_gateway_error_message(resp: Any, default_msg: str) -> str:
@@ -206,7 +210,17 @@ def _parse_gateway_error_message(resp: Any, default_msg: str) -> str:
     return msg
 
 
-def _evaluate_gateway_session_response(resp: Any) -> Tuple[bool, int, str]:
+def _is_tech_profile(role: str, username: str = "", user_no: str = "") -> bool:
+    if str(role or "").strip().lower() == "technician":
+        return True
+    if str(username or "").strip().lower().startswith("tech_"):
+        return True
+    if str(user_no or "").strip().upper().startswith("TECH"):
+        return True
+    return False
+
+
+def _evaluate_gateway_session_response(resp: Any, expected_claims: Optional[Dict[str, Any]] = None) -> Tuple[bool, int, str]:
     if resp.status_code == 200:
         try:
             body = resp.json()
@@ -216,6 +230,25 @@ def _evaluate_gateway_session_response(resp: Any) -> Tuple[bool, int, str]:
                     return False, 403, "账号尚未完成首次强制改密，请先修改初始密码后再使用 AI 助手"
                 if str(profile.get("status") or "").upper() == "DISABLED":
                     return False, 403, "账号已被封禁，禁止调用 AI 助手"
+                live_role = str(profile.get("role") or "").strip().lower()
+                live_username = str(profile.get("username") or "").strip()
+                live_user_no = str(profile.get("user_no") or "").strip()
+                if _is_tech_profile(live_role, live_username, live_user_no):
+                    return False, 403, "职责隔离拦截：医技账号仅限使用检验/影像检查工作台，禁止调用受控 AI 辅助检索"
+                if live_role == "doctor" and profile.get("hospital_status") == 0:
+                    return False, 403, "所属医疗机构已停用，暂停调用受控 AI 助手"
+                if isinstance(expected_claims, dict):
+                    claim_role = str(expected_claims.get("role") or "").strip().lower()
+                    if live_role and claim_role and live_role != claim_role:
+                        return False, 401, "账号角色已变更，请重新登录获取最新会话凭证"
+                    claim_hosp = expected_claims.get("hospital_id")
+                    live_hosp = profile.get("hospital_id")
+                    if claim_hosp not in (None, 0) and live_hosp is not None:
+                        try:
+                            if int(live_hosp) != int(claim_hosp):
+                                return False, 401, "所属医疗机构已变更，请重新登录获取最新会话凭证"
+                        except (ValueError, TypeError):
+                            pass
         except (ValueError, json.JSONDecodeError, TypeError):
             pass
         return True, 200, ""
@@ -225,8 +258,8 @@ def _evaluate_gateway_session_response(resp: Any) -> Tuple[bool, int, str]:
     return False, 401, msg
 
 
-def verify_session_with_gateway(token: str, request_id: str = "") -> Tuple[bool, int, str]:
-    """向 Go 统一安全网关实时核验会话有效性（拦截已登出黑名单、改密撤销与封禁账号）。
+def verify_session_with_gateway(token: str, request_id: str = "", expected_claims: Optional[Dict[str, Any]] = None) -> Tuple[bool, int, str]:
+    """向 Go 统一安全网关实时核验会话有效性（拦截已登出黑名单、改密撤销、角色/机构变更、医技账号与封禁账号）。
 
     返回 (is_valid, http_status, message)。网关返回 401/403 或不可达时一律 fail-closed。"""
     if not token:
@@ -241,12 +274,12 @@ def verify_session_with_gateway(token: str, request_id: str = "") -> Tuple[bool,
             timeout=5,
             allow_redirects=False,
         )
-        return _evaluate_gateway_session_response(resp)
+        return _evaluate_gateway_session_response(resp, expected_claims=expected_claims)
     except requests.RequestException:
         return False, 503, "Go 安全网关暂不可达，已阻断 AI 会话与外部模型调用"
 
 
-async def verify_session_with_gateway_async(token: str, request_id: str = "") -> Tuple[bool, int, str]:
+async def verify_session_with_gateway_async(token: str, request_id: str = "", expected_claims: Optional[Dict[str, Any]] = None) -> Tuple[bool, int, str]:
     """异步非阻塞向 Go 统一安全网关核验会话有效性，共享 httpx.AsyncClient 连接池。"""
     if not token:
         return False, 401, "未提供身份令牌"
@@ -260,7 +293,7 @@ async def verify_session_with_gateway_async(token: str, request_id: str = "") ->
             headers=headers,
             timeout=5.0,
         )
-        return _evaluate_gateway_session_response(resp)
+        return _evaluate_gateway_session_response(resp, expected_claims=expected_claims)
     except httpx.HTTPError:
         return False, 503, "Go 安全网关暂不可达，已阻断 AI 会话与外部模型调用"
 
@@ -307,67 +340,6 @@ def validate_emergency_status(status: str) -> str:
     if clean in ("PENDING_AUDIT", "UNDER_INVESTIGATION", "CLOSED_APPROVED", "CLOSED_VIOLATION"):
         return clean
     return ""
-
-def tool_query_medical_records(token: str, keyword: str = "", patient_id: Optional[int] = None) -> Dict[str, Any]:
-    """通过携带用户 Token 调用 Go 后端业务接口查询病历"""
-    headers = {"Authorization": f"Bearer {token}", "X-Source": "AI_AGENT"}
-    params: Dict[str, Any] = {}
-    clean_kw = validate_keyword(keyword)
-    if clean_kw:
-        params["keyword"] = clean_kw
-    if patient_id is not None:
-        try:
-            params["patient_id"] = validate_record_id(patient_id)
-        except ValueError as err:
-            return {"code": 400, "message": str(err), "data": None}
-    try:
-        resp = requests.get(_backend_url("/medical-records"), headers=headers, params=params, timeout=5, allow_redirects=False)
-        return resp.json()
-    except (requests.RequestException, ValueError) as e:
-        logger.warning("tool_query_medical_records failed: %s", e)
-        return {"code": 500, "message": f"调用后端病历接口失败: {str(e)}", "data": None}
-
-def tool_query_authorizations(token: str) -> Dict[str, Any]:
-    """通过携带用户 Token 查询患者授权策略列表"""
-    headers = {"Authorization": f"Bearer {token}", "X-Source": "AI_AGENT"}
-    try:
-        resp = requests.get(_backend_url("/authorizations"), headers=headers, timeout=5, allow_redirects=False)
-        return resp.json()
-    except (requests.RequestException, ValueError) as e:
-        logger.warning("tool_query_authorizations failed: %s", e)
-        return {"code": 500, "message": f"调用后端授权接口失败: {str(e)}", "data": None}
-
-def tool_query_audit_logs(token: str, risk_level: str = "", operation_type: str = "") -> Dict[str, Any]:
-    """通过携带用户 Token 查询审计日志"""
-    headers = {"Authorization": f"Bearer {token}", "X-Source": "AI_AGENT"}
-    params = {}
-    valid_risk = validate_risk_level(risk_level)
-    if valid_risk:
-        params["risk_level"] = valid_risk
-    if operation_type:
-        clean_op = re.sub(r'[^A-Za-z0-9_]', '', operation_type.strip().upper())
-        if clean_op:
-            params["operation_type"] = clean_op
-    try:
-        resp = requests.get(_backend_url("/audit-logs"), headers=headers, params=params, timeout=5, allow_redirects=False)
-        return resp.json()
-    except (requests.RequestException, ValueError) as e:
-        logger.warning("tool_query_audit_logs failed: %s", e)
-        return {"code": 500, "message": f"调用后端审计接口失败: {str(e)}", "data": None}
-
-def tool_verify_integrity(token: str, record_id: int) -> Dict[str, Any]:
-    """通过携带用户 Token 触发动态防篡改核验"""
-    try:
-        valid_id = validate_record_id(record_id)
-    except ValueError as err:
-        return {"code": 400, "message": str(err), "data": None}
-    headers = {"Authorization": f"Bearer {token}", "X-Source": "AI_AGENT"}
-    try:
-        resp = requests.post(_backend_url(f"/verification/{valid_id}"), headers=headers, timeout=5, allow_redirects=False)
-        return resp.json()
-    except (requests.RequestException, ValueError) as e:
-        logger.warning("tool_verify_integrity failed: %s", e)
-        return {"code": 500, "message": f"调用后端核验接口失败: {str(e)}", "data": None}
 
 
 def _build_gateway_headers(bearer_token: str, request_id: str = "") -> Dict[str, str]:
@@ -601,7 +573,7 @@ class ControlledMedicalTools:
                 _backend_url("/ai/diagnostic-assist"),
                 headers=self.headers,
                 json={"patient_id": valid_pid},
-                timeout=(3.05, 35),
+                timeout=(3.05, 50),
                 allow_redirects=False,
             )
             result = resp.json() if resp.status_code == 200 else self._parse_non_200(resp)
@@ -746,7 +718,7 @@ class AsyncControlledMedicalTools:
                 _backend_url("/ai/diagnostic-assist"),
                 headers=self.headers,
                 json={"patient_id": valid_pid},
-                timeout=httpx.Timeout(connect=3.05, read=35.0, write=10.0, pool=5.0),
+                timeout=httpx.Timeout(connect=3.05, read=50.0, write=10.0, pool=5.0),
             )
             result = resp.json() if resp.status_code == 200 else _parse_gateway_non_200(resp)
             status_code = resp.status_code

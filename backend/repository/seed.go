@@ -62,7 +62,11 @@ func SeedInitialData(db *gorm.DB) {
 	}
 
 	// 3. 用户密码同一哈希 (123456)
-	pwdHash, _ := bcrypt.GenerateFromPassword([]byte("123456"), bcrypt.DefaultCost)
+	pwdHash, err := bcrypt.GenerateFromPassword([]byte("123456"), bcrypt.DefaultCost)
+	if err != nil {
+		log.Printf("[DB-Seed] 生成种子用户密码哈希失败，中止种子用户注入: %v", err)
+		return
+	}
 	hashStr := string(pwdHash)
 
 	// 标准测试账号清单 (updatev1.txt 第九节 + ADM-06 院科一致性修正)
@@ -89,7 +93,9 @@ func SeedInitialData(db *gorm.DB) {
 				h.Write([]byte("MedTrust:Salt:" + u.UserNo + ":123456"))
 				u.MedicalKeyHash = hex.EncodeToString(h.Sum(nil))
 			}
-			_ = db.Create(&u)
+			if err := db.Create(&u).Error; err != nil {
+				log.Printf("[DB-Seed] 创建种子用户 %s 失败: %v", u.Username, err)
+			}
 		} else {
 			// 仅补齐基础组织与职称属性并解除临时登录锁，保留用户已修改的密码及监管处置状态 (RESTRICTED/DISABLED)
 			updates := map[string]interface{}{
@@ -204,6 +210,108 @@ func SeedInitialData(db *gorm.DB) {
 				})
 			}
 		}
+	}
+
+	// 7. 幂等初始化演示患者急救健康档案（仅不存在时创建，绝不覆盖用户或医生已修改的数据）
+	seedEmergencyProfiles := []struct {
+		PatientUsername string
+		EditorUsername  string
+		BloodType       string
+		Allergies       string
+		ChronicDiseases string
+		Contact         string
+		Phone           string
+	}{
+		{
+			PatientUsername: "pat_zhang",
+			EditorUsername:  "doc_li",
+			BloodType:       "A型 Rh+",
+			Allergies:       "青霉素类（皮疹）、磺胺类",
+			ChronicDiseases: "原发性高血压 2 级、冠心病（支架术后）",
+			Contact:         "张丽（配偶）",
+			Phone:           "13800138001",
+		},
+		{
+			PatientUsername: "pat_li",
+			EditorUsername:  "pat_li",
+			BloodType:       "O型 Rh+",
+			Allergies:       "无已知药物过敏史",
+			ChronicDiseases: "支气管哮喘",
+			Contact:         "李明（兄弟）",
+			Phone:           "13800138002",
+		},
+		{
+			PatientUsername: "pat_qian",
+			EditorUsername:  "doc_wang",
+			BloodType:       "B型 Rh+",
+			Allergies:       "",
+			ChronicDiseases: "",
+			Contact:         "钱建华（父亲）",
+			Phone:           "13800138005",
+		},
+		{
+			PatientUsername: "pat_wang",
+			EditorUsername:  "doc_chen",
+			BloodType:       "AB型 Rh+",
+			Allergies:       "阿司匹林（胃部不适慎用）",
+			ChronicDiseases: "2型糖尿病、原发性高血压",
+			Contact:         "王强（儿子）",
+			Phone:           "13800138003",
+		},
+	}
+	for _, sp := range seedEmergencyProfiles {
+		var pat model.User
+		if err := db.Where("username = ?", sp.PatientUsername).First(&pat).Error; err != nil {
+			continue
+		}
+		var existingProfile model.PatientEmergencyProfile
+		if err := db.Where("patient_id = ?", pat.ID).First(&existingProfile).Error; err == nil {
+			continue
+		}
+		var editor model.User
+		editorRole := "patient"
+		editorName := pat.RealName
+		editorTitle := "患者本人"
+		editorHosp := ""
+		editorDept := ""
+		editorID := pat.ID
+		if err := db.Where("username = ?", sp.EditorUsername).First(&editor).Error; err == nil {
+			editorID = editor.ID
+			editorName = editor.RealName
+			editorRole = editor.Role
+			if editor.Role == "patient" {
+				editorTitle = "患者本人"
+			} else {
+				editorTitle = editor.Title
+				if editor.HospitalID > 0 {
+					var h model.Hospital
+					if hErr := db.Select("name").First(&h, editor.HospitalID).Error; hErr == nil {
+						editorHosp = h.Name
+					}
+				}
+				if editor.DepartmentID > 0 {
+					var d model.Department
+					if dErr := db.Select("name").First(&d, editor.DepartmentID).Error; dErr == nil {
+						editorDept = d.Name
+					}
+				}
+			}
+		}
+		profile := model.PatientEmergencyProfile{
+			PatientID:           pat.ID,
+			BloodType:           sp.BloodType,
+			Allergies:           sp.Allergies,
+			ChronicDiseases:     sp.ChronicDiseases,
+			EmergencyContact:    sp.Contact,
+			EmergencyPhone:      sp.Phone,
+			UpdatedByUserID:     editorID,
+			UpdatedByName:       editorName,
+			UpdatedByRole:       editorRole,
+			UpdatedByTitle:      editorTitle,
+			UpdatedByHospital:   editorHosp,
+			UpdatedByDepartment: editorDept,
+		}
+		db.Where("patient_id = ?", pat.ID).FirstOrCreate(&profile)
 	}
 
 	log.Printf("[DB-Seed] MedTrust 标准测试种子账号与机构初始化完成")

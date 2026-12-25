@@ -188,16 +188,15 @@
         </el-menu-item>
       </el-menu>
 
-      <!-- 侧边栏受控 AI 检索入口（点击以弹窗方式唤起） -->
+      <!-- 侧边栏受控 AI 检索入口（切换至全屏对话工作台） -->
       <div v-if="canUseAiAssistant" class="sidebar-ai-section" :class="{ 'is-collapsed': effectiveCollapse }">
-        <el-tooltip :disabled="!effectiveCollapse" content="受控检索（AI 智能辅助查询）" placement="right">
+        <el-tooltip :disabled="!effectiveCollapse" content="受控检索（AI 智能工作台）" placement="right">
           <button
             type="button"
             class="sidebar-ai-trigger"
-            :class="{ 'is-collapsed': effectiveCollapse, 'is-active': aiDialogVisible }"
-            :aria-expanded="aiDialogVisible"
-            aria-label="打开 MedTrust 医疗数据受控检索助手"
-            @click="aiDialogVisible = true; mobileDrawerVisible = false"
+            :class="{ 'is-collapsed': effectiveCollapse, 'is-active': route.path === '/ai-assistant' }"
+            aria-label="打开 MedTrust 受控检索 AI 工作台"
+            @click="openAiWorkspace"
           >
             <span class="sai-icon-wrap" aria-hidden="true">
               <el-icon :size="16"><Service /></el-icon>
@@ -427,8 +426,8 @@
               </div>
               <div class="tpc-row">
                 <div class="tpc-row-head">
-                  <span class="mini-pulse-dot" :class="ipfsOnline ? 'dot-green' : 'dot-amber'"></span>
-                  <strong>{{ ipfsOnline ? 'IPFS 密文节点 (就绪)' : 'IPFS 存储状态待确认' }}</strong>
+                  <span class="mini-pulse-dot" :class="ipfsDotClass"></span>
+                  <strong>{{ ipfsStatusTitle }}</strong>
                 </div>
                 <div class="tpc-row-desc">{{ ipfsTooltip }}</div>
               </div>
@@ -563,8 +562,8 @@
         </div>
       </el-header>
 
-      <el-main ref="mainScrollRef" class="medtrust-main">
-        <div class="medtrust-main-inner">
+      <el-main ref="mainScrollRef" class="medtrust-main" :class="{ 'is-fullbleed-workspace': isFullBleedWorkspace }">
+        <div class="medtrust-main-inner" :class="{ 'is-fullbleed-workspace': isFullBleedWorkspace }">
           <el-alert
             v-if="auth.user?.hospital_status === 0"
             type="error"
@@ -582,9 +581,6 @@
           </router-view>
         </div>
       </el-main>
-
-      <!-- 全局受控 AI 助手弹窗（由侧边栏入口触发） -->
-      <AiAssistantDialog v-if="canUseAiAssistant" v-model="aiDialogVisible" />
     </el-container>
   </el-container>
 </template>
@@ -596,10 +592,10 @@ import { Expand, Fold, SwitchButton, HomeFilled, Bell, ArrowDown, Close, CircleC
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore, onAuthCleared } from '../stores/auth'
 import { useWorkspaceTabsStore, normalizeWorkspaceRouteKey, type ClinicalSubTab } from '../stores/workspaceTabs'
-import AiAssistantDialog from '../components/AiAssistantDialog.vue'
 import { formatNotificationTime } from '../utils/userProfileUtils'
 import { getBlockchainStatusApi, getMeApi, listPendingAccessRequestsApi, listNotificationsApi } from '../api'
 import { useSSE, type SSENotifyEvent } from '../composables/useSSE'
+import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
 import type { BlockchainStatus, NotificationItem } from '../types'
 
 interface HeaderNotificationItem {
@@ -640,15 +636,20 @@ watch(isMobile, (mobile) => {
   }
 })
 const auth = useAuthStore()
+const hospitalStore = useHospitalDirectoryStore()
 const workspaceTabs = useWorkspaceTabsStore()
 const pendingCount = ref(0)
-const aiDialogVisible = ref(false)
 const canUseAiAssistant = computed(
   () => auth.user?.role !== 'technician' && !auth.user?.must_change_pwd,
 )
-watch(canUseAiAssistant, (allowed) => {
-  if (!allowed) aiDialogVisible.value = false
-})
+const isFullBleedWorkspace = computed(() => route.path === '/ai-assistant')
+
+function openAiWorkspace() {
+  mobileDrawerVisible.value = false
+  if (route.path !== '/ai-assistant') {
+    router.push('/ai-assistant')
+  }
+}
 
 const { isConnected: isSSEConnected, connect: connectSSE, disconnect: disconnectSSE, addEventListener: addSSEListener } = useSSE()
 
@@ -687,11 +688,11 @@ const cachedViewNames = [
   'CrossQueryView',
   'PatientEmergencySearchView',
   'LabCenterView',
+  'AiAssistantView',
 ]
 const keepAliveEpoch = ref(0)
 const unregisterKeepAliveAuthCleared = onAuthCleared(() => {
   keepAliveEpoch.value += 1
-  aiDialogVisible.value = false
 })
 
 const currentRouteSubTabs = computed<ClinicalSubTab[]>(() =>
@@ -815,7 +816,7 @@ function targetPathForNotifyType(type: string): string | undefined {
     case 'request_rejected':
       return '/doctor/query/pending'
     case 'exam_order_pending':
-      return '/doctor/lab'
+      return '/doctor/lab-center'
     default:
       return undefined
   }
@@ -904,15 +905,38 @@ const displayChannelName = computed(() => {
 
 const isChannelOnline = computed(() => isSSEConnected.value)
 
-const ipfsOnline = computed(() => {
-  return chainStatusLoaded.value && (chainStatus.value.connected || chainStatus.value.mode === 'mock')
+const ipfsDotClass = computed(() => {
+  if (!chainStatusLoaded.value || chainStatus.value.ipfs_connected === undefined) return 'dot-amber'
+  if (chainStatus.value.ipfs_connected === false) return 'dot-red'
+  return chainStatus.value.ipfs_mode === 'live' ? 'dot-green' : 'dot-amber'
+})
+
+const ipfsStatusTitle = computed(() => {
+  if (!chainStatusLoaded.value || chainStatus.value.ipfs_connected === undefined) {
+    return 'IPFS 存储状态检测中'
+  }
+  if (chainStatus.value.ipfs_connected === false) {
+    return 'IPFS 密文节点 (离线)'
+  }
+  if (chainStatus.value.ipfs_mode === 'live') {
+    return 'IPFS Kubo 密文节点 (在线)'
+  }
+  return 'IPFS 本地模拟存储 (容灾模式)'
 })
 
 const ipfsTooltip = computed(() => {
   if (!chainStatusLoaded.value) return '正在检测密文存储网关状态...'
-  return ipfsOnline.value
-    ? '密文存储网关可用，病历附件经 AES-256-GCM 加密后写入 IPFS 寻址'
-    : '后端存储网关当前未连接，密文上传/读取可能受影响'
+  if (chainStatus.value.ipfs_message) return chainStatus.value.ipfs_message
+  if (chainStatus.value.ipfs_connected === false) {
+    return 'IPFS 密文存储节点当前不可达，链下附件上传与读取可能受影响'
+  }
+  if (chainStatus.value.ipfs_mode === 'mock') {
+    return '当前运行于本地模拟 IPFS 密文目录，非实网 Kubo 节点'
+  }
+  if (chainStatus.value.ipfs_connected === true && chainStatus.value.ipfs_mode === 'live') {
+    return '密文存储网关可用，病历附件经 AES-256-GCM 加密后写入真实 IPFS Kubo 节点'
+  }
+  return '后端尚未返回 IPFS 节点健康探测结果'
 })
 
 const canOpenChainOverview = computed(() => {
@@ -987,6 +1011,7 @@ const routeMetaMap = computed<Record<string, { section: string; title: string }>
   '/admin/users': { section: '系统运维控制台', title: '用户账号与状态惩戒' },
   '/admin/account-requests': { section: '系统运维控制台', title: '实名与离职审批' },
   '/admin/hospitals': { section: '系统运维控制台', title: '医院与科室字典' },
+  '/ai-assistant': { section: '受控智能辅助', title: '受控检索 AI 工作台' },
   '/personal': { section: '账户与个人中心', title: '我的信息与设置' },
 }))
 
@@ -1001,6 +1026,7 @@ const shortSectionName = computed(() => {
   if (sec.includes('患者')) return '健康中心'
   if (sec.includes('监管')) return '监管审计'
   if (sec.includes('运维')) return '运维台'
+  if (sec.includes('受控智能')) return 'AI 辅助'
   return sec
 })
 
@@ -1113,12 +1139,16 @@ function scheduleRouteChunksPrefetch() {
         .then(() => Promise.allSettled([
           import('../views/doctor/PatientEmergencySearchView.vue'),
           import('../views/doctor/LabCenterView.vue'),
+          import('../views/AiAssistantView.vue'),
           import('../views/PersonalView.vue'),
         ]))
         .catch(() => {})
       return
     }
-    void import('../views/PersonalView.vue').catch(() => {})
+    void Promise.allSettled([
+      import('../views/PersonalView.vue'),
+      import('../views/AiAssistantView.vue'),
+    ])
     if (role === 'patient') {
       void import('../views/patient/AuthManagerView.vue').catch(() => {})
       void import('../views/patient/EmergencyNoticeView.vue').catch(() => {})
@@ -1181,6 +1211,7 @@ onMounted(() => {
 
   if (auth.token) {
     void refreshCurrentUserProfile()
+    void hospitalStore.ensureLoaded()
   }
 
   if (!auth.user?.must_change_pwd) {
@@ -1286,10 +1317,8 @@ const userAffiliationDisplay = computed(() => {
   const u = auth.user
   if (!u) return ''
   if (u.role === 'doctor' || u.role === 'technician') {
-    const hosp = u.hospital_name || (u.hospital_id === 1 ? '第一人民医院' : (u.hospital_id === 2 ? '省立中心医院' : (u.hospital_id === 3 ? '协和医学中心' : '医疗机构')))
-    const fallbackDept = u.role === 'technician'
-      ? '检验/影像中心'
-      : (u.department_id === 1 || u.department_id === 3 ? '心血管内科' : (u.department_id === 2 || u.department_id === 4 ? '急诊科' : '临床科室'))
+    const hosp = u.hospital_name || hospitalStore.resolveName(u.hospital_id)
+    const fallbackDept = u.role === 'technician' ? '检验/影像中心' : '临床科室'
     const dept = u.department_name || fallbackDept
     return `${hosp} · ${dept}`
   }
@@ -1695,8 +1724,8 @@ async function onLogout() {
   background-size: 255% auto;
   background-position: 10% 100%;
   background-repeat: no-repeat;
-  opacity: 0.42;
-  filter: grayscale(100%) brightness(1.18) contrast(0.92) sepia(100%) hue-rotate(184deg) saturate(2.15);
+  opacity: 0.24;
+  filter: grayscale(100%) brightness(1.15);
   mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.48) 26%, rgba(0, 0, 0, 0.9) 68%, transparent 100%);
   -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.48) 26%, rgba(0, 0, 0, 0.9) 68%, transparent 100%);
 }
@@ -2510,6 +2539,13 @@ async function onLogout() {
   background: transparent;
 }
 
+.medtrust-main.is-fullbleed-workspace {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+  display: flex;
+  flex-direction: column;
+}
+
 .medtrust-main-inner {
   position: relative;
   padding: 16px 24px 72px 24px;
@@ -2517,7 +2553,18 @@ async function onLogout() {
   overflow-x: clip;
 }
 
-/* 路由切换采用全局 mt-view-rise（enter-only 纯 GPU translate3d + opacity，无空窗白闪与重排） */
+.medtrust-main-inner.is-fullbleed-workspace {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  padding: 14px 20px 18px 20px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 路由切换采用全局 mt-view-rise（enter-only translate3d + opacity，结束释放合成层） */
 
 @media (max-width: 1440px) {
   .chain-block-num {
@@ -2612,6 +2659,9 @@ async function onLogout() {
   }
   .medtrust-main-inner {
     padding: 12px 12px 48px 12px;
+  }
+  .medtrust-main-inner.is-fullbleed-workspace {
+    padding: 8px 8px 10px 8px;
   }
 }
 </style>

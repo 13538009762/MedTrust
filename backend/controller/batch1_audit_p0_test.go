@@ -26,6 +26,7 @@ func TestAuditBatch1_DoctorCannotSelfEscalateTitle(t *testing.T) {
 		UserNo:       fmt.Sprintf("DOC_TITLE_%d", ts),
 		Username:     fmt.Sprintf("doc_title_%d", ts),
 		RealName:     "住院医测试",
+		IDCard:       "110101199001011234",
 		Role:         "doctor",
 		HospitalID:   1,
 		DepartmentID: 1,

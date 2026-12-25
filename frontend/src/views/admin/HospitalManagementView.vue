@@ -346,10 +346,13 @@ const blockchainStatus = ref<{
   chaincode?: string
   peer?: string
   message?: string
+  gateway_msp_id?: string
+  gateway_endpoint?: string
+  gateway_tls_enabled?: boolean
 }>({
   mode: 'mock',
   connected: false,
-  latest_block: 100,
+  latest_block: 0,
   network: 'medicalchannel',
   chaincode: 'medical_contract'
 })
@@ -366,6 +369,9 @@ async function fetchBlockchainStatus() {
 }
 
 import { resolveTopologyNodeInfo } from '@/utils/clinicalSafetyHelpers'
+import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
+
+const hospitalStore = useHospitalDirectoryStore()
 
 const activeMgmtTab = ref<'hospitals' | 'departments' | 'topology'>('hospitals')
 
@@ -389,6 +395,7 @@ async function fetchHospitals() {
     const res: any = await listHospitalsApi()
     if (res.code === 200) {
       hospitals.value = Array.isArray(res.data) ? res.data : []
+      hospitalStore.setFromList(hospitals.value)
     }
   } catch (err: any) {
     if (!isErrorToastShown(err)) {
@@ -502,6 +509,7 @@ async function toggleHospitalStatus(row: Hospital) {
     if (res.code === 200) {
       ElMessage.success(`机构已成功${actionText}接入服务`)
       row.status = targetStatus
+      hospitalStore.setFromList(hospitals.value)
     } else {
       ElMessage.error(res?.message || `${actionText}机构状态失败`)
     }

@@ -48,11 +48,14 @@ redis:
   db: 0
 
 # AI 跨期病历关联辅助诊断与临床大模型接入配置
-# 支持接入任意 OpenAI 兼容大模型 API (如 DeepSeek, GPT-4o, Qwen, GLM 等)
+# 默认按 DeepSeek 官方 OpenAI 兼容协议配置 (https://api-docs.deepseek.com/zh-cn/)
+# api_key 一律留空，由根目录 .env 中 AI_API_KEY / DEEPSEEK_API_KEY 注入，切勿提交真实密钥
 # 当 api_key 留空时，系统自动无缝启用内置高精度医疗知识时空演变推理引擎
 ai:
   enabled: true
-  api_url: "" # 填入您的 AI API 端点 (例如: https://api.deepseek.com/v1 或 https://api.openai.com/v1)
-  api_key: "" # 填入您的 API Key (例如: sk-xxxxxxxxxxxx)
-  model: "deepseek-chat" # 模型名称 (如: deepseek-chat, gpt-4o, qwen-turbo)
+  api_url: "https://api.deepseek.com" # DeepSeek OpenAI 兼容 Base URL (端点自动拼接 /chat/completions)
+  api_key: "" # 由 .env 中 AI_API_KEY 或 DEEPSEEK_API_KEY 注入
+  model: "deepseek-flash" # DeepSeek 官方模型: deepseek-flash (DeepSeek-V4.1-Flash-1214) 或 deepseek-v4-pro
   temperature: 0.2
+  thinking: "enabled" # 思考模式开关: enabled 或 disabled
+  reasoning_effort: "high" # 思考强度: none / low / high / max

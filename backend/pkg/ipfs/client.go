@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,6 +70,18 @@ func writeFileAtomic(targetPath string, data []byte) error {
 		_ = err // Windows 上部分文件系统忽略 chmod，继续尝试重命名
 	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
+		// Windows 上目标文件已存在时 os.Rename 会失败；内容寻址下内容一致直接复用并清理临时文件，否则先删再重命名
+		if existing, rErr := os.ReadFile(targetPath); rErr == nil {
+			if bytes.Equal(existing, data) {
+				return nil
+			}
+			_ = os.Remove(targetPath)
+			if err2 := os.Rename(tmpPath, targetPath); err2 != nil {
+				return err2
+			}
+			success = true
+			return nil
+		}
 		return err
 	}
 	success = true
@@ -105,22 +118,32 @@ type IPFSService interface {
 	// Delete 清理已写入但后续步骤失败的孤儿密文（DB 事务回滚时调用）。
 	// 尽力而为语义：失败不阻断主流程，由调用方记日志。
 	Delete(cid string) error
+	// Status 实时探测当前 IPFS 适配器模式与节点连通性（live 模式带短 TTL 缓存）
+	Status() (mode string, connected bool, message string)
 }
 
 // KuboLiveClient 通过 Kubo HTTP API 连接真实 Docker 容器或守护节点的实现
 type KuboLiveClient struct {
-	apiURL     string
-	storageDir string
-	strictLive bool
-	client     *http.Client
-	fallback   *LocalMockIPFSClient
-	mu         sync.RWMutex
+	apiURL          string
+	storageDir      string
+	strictLive      bool
+	client          *http.Client
+	probeClient     *http.Client
+	fallback        *LocalMockIPFSClient
+	statusMu        sync.Mutex
+	statusCheckedAt time.Time
+	cachedConnected bool
+	cachedMessage   string
 }
 
 type ipfsAddResponse struct {
 	Name string `json:"Name"`
 	Hash string `json:"Hash"`
 	Size string `json:"Size"`
+}
+
+type ipfsIDResponse struct {
+	ID string `json:"ID"`
 }
 
 func NewKuboLiveClient(apiURL, storageDir string) *KuboLiveClient {
@@ -132,12 +155,22 @@ func NewKuboLiveClient(apiURL, storageDir string) *KuboLiveClient {
 // 绝不降级生成真实节点无法寻址的离线 CID 上链。
 func NewKuboLiveClientWithStrict(apiURL, storageDir string, strictLive bool) *KuboLiveClient {
 	_ = os.MkdirAll(storageDir, 0755)
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: 15 * time.Second,
+		MaxIdleConns:          16,
+		IdleConnTimeout:       60 * time.Second,
+	}
 	return &KuboLiveClient{
-		apiURL:     apiURL,
-		storageDir: storageDir,
-		strictLive: strictLive,
-		client:     &http.Client{Timeout: 5 * time.Second},
-		fallback:   NewLocalMockIPFSClient(storageDir),
+		apiURL:      apiURL,
+		storageDir:  storageDir,
+		strictLive:  strictLive,
+		client:      &http.Client{Timeout: 90 * time.Second, Transport: transport},
+		probeClient: &http.Client{Timeout: 1500 * time.Millisecond},
+		fallback:    NewLocalMockIPFSClient(storageDir),
 	}
 }
 
@@ -152,11 +185,12 @@ func (c *KuboLiveClient) Add(cipherBytes []byte) (string, error) {
 	fw, err := w.CreateFormFile("file", "encrypted_record.bin")
 	var lastErr error
 	if err == nil {
-		_, _ = fw.Write(cipherBytes)
-		_ = w.Close()
-
-		req, reqErr := http.NewRequest("POST", c.apiURL+"/api/v0/add", &b)
-		if reqErr == nil {
+		if _, wErr := fw.Write(cipherBytes); wErr != nil {
+			_ = w.Close()
+			lastErr = fmt.Errorf("写入 Kubo multipart 数据流失败: %w", wErr)
+		} else if cErr := w.Close(); cErr != nil {
+			lastErr = fmt.Errorf("关闭 Kubo multipart 写入器失败: %w", cErr)
+		} else if req, reqErr := http.NewRequest("POST", c.apiURL+"/api/v0/add", &b); reqErr == nil {
 			req.Header.Set("Content-Type", w.FormDataContentType())
 			resp, doErr := c.client.Do(req)
 			if doErr == nil {
@@ -269,10 +303,62 @@ func (c *KuboLiveClient) Delete(cid string) error {
 	}
 	// 尽力 unpin，失败不影响主流程（Kubo 不可达时忽略）
 	pinURL := fmt.Sprintf("%s/api/v0/pin/rm?arg=%s", c.apiURL, url.QueryEscape(cid))
-	if resp, err := c.client.Post(pinURL, "", nil); err == nil {
+	if resp, err := c.probeClient.Post(pinURL, "", nil); err == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}
 	return nil
+}
+
+const ipfsStatusCacheTTL = 5 * time.Second
+
+// Status 探测真实 Kubo 节点 /api/v0/id 健康状态（5 秒 TTL 缓存，防止高频轮询阻塞）。
+func (c *KuboLiveClient) Status() (string, bool, string) {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+
+	if !c.statusCheckedAt.IsZero() && time.Since(c.statusCheckedAt) < ipfsStatusCacheTTL {
+		return "live", c.cachedConnected, c.cachedMessage
+	}
+
+	probe := c.probeClient
+	if probe == nil {
+		probe = &http.Client{Timeout: 1500 * time.Millisecond}
+	}
+
+	connected := false
+	message := "IPFS Kubo 节点离线（当前已启用本地密文降级存储）"
+	if c.strictLive {
+		message = "IPFS Kubo 节点离线（严格实网模式，上传将被阻断）"
+	}
+
+	reqURL := strings.TrimRight(c.apiURL, "/") + "/api/v0/id"
+	req, err := http.NewRequest(http.MethodPost, reqURL, nil)
+	if err == nil {
+		resp, doErr := probe.Do(req)
+		if doErr == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				connected = true
+				message = "IPFS Kubo 实网节点在线"
+				if bodyBytes, readErr := readLimitedBody(resp.Body, 64<<10); readErr == nil {
+					var idResp ipfsIDResponse
+					if jErr := json.Unmarshal(bodyBytes, &idResp); jErr == nil && idResp.ID != "" {
+						shortID := idResp.ID
+						if len(shortID) > 12 {
+							shortID = shortID[:8] + "..." + shortID[len(shortID)-4:]
+						}
+						message = fmt.Sprintf("IPFS Kubo 实网节点在线 (Peer: %s)", shortID)
+					}
+				}
+			}
+		}
+	}
+
+	c.statusCheckedAt = time.Now()
+	c.cachedConnected = connected
+	c.cachedMessage = message
+	return "live", connected, message
 }
 
 // LocalMockIPFSClient 本地降级 Mock 实现 (对密文计算标准 CIDv1 bafkrei... 并写入本地磁盘)
@@ -357,6 +443,15 @@ func (m *LocalMockIPFSClient) Delete(cid string) error {
 		return fmt.Errorf("清理本地模拟 IPFS 文件失败: %w", err)
 	}
 	return nil
+}
+
+// Status 检查本地模拟 IPFS 密文目录是否可用。
+func (m *LocalMockIPFSClient) Status() (string, bool, string) {
+	info, err := os.Stat(m.storageDir)
+	if err == nil && info.IsDir() {
+		return "mock", true, "本地模拟 IPFS 密文目录就绪（非实网 Kubo 节点）"
+	}
+	return "mock", false, "本地模拟 IPFS 存储目录不可用"
 }
 
 // CreateIPFSService 工厂函数

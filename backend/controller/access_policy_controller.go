@@ -115,6 +115,8 @@ func respondAccessPolicyError(c *gin.Context, err error) {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 	case errors.Is(err, service.ErrDoctorNotFound):
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
+	case errors.Is(err, service.ErrTargetHospitalDisabled), errors.Is(err, service.ErrTargetDoctorIneligible):
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 	case errors.Is(err, service.ErrUnsupportedPolicyType):
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "不支持的策略类型，支持 ALL_DOCTORS、HOSPITAL、DOCTOR 或 PRIVATE"})
 	case errors.Is(err, service.ErrAuthDaysExceeded):

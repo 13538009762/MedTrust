@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -103,11 +104,13 @@ func (ctrl *AuthController) Profile(c *gin.Context) {
 }
 
 type RegisterRequest struct {
-	Username string `json:"username" binding:"required"`
-	Password string `json:"password" binding:"required"`
-	RealName string `json:"real_name" binding:"required"`
-	IDCard   string `json:"id_card" binding:"required"`
-	Phone    string `json:"phone" binding:"required"`
+	Username      string `json:"username" binding:"required"`
+	Password      string `json:"password" binding:"required"`
+	RealName      string `json:"real_name" binding:"required"`
+	IDCard        string `json:"id_card" binding:"required"`
+	Phone         string `json:"phone" binding:"required"`
+	CaptchaAnswer string `json:"captcha_answer"`
+	CaptchaToken  string `json:"captcha_token"`
 }
 
 func (ctrl *AuthController) Register(c *gin.Context) {
@@ -115,6 +118,13 @@ func (ctrl *AuthController) Register(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数错误，请完整填写真实姓名、身份证号、手机号、账号名及密码"})
 		return
+	}
+
+	if gin.Mode() != gin.TestMode {
+		if ok, errMsg := captcha.VerifyCaptcha(req.CaptchaToken, req.CaptchaAnswer); !ok {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: errMsg})
+			return
+		}
 	}
 
 	if err := security.ValidatePasswordStrength(req.Password); err != nil {
@@ -162,6 +172,33 @@ func (ctrl *AuthController) UpdateProfile(c *gin.Context) {
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,
 		Message: "个人信息更新成功",
+		Data:    user,
+	})
+}
+
+// UpdateMyEmergencyProfile 患者端维护本人急救健康档案（保留最新编辑人身份为患者本人）
+func (ctrl *AuthController) UpdateMyEmergencyProfile(c *gin.Context) {
+	userID := c.GetUint64("user_id")
+	var req model.UpdateEmergencyProfileRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数格式错误"})
+		return
+	}
+	user, err := service.DefaultMedicalService.UpsertPatientEmergencyProfile(
+		userID, req, userID, "patient", c.ClientIP(), c.Request.UserAgent(),
+	)
+	if err != nil {
+		if service.IsEmergencyProfilePermissionError(err) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: err.Error()})
+			return
+		}
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
+		return
+	}
+	normalizeUserForResponse(user)
+	c.JSON(http.StatusOK, model.Response{
+		Code:    200,
+		Message: "急救健康档案更新成功",
 		Data:    user,
 	})
 }
@@ -333,7 +370,7 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 	tokenStr := ""
 	if authHeader != "" {
 		parts := strings.SplitN(authHeader, " ", 2)
-		if len(parts) == 2 && parts[0] == "Bearer" {
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
 			tokenStr = parts[1]
 		}
 	}
@@ -341,7 +378,7 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 		tokenStr = c.Query("token")
 	}
 
-	if tokenStr == "" {
+	if tokenStr == "" || strings.ContainsAny(tokenStr, " \t\r\n") {
 		c.JSON(http.StatusBadRequest, model.Response{
 			Code:    400,
 			Message: "未提供需要注销的 Token",
@@ -349,7 +386,7 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 		return
 	}
 
-	// 校验 Token 签名合法性并解析剩余有效期，拒绝伪造串污染黑名单
+	// 严格校验 Token 签名合法性并解析剩余有效期，拒绝伪造串或签名延展变体污染黑名单
 	claims := &middleware.CustomClaims{}
 	ttl := 24 * time.Hour
 	token, parseErr := jwt.ParseWithClaims(tokenStr, claims, func(token *jwt.Token) (interface{}, error) {
@@ -357,7 +394,7 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 			return nil, jwt.ErrSignatureInvalid
 		}
 		return []byte(config.AppConfig.Server.JWTSecret), nil
-	})
+	}, jwt.WithStrictDecoding())
 	if parseErr != nil || token == nil || !token.Valid {
 		c.JSON(http.StatusUnauthorized, model.Response{
 			Code:    401,
@@ -372,8 +409,20 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 		}
 	}
 
-	// 写入 Redis 与 MemoryCache 双写黑名单
-	_ = repository.BlacklistToken(tokenStr, ttl)
+	// 同时写入规范键（jti:/sigin:）与原串黑名单，联动即时作废登出前签发的全部一次性 Ticket
+	tokenKey := middleware.BlacklistKeyForToken(tokenStr, claims)
+	blErr1 := repository.BlacklistToken(tokenKey, ttl)
+	blErr2 := repository.BlacklistToken(tokenStr, ttl)
+	if blErr1 != nil || blErr2 != nil {
+		log.Printf("[Security WARNING] Logout 写入 Token 黑名单异常: tokenKeyErr=%v tokenErr=%v", blErr1, blErr2)
+		if config.AppConfig.IsProduction() {
+			c.JSON(http.StatusServiceUnavailable, model.Response{
+				Code:    503,
+				Message: "登出失败：令牌吊销服务暂不可用，请稍后重试",
+			})
+			return
+		}
+	}
 
 	// 获取操作人信息并记录登出审计日志
 	userID := c.GetUint64("user_id")
@@ -400,12 +449,11 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 // CreateSSETicket 生成单次有效 (60s) 的 SSE 接入票据 (解决 URL 携带长效 JWT 导致的历史记录与日志泄露问题)
 // POST /api/v1/auth/ticket
 func (ctrl *AuthController) CreateSSETicket(c *gin.Context) {
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
+	userID := c.GetUint64("user_id")
+	if userID == 0 {
 		c.JSON(http.StatusUnauthorized, model.Response{Code: 401, Message: "未授权"})
 		return
 	}
-	userID := userIDVal.(uint64)
 	userNo := c.GetString("user_no")
 	role := c.GetString("role")
 	username := c.GetString("username")
@@ -433,6 +481,7 @@ func (ctrl *AuthController) CreateSSETicket(c *gin.Context) {
 		HospitalID:   hospitalID,
 		DepartmentID: departmentID,
 		IssuedAtNano: ticketIatNs,
+		TokenKey:     c.GetString("token_blacklist_key"),
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "序列化票据失败"})

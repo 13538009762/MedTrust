@@ -239,6 +239,7 @@ import { ElMessage } from 'element-plus'
 import axios from 'axios'
 import { diagnosticAssistApi } from '../api'
 import { isErrorToastShown, extractApiErrorMessage } from '@/utils/passwordPolicy'
+import { copyTextToClipboard } from '@/utils/hashFormatters'
 import SoapSummaryPanel from './ai-diagnostic/SoapSummaryPanel.vue'
 import HiddenCluesPanel from './ai-diagnostic/HiddenCluesPanel.vue'
 import ContradictionPanel from './ai-diagnostic/ContradictionPanel.vue'
@@ -440,8 +441,12 @@ function adoptAllToRecord() {
 
 function copyPrompt() {
   if (!diagnosticResult.value?.raw_prompt) return
-  navigator.clipboard.writeText(diagnosticResult.value.raw_prompt).then(() => {
-    ElMessage.success('已复制 AI 临床推理完整提示词到剪贴板')
+  void copyTextToClipboard(diagnosticResult.value.raw_prompt).then((ok) => {
+    if (ok) {
+      ElMessage.success('已复制 AI 临床推理完整提示词到剪贴板')
+    } else {
+      ElMessage.warning('当前浏览器不支持自动复制，请手动选择复制')
+    }
   })
 }
 </script>

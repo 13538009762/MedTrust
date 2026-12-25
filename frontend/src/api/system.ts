@@ -56,8 +56,9 @@ export function updateHospitalStatusApi(id: number, status: number | string): Pr
 }
 
 export function listDepartmentsApi(hospitalId?: number): Promise<ApiEnvelope<Department[]>> {
-  const url = hospitalId ? `/system/departments?hospital_id=${hospitalId}` : '/system/departments'
-  return client.get(url)
+  return client.get('/system/departments', {
+    params: hospitalId ? { hospital_id: hospitalId } : undefined,
+  })
 }
 
 export function createDepartmentApi(data: CreateDepartmentReq): Promise<ApiEnvelope<Department>> {
@@ -108,8 +109,9 @@ export function updateUserStatusApi(id: number, status: string): Promise<ApiEnve
 }
 
 export function listDoctorsApi(hospitalId?: number): Promise<ApiEnvelope<User[]>> {
-  const url = hospitalId ? `/system/doctors?hospital_id=${hospitalId}` : '/system/doctors'
-  return client.get(url)
+  return client.get('/system/doctors', {
+    params: hospitalId ? { hospital_id: hospitalId } : undefined,
+  })
 }
 
 export interface ListAccountRequestsParams {

@@ -3,6 +3,7 @@ package blockchain
 import (
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -48,13 +49,19 @@ type ChainRecord struct {
 
 // BlockchainStatusDTO 区块链底层引擎运行状态
 type BlockchainStatusDTO struct {
-	Mode        string `json:"mode"`
-	Connected   bool   `json:"connected"`
-	Network     string `json:"network,omitempty"`
-	Chaincode   string `json:"chaincode,omitempty"`
-	Peer        string `json:"peer,omitempty"`
-	LatestBlock uint64 `json:"latest_block"`
-	Message     string `json:"message,omitempty"`
+	Mode              string `json:"mode"`
+	Connected         bool   `json:"connected"`
+	Network           string `json:"network,omitempty"`
+	Chaincode         string `json:"chaincode,omitempty"`
+	Peer              string `json:"peer,omitempty"`
+	LatestBlock       uint64 `json:"latest_block"`
+	Message           string `json:"message,omitempty"`
+	IPFSMode          string `json:"ipfs_mode,omitempty"`
+	IPFSConnected     *bool  `json:"ipfs_connected,omitempty"`
+	IPFSMessage       string `json:"ipfs_message,omitempty"`
+	GatewayMSPID      string `json:"gateway_msp_id,omitempty"`
+	GatewayEndpoint   string `json:"gateway_endpoint,omitempty"`
+	GatewayTLSEnabled *bool  `json:"gateway_tls_enabled,omitempty"`
 }
 
 // AuditLog 链上审计结构
@@ -89,8 +96,25 @@ type BlockchainService interface {
 // DefaultService 全局单例区块链服务实例
 var DefaultService BlockchainService
 
-// TxRecorder 交易落库钩子函数 (支持链上链下双重校验与区块链交易存证表记录)
-var TxRecorder func(businessType, businessID, txID string, blockNo uint64, channelName, chaincodeName, status string)
+// TxRecorder 交易落库钩子函数 (支持链上链下双重校验与区块链交易存证表记录；并发环境推荐使用 SetTxRecorder)
+var (
+	txRecorderMu sync.RWMutex
+	TxRecorder   func(businessType, businessID, txID string, blockNo uint64, channelName, chaincodeName, status string)
+)
+
+// SetTxRecorder 并发安全地注册区块链交易落库钩子函数
+func SetTxRecorder(fn func(businessType, businessID, txID string, blockNo uint64, channelName, chaincodeName, status string)) {
+	txRecorderMu.Lock()
+	TxRecorder = fn
+	txRecorderMu.Unlock()
+}
+
+func getTxRecorder() func(businessType, businessID, txID string, blockNo uint64, channelName, chaincodeName, status string) {
+	txRecorderMu.RLock()
+	fn := TxRecorder
+	txRecorderMu.RUnlock()
+	return fn
+}
 
 // MedicalAssetPayload 链上医疗数据存证负载
 type MedicalAssetPayload struct {

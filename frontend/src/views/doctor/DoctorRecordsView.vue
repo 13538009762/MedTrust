@@ -182,6 +182,7 @@ import { View, Download, ArrowLeft, CopyDocument, WarningFilled } from '@element
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '../../stores/auth'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
+import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
 import AiDiagnosticDialog from '../../components/AiDiagnosticDialog.vue'
 import RecordIntegrityDialog from '../../components/RecordIntegrityDialog.vue'
 import InfectionSafetyAlert from '../../components/InfectionSafetyAlert.vue'
@@ -213,6 +214,7 @@ const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
 const workspaceTabs = useWorkspaceTabsStore()
+const hospitalStore = useHospitalDirectoryStore()
 const DOCTOR_RECORDS_ROUTE_KEY = '/doctor/records'
 const openedDetailSnapshots = new Map<string, MedicalRecordRow>()
 const openedFinalSnapshots = new Map<string, MedicalRecordRow>()
@@ -336,10 +338,7 @@ function maskID(idCard?: string) {
 }
 
 function formatHospName(hId?: number) {
-  if (hId === 1) return '第一人民医院'
-  if (hId === 2) return '省立中心医院'
-  if (hId === 3) return '协和医学中心'
-  return '医疗中心'
+  return hospitalStore.resolveName(hId)
 }
 
 // ── 跨院跳转 ──
@@ -481,6 +480,7 @@ onMounted(() => {
   })
   fetchRecords()
   fetchPatients()
+  void hospitalStore.ensureLoaded()
   updateDraftState()
 
   if (route.query.restore_encounter === '1') {

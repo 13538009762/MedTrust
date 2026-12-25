@@ -38,6 +38,12 @@ export interface BlockchainStatus {
   peer?: string
   latest_block: number
   message?: string
+  ipfs_mode?: 'live' | 'mock' | string
+  ipfs_connected?: boolean
+  ipfs_message?: string
+  gateway_msp_id?: string
+  gateway_endpoint?: string
+  gateway_tls_enabled?: boolean
 }
 
 export interface HospStat {

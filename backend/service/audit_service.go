@@ -9,6 +9,7 @@ import (
 	stdlog "log"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/blockchain"
@@ -29,6 +30,13 @@ var (
 	auditWorkersClosed bool
 )
 
+func truncateAuditField(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	return string([]rune(s)[:maxRunes])
+}
+
 func runAuditChainJobSafe(job auditChainJob) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -39,7 +47,7 @@ func runAuditChainJobSafe(job auditChainJob) {
 		return
 	}
 	txID, _, cErr := CommitAssetWithCompensation("AUDIT", job.logID, job.payload)
-	if txID != "" {
+	if txID != "" && job.logRecordID > 0 {
 		_ = repository.DefaultAuditRepository.UpdateFabricTxID(job.logRecordID, txID)
 	} else if cErr != nil {
 		stdlog.Printf("[AuditChain] ⚠️ 审计存证上链失败，已入补偿队列 log_id=%s err=%v", job.logID, cErr)
@@ -66,6 +74,22 @@ func ensureAuditChainWorkers() {
 	})
 }
 
+func drainRemainingAuditJobsToConsistency(ch <-chan auditChainJob, reason string) int {
+	drained := 0
+	for {
+		select {
+		case job, ok := <-ch:
+			if !ok {
+				return drained
+			}
+			enqueueAuditConsistencyFallback(job.logID, job.payload, reason)
+			drained++
+		default:
+			return drained
+		}
+	}
+}
+
 // ShutdownAuditWorkers 在优雅停机阶段关闭队列通道并等待在途异步审计存证工作协程排空
 func ShutdownAuditWorkers(ctx context.Context) {
 	auditQueueMu.Lock()
@@ -88,7 +112,8 @@ func ShutdownAuditWorkers(ctx context.Context) {
 	select {
 	case <-done:
 	case <-ctx.Done():
-		stdlog.Printf("[AuditChain] ⚠️ 停机等待超时，部分未排空审计日志已留存数据库待补偿对账")
+		drained := drainRemainingAuditJobsToConsistency(auditChainQueue, "服务停机排空超时，未提交审计任务转存补偿队列")
+		stdlog.Printf("[AuditChain] ⚠️ 停机等待超时，已将 %d 条未排空审计任务转存 consistency_tasks 补偿队列", drained)
 	}
 }
 
@@ -154,6 +179,16 @@ func (s *AuditService) LogDetailed(entry AuditEntry) {
 		entry.RiskLevel = "LOW"
 	}
 
+	entry.OperationType = truncateAuditField(entry.OperationType, 50)
+	entry.TargetType = truncateAuditField(entry.TargetType, 50)
+	entry.TargetID = truncateAuditField(entry.TargetID, 64)
+	entry.Result = truncateAuditField(entry.Result, 32)
+	entry.RiskLevel = truncateAuditField(entry.RiskLevel, 20)
+	entry.Source = truncateAuditField(entry.Source, 30)
+	entry.Reason = truncateAuditField(entry.Reason, 255)
+	entry.IPAddress = truncateAuditField(entry.IPAddress, 50)
+	entry.UserAgent = truncateAuditField(entry.UserAgent, 255)
+
 	log := model.AuditLog{
 		LogID:         logID,
 		UserID:        entry.UserID,
@@ -170,7 +205,9 @@ func (s *AuditService) LogDetailed(entry AuditEntry) {
 		UserAgent:     entry.UserAgent,
 		CreatedAt:     time.Now(),
 	}
-	_ = repository.DefaultAuditRepository.Create(&log)
+	if err := repository.DefaultAuditRepository.Create(&log); err != nil {
+		stdlog.Printf("[Audit] ⚠️ 审计日志落库失败 log_id=%s op=%s err=%v", logID, log.OperationType, err)
+	}
 
 	// 区块链存证通过有界工作池异步推进并回填 fabric_tx_id（杜绝高并发下 goroutine 无限膨胀）
 	if blockchain.DefaultService != nil {

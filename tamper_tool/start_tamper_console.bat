@@ -13,7 +13,7 @@ echo.
 echo 正在启动攻防控制台后端服务...
 
 cd /d "%~dp0"
-start "" "http://127.0.0.1:8090"
+start /b "" cmd /c "timeout /t 2 /nobreak >nul && start \"\" \"http://127.0.0.1:8090\""
 python server.py
 
 pause

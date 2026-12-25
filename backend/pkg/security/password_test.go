@@ -34,6 +34,8 @@ func TestValidatePasswordStrength_Invalid(t *testing.T) {
 		{"abcdefgh１２", "全角数字不可充当ASCII数字"},
 		{strings.Repeat("a1", 36) + "x", "超过72字节限制(防Bcrypt截断)"},
 		{"Ab1" + strings.Repeat("中", 24), "多字节UTF-8总字节超过72字节"},
+		{" MedTrust2026", "前导空格应被拒绝"},
+		{"MedTrust2026 ", "尾随空格应被拒绝"},
 	}
 
 	for _, tc := range testCases {

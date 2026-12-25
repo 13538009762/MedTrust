@@ -32,18 +32,36 @@ func SecurityHeadersMiddleware() gin.HandlerFunc {
 		}
 
 		// 7. 内容安全策略 (CSP)
-		// 适配 ECharts 动态渲染、Canvas、Blob 附件预览与本地 SSE/WebSocket 调试连接
-		cspPolicy := strings.Join([]string{
-			"default-src 'self'",
-			"script-src 'self' 'unsafe-eval' 'unsafe-inline'",
-			"style-src 'self' 'unsafe-inline'",
-			"img-src 'self' data: blob:",
-			"font-src 'self' data:",
-			"connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*",
-			"object-src 'self' blob:",
-			"frame-src 'self' blob:",
-			"report-uri /api/v1/csp-report",
-		}, "; ")
+		// 生产模式使用严格白名单（移除 'unsafe-eval'、script 'unsafe-inline' 与本地通配地址）；
+		// 演示/开发模式保留本地 SSE/WebSocket 与调试放行策略
+		var cspPolicy string
+		if config.AppConfig.IsProduction() {
+			cspPolicy = strings.Join([]string{
+				"default-src 'self'",
+				"script-src 'self'",
+				"style-src 'self' 'unsafe-inline'",
+				"img-src 'self' data: blob:",
+				"font-src 'self' data:",
+				"connect-src 'self'",
+				"frame-ancestors 'self'",
+				"object-src 'self' blob:",
+				"frame-src 'self' blob:",
+				"base-uri 'self'",
+				"report-uri /api/v1/csp-report",
+			}, "; ")
+		} else {
+			cspPolicy = strings.Join([]string{
+				"default-src 'self'",
+				"script-src 'self' 'unsafe-eval' 'unsafe-inline'",
+				"style-src 'self' 'unsafe-inline'",
+				"img-src 'self' data: blob:",
+				"font-src 'self' data:",
+				"connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*",
+				"object-src 'self' blob:",
+				"frame-src 'self' blob:",
+				"report-uri /api/v1/csp-report",
+			}, "; ")
+		}
 
 		// 生产模式默认启用强阻断 Content-Security-Policy（除非显式设置 CSP_ENFORCE=false）；
 		// 演示/开发模式默认 Content-Security-Policy-Report-Only，支持通过 CSP_ENFORCE=true 切为强阻断

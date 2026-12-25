@@ -1,6 +1,9 @@
 package middleware
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -15,7 +18,7 @@ import (
 	"medtrust-backend/repository"
 )
 
-// TicketPayload 一次性接入票据序列化载荷（JSON 结构化存储，杜绝分隔符注入，含签发时间戳支持改密即时吊销）
+// TicketPayload 一次性接入票据序列化载荷（JSON 结构化存储，杜绝分隔符注入，含签发时间戳与会话黑名单键支持改密/登出即时吊销）
 type TicketPayload struct {
 	UserID       uint64 `json:"user_id"`
 	UserNo       string `json:"user_no"`
@@ -24,6 +27,22 @@ type TicketPayload struct {
 	HospitalID   uint64 `json:"hospital_id"`
 	DepartmentID uint64 `json:"department_id"`
 	IssuedAtNano int64  `json:"iat_ns,omitempty"`
+	TokenKey     string `json:"token_key,omitempty"`
+}
+
+// BlacklistKeyForToken 生成抗 Base64URL 签名延展性的规范 JWT 黑名单键。
+// 优先采用 jti；兼容无 jti 存量令牌时使用 header.payload 的 SHA-256 摘要，杜绝改写签名末位未用比特绕过登出黑名单。
+func BlacklistKeyForToken(tokenStr string, claims *CustomClaims) string {
+	if claims != nil && strings.TrimSpace(claims.ID) != "" {
+		return "jti:" + strings.TrimSpace(claims.ID)
+	}
+	parts := strings.Split(tokenStr, ".")
+	if len(parts) == 3 && parts[0] != "" && parts[1] != "" {
+		sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+		return "sigin:" + hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256([]byte(tokenStr))
+	return "raw:" + hex.EncodeToString(sum[:])
 }
 
 var (
@@ -142,7 +161,15 @@ func GenerateToken(u *model.User) (string, error) {
 	if u != nil && u.PasswordChangedAtNs > iatNs {
 		iatNs = u.PasswordChangedAtNs
 	}
-	expire := now.Add(time.Duration(config.AppConfig.Server.JWTExpireHours) * time.Hour)
+	jtiBytes := make([]byte, 16)
+	_, _ = rand.Read(jtiBytes)
+	jti := hex.EncodeToString(jtiBytes)
+
+	expireHours := config.AppConfig.Server.JWTExpireHours
+	if expireHours <= 0 {
+		expireHours = 24
+	}
+	expire := now.Add(time.Duration(expireHours) * time.Hour)
 	claims := CustomClaims{
 		UserID:        u.ID,
 		UserNo:        u.UserNo,
@@ -153,6 +180,7 @@ func GenerateToken(u *model.User) (string, error) {
 		MustChangePwd: u.MustChangePwd,
 		IssuedAtNano:  iatNs,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        jti,
 			ExpiresAt: jwt.NewNumericDate(expire),
 			IssuedAt:  jwt.NewNumericDate(now),
 			Subject:   u.Username,
@@ -176,6 +204,14 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 			if data, ok := repository.ConsumeSSETicket(ticket); ok {
 				var tp TicketPayload
 				if err := json.Unmarshal([]byte(data), &tp); err == nil && tp.UserID > 0 && tp.Role != "" {
+					// 校验签发该票据的原会话是否已主动登出
+					if tp.TokenKey != "" && repository.IsTokenBlacklisted(tp.TokenKey) {
+						c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
+							Code:    401,
+							Message: "原会话已登出，接入票据已失效，请重新登录",
+						})
+						return
+					}
 					// 校验改密/重置密码后的票据吊销（改密前签发的 Ticket 立即失效）
 					if isIssuedAtRevokedByPasswordChange(tp.UserID, tp.IssuedAtNano) {
 						c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
@@ -223,7 +259,7 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 
 		if authHeader != "" {
 			parts := strings.SplitN(authHeader, " ", 2)
-			if len(parts) == 2 && parts[0] == "Bearer" {
+			if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
 				tokenStr = parts[1]
 			} else {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
@@ -245,11 +281,18 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 					})
 					return
 				}
+				if !isTicketAllowedEndpoint(c.Request.Method, c.Request.URL.Path) {
+					c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
+						Code:    401,
+						Message: "安全拦截：URL 仅允许用于 GET 实时通知流与附件浏览/下载接口，请使用 Authorization: Bearer 标头传递令牌",
+					})
+					return
+				}
 				log.Printf("[Security WARNING (Demo Mode)] 检测到通过 URL 携带 JWT Token 访问 %s，建议升级为一次性 Ticket 鉴权", c.Request.URL.Path)
 			}
 		}
 
-		if tokenStr == "" {
+		if tokenStr == "" || strings.ContainsAny(tokenStr, " \t\r\n") {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
 				Code:    401,
 				Message: "未提供认证 Token，请先登录",
@@ -257,27 +300,29 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// 检查当前 Token 是否已被注销并加入黑名单 (Redis / MemoryCache 容灾黑名单)
-		if repository.IsTokenBlacklisted(tokenStr) {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
-				Code:    401,
-				Message: "身份令牌已登出失效，请重新登录",
-			})
-			return
-		}
-
+		// 先启用 jwt.WithStrictDecoding() 严格校验 Base64URL 与签名，阻断未用填充位改写及换行注入绕过黑名单
 		claims := &CustomClaims{}
 		token, err := jwt.ParseWithClaims(tokenStr, claims, func(token *jwt.Token) (interface{}, error) {
 			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 				return nil, jwt.ErrSignatureInvalid
 			}
 			return []byte(config.AppConfig.Server.JWTSecret), nil
-		})
+		}, jwt.WithStrictDecoding())
 
 		if err != nil || !token.Valid {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
 				Code:    401,
 				Message: "无效或已过期的身份令牌",
+			})
+			return
+		}
+
+		// 检查规范黑名单键（jti:/sigin:）与原串是否已被注销
+		tokenKey := BlacklistKeyForToken(tokenStr, claims)
+		if repository.IsTokenBlacklisted(tokenKey) || repository.IsTokenBlacklisted(tokenStr) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
+				Code:    401,
+				Message: "身份令牌已登出失效，请重新登录",
 			})
 			return
 		}
@@ -314,6 +359,7 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 		c.Set("role", claims.Role)
 		c.Set("hospital_id", claims.HospitalID)
 		c.Set("department_id", claims.DepartmentID)
+		c.Set("token_blacklist_key", tokenKey)
 		c.Next()
 	}
 }

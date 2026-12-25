@@ -336,7 +336,6 @@ defineExpose({
   height: 10px;
   border-radius: 50%;
   background-color: #dc2626;
-  will-change: transform, opacity;
   animation: pulse-dot 1.8s infinite ease-in-out;
   flex-shrink: 0;
 }
@@ -457,7 +456,6 @@ defineExpose({
   background-color: currentColor;
   margin-right: 2px;
   display: inline-block;
-  will-change: transform, opacity;
   animation: pulse-ring-anim 1.8s infinite ease-in-out;
   flex-shrink: 0;
 }

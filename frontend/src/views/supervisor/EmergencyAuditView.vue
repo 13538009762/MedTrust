@@ -223,6 +223,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { formatEmergencyReason } from '@/utils/tableDisplayHelpers'
+import { isErrorToastShown } from '@/utils/passwordPolicy'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DocumentChecked } from '@element-plus/icons-vue'
 import {
@@ -437,7 +438,9 @@ async function submitLiftRestriction() {
       loadDoctorList()
     }
   } catch (err: any) {
-    ElMessage.error(err?.message || '解除限制失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || '解除限制失败')
+    }
   } finally {
     lifting.value = false
   }

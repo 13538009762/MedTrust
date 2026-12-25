@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"medtrust-backend/middleware"
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/pkg/crypto"
 	"medtrust-backend/pkg/ipfs"
 	"medtrust-backend/pkg/pdf"
@@ -28,10 +29,12 @@ var DefaultMedicalController = &MedicalController{}
 
 func isCallerHospitalDisabled(userID, ctxHospID uint64) bool {
 	hospID := ctxHospID
-	if hospID == 0 && userID > 0 {
-		if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil && u != nil {
-			hospID = u.HospitalID
+	if userID > 0 {
+		u, err := repository.DefaultUserRepository.FindByID(userID)
+		if err != nil || u == nil || u.Status == "DISABLED" {
+			return true
 		}
+		hospID = u.HospitalID
 	}
 	if hospID == 0 {
 		return false
@@ -40,8 +43,20 @@ func isCallerHospitalDisabled(userID, ctxHospID uint64) bool {
 	return err != nil || hosp == nil || hosp.Status == 0
 }
 
+const maxMedicalUploadBytes = 50 << 20
+
+func extractDenyReason(decision *service.AccessDecision, err error) string {
+	if decision != nil && decision.Reason != "" {
+		return decision.Reason
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "访问权限核验未通过"
+}
+
 func (ctrl *MedicalController) Upload(c *gin.Context) {
-	const maxUploadBytes = 50 << 20
+	const maxUploadBytes = maxMedicalUploadBytes
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadBytes)
 	defer func() {
 		if c.Request.MultipartForm != nil {
@@ -164,10 +179,49 @@ func (ctrl *MedicalController) List(c *gin.Context) {
 	onlyCrossAccessed := c.Query("only_cross_accessed") == "true"
 	currentUserID := c.GetUint64("user_id")
 
-	if onlyCross && excludeHospitalID == 0 {
-		if doctor, err := repository.DefaultUserRepository.FindByID(currentUserID); err == nil {
-			excludeHospitalID = doctor.HospitalID
+	// 以实时 DB 身份为准（防 JWT 过期/转院/角色变更导致越权或错配医院）
+	role := c.GetString("role")
+	callerHospID := c.GetUint64("hospital_id")
+	var liveCaller *model.User
+	if currentUserID > 0 {
+		if u, uErr := repository.DefaultUserRepository.FindByID(currentUserID); uErr == nil && u != nil {
+			liveCaller = u
+			role = u.Role
+			callerHospID = u.HospitalID
+			if u.Status == "DISABLED" {
+				c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "账号已被停用，禁止调阅病历列表"})
+				return
+			}
+		} else {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "无法核验调用者实时身份，拒绝访问"})
+			return
 		}
+	}
+
+	if role == "admin" {
+		c.JSON(http.StatusForbidden, model.Response{
+			Code:    403,
+			Message: "权限拦截 (403 Forbidden): 系统管理权限与临床数据分离，管理员严禁查阅患者病历列表",
+		})
+		return
+	}
+	if role == "technician" || (liveCaller != nil && service.IsTechAccount(*liveCaller)) {
+		c.JSON(http.StatusForbidden, model.Response{
+			Code:    403,
+			Message: "权限拦截 (403 Forbidden): 医技角色职责隔离，禁止查阅患者临床病历列表",
+		})
+		return
+	}
+	if role == "doctor" && isCallerHospitalDisabled(currentUserID, callerHospID) {
+		c.JSON(http.StatusForbidden, model.Response{
+			Code:    403,
+			Message: "所属医疗机构已停用，暂停临床病历与患者目录调阅",
+		})
+		return
+	}
+
+	if onlyCross && excludeHospitalID == 0 && role == "doctor" {
+		excludeHospitalID = callerHospID
 	}
 	keyword := c.Query("keyword")
 	dataType := c.Query("data_type")
@@ -181,22 +235,6 @@ func (ctrl *MedicalController) List(c *gin.Context) {
 		pageSize = v
 	}
 
-	// 管理员严禁访问患者病历列表（管理权限与临床数据隔离）；患者仅限查询本人
-	role := c.GetString("role")
-	if role == "admin" {
-		c.JSON(http.StatusForbidden, model.Response{
-			Code:    403,
-			Message: "权限拦截 (403 Forbidden): 系统管理权限与临床数据分离，管理员严禁查阅患者病历列表",
-		})
-		return
-	}
-	if role == "doctor" && isCallerHospitalDisabled(currentUserID, c.GetUint64("hospital_id")) {
-		c.JSON(http.StatusForbidden, model.Response{
-			Code:    403,
-			Message: "所属医疗机构已停用，暂停临床病历与患者目录调阅",
-		})
-		return
-	}
 	if role == "patient" {
 		patientID = currentUserID
 	}
@@ -217,7 +255,7 @@ func (ctrl *MedicalController) List(c *gin.Context) {
 			OperationType: "LIST_RECORDS",
 			TargetType:    "RECORD",
 			TargetID:      targetStr,
-			HospitalID:    c.GetUint64("hospital_id"),
+			HospitalID:    callerHospID,
 			Result:        "ALLOWED",
 			RiskLevel:     "LOW",
 			Source:        "WEB",
@@ -235,21 +273,35 @@ func (ctrl *MedicalController) GetByID(c *gin.Context) {
 	currentUserID := c.GetUint64("user_id")
 	role := c.GetString("role")
 
-	rec, err := service.DefaultMedicalService.GetRecordByIDForCaller(id, currentUserID, role)
-	if err != nil {
+	// 1. 先读取轻量病历元数据（零 Fabric/IPFS 开销），严格执行「先鉴权、后验真解密」
+	recMeta, err := repository.DefaultMedicalRepository.FindRecordSimpleByID(id)
+	if err != nil || recMeta == nil {
 		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "记录不存在"})
 		return
 	}
 
-	// 1. 若当前用户角色为 admin/technician：直接返回 403 Forbidden（职责隔离，禁止查阅患者临床病历详情）
-	if role == "admin" {
+	effectiveRole := role
+	if currentUserID > 0 {
+		caller, uErr := repository.DefaultUserRepository.FindByID(currentUserID)
+		if uErr != nil || caller == nil || caller.Status == "DISABLED" {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "账号状态异常或已停用，禁止查阅病历详情"})
+			return
+		}
+		effectiveRole = caller.Role
+		if service.IsTechAccount(*caller) {
+			effectiveRole = "technician"
+		}
+	}
+
+	// 2. 若当前用户角色为 admin/technician：直接返回 403 Forbidden（职责隔离，禁止查阅患者临床病历详情）
+	if effectiveRole == "admin" {
 		c.JSON(http.StatusForbidden, model.Response{
 			Code:    403,
 			Message: "权限拦截 (403 Forbidden): 系统管理权限与临床数据分离，管理员严禁查阅患者病历详情",
 		})
 		return
 	}
-	if role == "technician" {
+	if effectiveRole == "technician" {
 		c.JSON(http.StatusForbidden, model.Response{
 			Code:    403,
 			Message: "权限拦截 (403 Forbidden): 医技角色职责隔离，禁止查阅患者临床病历详情",
@@ -257,8 +309,8 @@ func (ctrl *MedicalController) GetByID(c *gin.Context) {
 		return
 	}
 
-	// 2. 若当前用户角色为 patient：必须满足 record.PatientID == currentUserID，否则返回 403 Forbidden
-	if role == "patient" && rec.PatientID != currentUserID {
+	// 3. 若当前用户角色为 patient：必须满足 record.PatientID == currentUserID，否则返回 403 Forbidden
+	if effectiveRole == "patient" && recMeta.PatientID != currentUserID {
 		c.JSON(http.StatusForbidden, model.Response{
 			Code:    403,
 			Message: "权限拦截 (403 Forbidden): 水平越权拦截(IDOR)：禁止查阅非本人的就诊病历",
@@ -266,12 +318,12 @@ func (ctrl *MedicalController) GetByID(c *gin.Context) {
 		return
 	}
 
-	// 统一由 DefaultAccessEngine.Evaluate 鉴权并进行风险与合规控制 (RBAC + ABAC + 患者授权 + IDOR 防御)
+	// 4. 统一由 DefaultAccessEngine.Evaluate 鉴权（严格在调用 Fabric/IPFS 之前）
 	decision, err := service.DefaultAccessEngine.Evaluate(service.AccessRequest{
 		UserID:      currentUserID,
-		Role:        role,
-		PatientID:   rec.PatientID,
-		RecordID:    rec.ID,
+		Role:        effectiveRole,
+		PatientID:   recMeta.PatientID,
+		RecordID:    recMeta.ID,
 		Action:      "READ",
 		Purpose:     "DIAGNOSIS",
 		Source:      c.GetHeader("X-Source"),
@@ -279,20 +331,27 @@ func (ctrl *MedicalController) GetByID(c *gin.Context) {
 		UserAgent:   c.Request.UserAgent(),
 		IsEmergency: false,
 	})
-	if err != nil || !decision.Allowed {
+	if err != nil || decision == nil || !decision.Allowed {
 		c.JSON(http.StatusForbidden, model.Response{
 			Code:    403,
-			Message: fmt.Sprintf("调阅权限拦截 (403 Forbidden): %s", decision.Reason),
+			Message: fmt.Sprintf("调阅权限拦截 (403 Forbidden): %s", extractDenyReason(decision, err)),
 			Data:    decision,
 		})
 		return
 	}
 
-	if role == "patient" {
+	// 5. 鉴权通过后方执行详情组装、Fabric/IPFS 实时核验与传染病范围预警
+	rec, err := service.DefaultMedicalService.GetRecordByIDForCaller(id, currentUserID, effectiveRole)
+	if err != nil {
+		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "记录不存在"})
+		return
+	}
+
+	if effectiveRole == "patient" {
 		service.DefaultMedicalService.EnrichRecordSharingForPatient(rec, currentUserID)
-	} else if role == "doctor" {
+	} else if effectiveRole == "doctor" {
 		service.DefaultAccessEngine.RecordSuccessfulAccess(currentUserID, rec.PatientID)
-	} else if role == "supervisor" {
+	} else if effectiveRole == "supervisor" {
 		// 监管人员进行治理与审计核验，执行严格字段脱敏，分离治理权限与医疗数据查阅权限
 		rec.PatientIDCard = maskIDCard(rec.PatientIDCard)
 		rec.PatientPhone = maskPhone(rec.PatientPhone)
@@ -347,10 +406,10 @@ func (ctrl *MedicalController) Download(c *gin.Context) {
 		UserAgent:   c.Request.UserAgent(),
 		IsEmergency: false,
 	})
-	if err != nil || !decision.Allowed {
+	if err != nil || decision == nil || !decision.Allowed {
 		c.JSON(http.StatusForbidden, model.Response{
 			Code:    403,
-			Message: fmt.Sprintf("凭据下载拦截 (403 Forbidden): %s", decision.Reason),
+			Message: fmt.Sprintf("凭据下载拦截 (403 Forbidden): %s", extractDenyReason(decision, err)),
 			Data:    decision,
 		})
 		return
@@ -361,15 +420,35 @@ func (ctrl *MedicalController) Download(c *gin.Context) {
 
 // serveRecordAttestationPDF 执行病历防篡改核验并生成返回可信规范 PDF 凭据（供病历下载与附件兜底下载复用）
 func (ctrl *MedicalController) serveRecordAttestationPDF(c *gin.Context, currentUserID uint64, role string, rec model.MedicalRecord, recordAccess bool) {
-	// 导出带联盟链背书印章的红头 PDF 凭据前，必须强制执行区块链与 IPFS 防篡改验真，严禁为已篡改病历签发可信背书凭据
+	// 导出带联盟链背书印章的红头 PDF 凭据前，必须强制执行区块链与 IPFS 防篡改验真，严禁为已篡改或未完成验真病历签发可信背书凭据
 	if service.DefaultMedicalService != nil {
-		service.DefaultMedicalService.VerifyRecord(&rec)
+		detail := service.DefaultMedicalService.VerifyRecordDetailed(&rec)
 		if rec.IsTampered {
 			_ = repository.DefaultMedicalRepository.UpdateIntegrityStatus(rec.ID, "TAMPERED")
 			service.DefaultAuditService.Log(currentUserID, "TAMPER_BLOCKED_EXPORT", "RECORD", rec.RecordNo, rec.HospitalID, "INTERCEPTED", "HIGH", c.ClientIP())
 			c.JSON(http.StatusConflict, model.Response{
 				Code:    409,
 				Message: fmt.Sprintf("安全拦截：该病历未通过区块链防篡改完整性核验，禁止导出可信凭据 (%s)", rec.TamperReason),
+				Data:    rec,
+			})
+			return
+		}
+		if !rec.Verified {
+			bcOffline := blockchain.DefaultService == nil || !blockchain.DefaultService.GetBlockchainStatus().Connected
+			stage1Deferred := detail != nil && (detail.LocalFileHash == "KEK_MISMATCH" || detail.LocalFileHash == "IPFS_NODE_UNAVAILABLE")
+			if bcOffline || stage1Deferred {
+				service.DefaultAuditService.Log(currentUserID, "EXPORT_BLOCKED_UNAVAILABLE", "RECORD", rec.RecordNo, rec.HospitalID, "FAILED", "MEDIUM", c.ClientIP())
+				c.JSON(http.StatusServiceUnavailable, model.Response{
+					Code:    503,
+					Message: "链上存证网关/IPFS 存储暂不可用或主密钥处于轮转过渡期，暂无法签发带联盟链防伪背书印章的电子病历凭据（该病历未被判定为篡改）",
+					Data:    rec,
+				})
+				return
+			}
+			service.DefaultAuditService.Log(currentUserID, "EXPORT_BLOCKED_UNVERIFIED", "RECORD", rec.RecordNo, rec.HospitalID, "INTERCEPTED", "MEDIUM", c.ClientIP())
+			c.JSON(http.StatusConflict, model.Response{
+				Code:    409,
+				Message: "该病历尚未完成区块链分布式账本存证核验，禁止签发带联盟链防伪背书印章的电子病历凭据",
 				Data:    rec,
 			})
 			return
@@ -480,6 +559,85 @@ func (ctrl *MedicalController) ListPatients(c *gin.Context) {
 	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "查询成功", Data: patients})
 }
 
+// GetPatientEmergencyProfile 获取单个患者急救健康档案与最新编辑人信息
+func (ctrl *MedicalController) GetPatientEmergencyProfile(c *gin.Context) {
+	patientID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || patientID == 0 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的患者 ID"})
+		return
+	}
+	userID := c.GetUint64("user_id")
+	role := c.GetString("role")
+	if role == "doctor" && isCallerHospitalDisabled(userID, c.GetUint64("hospital_id")) {
+		c.JSON(http.StatusForbidden, model.Response{
+			Code:    403,
+			Message: "所属医疗机构已停用，暂停临床病历与患者目录调阅",
+		})
+		return
+	}
+	patient, svcErr := service.DefaultMedicalService.GetEnrichedPatientForCaller(patientID, userID, role)
+	if svcErr != nil {
+		if service.IsEmergencyProfilePermissionError(svcErr) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: svcErr.Error()})
+			return
+		}
+		if errors.Is(svcErr, service.ErrEmergencyProfileNotFound) {
+			c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: svcErr.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: svcErr.Error()})
+		return
+	}
+	if role == "doctor" {
+		patient.Phone = maskPhone(patient.Phone)
+		patient.IDCard = maskIDCard(patient.IDCard)
+	}
+	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "获取成功", Data: patient})
+}
+
+// UpdatePatientEmergencyProfile 医生端核验/补充更新患者急救健康档案（保留最新编辑人身份）
+func (ctrl *MedicalController) UpdatePatientEmergencyProfile(c *gin.Context) {
+	patientID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || patientID == 0 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的患者 ID"})
+		return
+	}
+	userID := c.GetUint64("user_id")
+	role := c.GetString("role")
+	if role == "doctor" && isCallerHospitalDisabled(userID, c.GetUint64("hospital_id")) {
+		c.JSON(http.StatusForbidden, model.Response{
+			Code:    403,
+			Message: "所属医疗机构已停用，暂停修改患者急救档案",
+		})
+		return
+	}
+	var req model.UpdateEmergencyProfileRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数格式错误"})
+		return
+	}
+	patient, svcErr := service.DefaultMedicalService.UpsertPatientEmergencyProfile(
+		patientID, req, userID, role, c.ClientIP(), c.Request.UserAgent(),
+	)
+	if svcErr != nil {
+		if service.IsEmergencyProfilePermissionError(svcErr) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: svcErr.Error()})
+			return
+		}
+		if errors.Is(svcErr, service.ErrEmergencyProfileNotFound) {
+			c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: svcErr.Error()})
+			return
+		}
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: svcErr.Error()})
+		return
+	}
+	if role == "doctor" {
+		patient.Phone = maskPhone(patient.Phone)
+		patient.IDCard = maskIDCard(patient.IDCard)
+	}
+	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "急救健康档案已保存并记录最新编辑人身份", Data: patient})
+}
+
 // CreateEncounterInitial 医生创建初诊记录与开具医技检查
 func (ctrl *MedicalController) CreateEncounterInitial(c *gin.Context) {
 	doctorID := c.GetUint64("user_id")
@@ -497,7 +655,7 @@ func (ctrl *MedicalController) CreateEncounterInitial(c *gin.Context) {
 
 	record, orders, err := service.DefaultMedicalService.CreateEncounterInitial(p)
 	if err != nil {
-		if errors.Is(err, service.ErrEncounterEmptyExamItems) {
+		if errors.Is(err, service.ErrEncounterEmptyExamItems) || errors.Is(err, service.ErrEncounterContradictoryParams) || errors.Is(err, service.ErrPatientNotFound) {
 			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 			return
 		}
@@ -509,9 +667,11 @@ func (ctrl *MedicalController) CreateEncounterInitial(c *gin.Context) {
 		return
 	}
 
-	msg := "初诊就诊记录创建成功，已联动生成医技检查单"
-	if p.DirectComplete || len(orders) == 0 {
+	msg := "初诊就诊记录创建成功，待后续完善诊断并归档"
+	if record != nil && record.Status == "COMPLETED" {
 		msg = "就诊记录创建成功，已直接完成最终确诊并锚定至联盟链存证"
+	} else if len(orders) > 0 {
+		msg = "初诊就诊记录创建成功，已联动生成医技检查单"
 	}
 
 	c.JSON(http.StatusOK, model.Response{
@@ -532,6 +692,18 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 	role := c.GetString("role")
 	userHospID := c.GetUint64("hospital_id")
 	userID := c.GetUint64("user_id")
+
+	var liveCaller *model.User
+	if userID > 0 {
+		caller, uErr := repository.DefaultUserRepository.FindByID(userID)
+		if uErr != nil || caller == nil || caller.Status == "DISABLED" {
+			respondError(c, http.StatusForbidden, 403, "账号已被停用或不存在，禁止调取检查申请单")
+			return
+		}
+		liveCaller = caller
+		role = caller.Role
+		userHospID = caller.HospitalID
+	}
 
 	// 职责隔离：系统运维管理员严禁查阅临床病历与医技检查列表
 	if role == "admin" {
@@ -557,11 +729,6 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 	} else {
 		hospitalID = userHospID
 		if hospitalID == 0 {
-			if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil {
-				hospitalID = u.HospitalID
-			}
-		}
-		if hospitalID == 0 {
 			respondError(c, http.StatusForbidden, 403, "权限不足：当前账号未绑定所属医疗机构，禁止调取检查申请单")
 			return
 		}
@@ -569,18 +736,14 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 
 	recordIDFilter, _ := strconv.ParseUint(c.Query("record_id"), 10, 64)
 
-	// TECH-03 / ADM-04: 校验医生/技师自身账号非停用状态及所属机构启用态
+	// TECH-03 / ADM-04: 校验医生/技师自身所属机构启用态
 	if role == "doctor" || role == "technician" {
-		caller, uErr := repository.DefaultUserRepository.FindByID(userID)
-		if uErr != nil || caller == nil || caller.Status == "DISABLED" {
-			respondError(c, http.StatusForbidden, 403, "账号已被停用或不存在，禁止调取检查申请单")
-			return
-		}
 		if hosp, hErr := repository.DefaultHospitalRepository.FindByID(hospitalID); hErr != nil || hosp == nil || hosp.Status == 0 {
 			respondError(c, http.StatusForbidden, 403, "所属医疗机构已停用，暂停医技检查单调阅")
 			return
 		}
 	}
+	isTechCaller := role == "technician" || (liveCaller != nil && service.IsTechAccount(*liveCaller))
 
 	list, err := service.DefaultMedicalService.ListExamOrders(status, hospitalID, patientID)
 	if err != nil {
@@ -598,7 +761,7 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 	}
 
 	// TECH-03: 医生按单份母病历严格执行 AccessEngine 鉴权（尊重 PRIVATE 锁 / DD-02 科室与职称 / RESTRICTED / 患者授权）
-	if role == "doctor" {
+	if role == "doctor" && !isTechCaller {
 		allowedList := make([]model.MedicalExamOrder, 0, len(list))
 		recDecisionCache := make(map[uint64]bool)
 		for _, ord := range list {
@@ -630,7 +793,7 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 	}
 
 	// TECH-03: 医技角色遵循最小知情原则，清空非必要临床初诊细节
-	if role == "technician" {
+	if isTechCaller {
 		for i := range list {
 			list[i].PatientChiefComplaint = ""
 			list[i].PatientInitialDiagnosis = ""
@@ -658,22 +821,22 @@ func (ctrl *MedicalController) ListExamOrders(c *gin.Context) {
 func (ctrl *MedicalController) ProcessExamOrder(c *gin.Context) {
 	orderID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 	userID := c.GetUint64("user_id")
-	userHospID := c.GetUint64("hospital_id")
-	role := c.GetString("role")
 
-	userName := "检验科技师"
-	effectiveRole := role
-	if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil {
-		if u.RealName != "" {
-			userName = u.RealName
-		}
-		if userHospID == 0 {
-			userHospID = u.HospitalID
-		}
-		if u.Role != "" {
-			effectiveRole = u.Role
-		}
+	// 强制读取实时 DB 身份与所属机构（防止转院后旧 JWT hospital_id 越权）
+	u, uErr := repository.DefaultUserRepository.FindByID(userID)
+	if uErr != nil || u == nil || u.Status == "DISABLED" {
+		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "账号已被停用或不存在，禁止医技接单操作"})
+		return
 	}
+	userName := strings.TrimSpace(u.RealName)
+	if userName == "" {
+		userName = strings.TrimSpace(u.Username)
+	}
+	if userName == "" {
+		userName = "检验科技师"
+	}
+	userHospID := u.HospitalID
+	effectiveRole := u.Role
 
 	// 校验单据存在性及本院权限
 	orderPtr, err := repository.DefaultMedicalRepository.FindExamOrderByID(orderID)
@@ -692,7 +855,7 @@ func (ctrl *MedicalController) ProcessExamOrder(c *gin.Context) {
 			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "所属医疗机构已停用或账号受限，暂停医技接单操作"})
 			return
 		}
-		if errors.Is(err, service.ErrExamOrderAlreadyClaimed) || strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
+		if errors.Is(err, service.ErrExamOrderAlreadyClaimed) || errors.Is(err, service.ErrExamOrderClaimedByOther) || strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
 			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: err.Error()})
 			return
 		}
@@ -706,22 +869,22 @@ func (ctrl *MedicalController) ProcessExamOrder(c *gin.Context) {
 func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 	orderID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 	userID := c.GetUint64("user_id")
-	userHospID := c.GetUint64("hospital_id")
-	role := c.GetString("role")
 
-	userName := "检验科/影像中心主管"
-	effectiveRole := role
-	if u, err := repository.DefaultUserRepository.FindByID(userID); err == nil {
-		if u.RealName != "" {
-			userName = u.RealName
-		}
-		if userHospID == 0 {
-			userHospID = u.HospitalID
-		}
-		if u.Role != "" {
-			effectiveRole = u.Role
-		}
+	// 强制读取实时 DB 身份与所属机构（防止转院后旧 JWT hospital_id 越权及表单伪造 technician_name）
+	u, uErr := repository.DefaultUserRepository.FindByID(userID)
+	if uErr != nil || u == nil || u.Status == "DISABLED" {
+		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "账号已被停用或不存在，暂停检查报告回传"})
+		return
 	}
+	userName := strings.TrimSpace(u.RealName)
+	if userName == "" {
+		userName = strings.TrimSpace(u.Username)
+	}
+	if userName == "" {
+		userName = "检验科/影像中心主管"
+	}
+	userHospID := u.HospitalID
+	effectiveRole := u.Role
 
 	// 校验单据存在性及本院权限
 	orderPtr, err := repository.DefaultMedicalRepository.FindExamOrderByID(orderID)
@@ -735,7 +898,7 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 		return
 	}
 
-	const maxUploadBytes = 50 << 20
+	const maxUploadBytes = maxMedicalUploadBytes
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadBytes)
 	defer func() {
 		if c.Request.MultipartForm != nil {
@@ -743,7 +906,8 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 		}
 	}()
 
-	technicianName := c.DefaultPostForm("technician_name", userName)
+	// 忽略客户端伪造的 technician_name，严格使用实时 DB 实名
+	technicianName := userName
 	examResult := c.PostForm("exam_result")
 	examConclusion := c.PostForm("exam_conclusion")
 	fileTitle := strings.TrimSpace(c.PostForm("file_title"))
@@ -753,6 +917,15 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 	fileType := "jpg"
 
 	file, header, err := c.Request.FormFile("file")
+	if err != nil && !errors.Is(err, http.ErrMissingFile) && !errors.Is(err, http.ErrNotMultipart) {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, model.Response{Code: 413, Message: "检查报告附件大小超过 50MB 安全上限"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "解析检查报告附件失败: " + err.Error()})
+		return
+	}
 	if err == nil && file != nil {
 		defer file.Close()
 		fb, readErr := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
@@ -795,7 +968,7 @@ func (ctrl *MedicalController) CompleteExamOrder(c *gin.Context) {
 			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "所属医疗机构已停用或账号受限，暂停检查报告回传"})
 			return
 		}
-		if errors.Is(err, service.ErrEncounterAlreadyCompleted) || strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
+		if errors.Is(err, service.ErrEncounterAlreadyCompleted) || errors.Is(err, service.ErrExamOrderClaimedByOther) || strings.Contains(err.Error(), "已完成") || strings.Contains(err.Error(), "已存证上链") {
 			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: err.Error()})
 			return
 		}
@@ -818,34 +991,6 @@ func (ctrl *MedicalController) CompleteEncounterFinal(c *gin.Context) {
 		return
 	}
 	doctorID := c.GetUint64("user_id")
-
-	existing, err := repository.DefaultMedicalRepository.FindRecordByID(recordID)
-	if err != nil || existing == nil {
-		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: service.ErrRecordNotFound.Error()})
-		return
-	}
-	if existing.DoctorID != doctorID {
-		service.DefaultAuditService.LogDetailed(service.AuditEntry{
-			UserID:        doctorID,
-			OperationType: "COMPLETE_ENCOUNTER_IDOR",
-			TargetType:    "RECORD",
-			TargetID:      existing.RecordNo,
-			HospitalID:    c.GetUint64("hospital_id"),
-			Result:        "INTERCEPTED",
-			RiskLevel:     "HIGH",
-			RiskScore:     90,
-			Source:        "WEB",
-			IPAddress:     c.ClientIP(),
-			UserAgent:     c.Request.UserAgent(),
-			Reason:        fmt.Sprintf("HTTP 终诊越权拦截：当前医生(ID=%d)非记录经治医生(ID=%d)", doctorID, existing.DoctorID),
-		})
-		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: service.ErrEncounterForbidden.Error()})
-		return
-	}
-	if existing.Status == "COMPLETED" || existing.FabricTxID != "" {
-		c.JSON(http.StatusConflict, model.Response{Code: 409, Message: service.ErrEncounterAlreadyCompleted.Error()})
-		return
-	}
 
 	var p service.CompleteEncounterFinalParams
 	if err := c.ShouldBindJSON(&p); err != nil {
@@ -954,10 +1099,10 @@ func (ctrl *MedicalController) retrieveAndDecryptMedicalFile(c *gin.Context, act
 			UserAgent:   c.Request.UserAgent(),
 			IsEmergency: false,
 		})
-		if err != nil || !decision.Allowed {
+		if err != nil || decision == nil || !decision.Allowed {
 			c.JSON(http.StatusForbidden, model.Response{
 				Code:    403,
-				Message: fmt.Sprintf("医疗附件调阅拦截 (403 Forbidden): %s", decision.Reason),
+				Message: fmt.Sprintf("医疗附件调阅拦截 (403 Forbidden): %s", extractDenyReason(decision, err)),
 				Data:    decision,
 			})
 			return nil, nil, nil, "", fmt.Errorf("access denied")
@@ -980,8 +1125,8 @@ func (ctrl *MedicalController) retrieveAndDecryptMedicalFile(c *gin.Context, act
 				})
 				return nil, nil, nil, "", fmt.Errorf("attachment KEK mismatch: %w", decErr)
 			}
-			// SUP-07: 区分 IPFS 存储暂不可达 (503，绝不标 TAMPERED) 与密文/DEK/GCM 篡改失败 (409，标 TAMPERED)
-			if errors.Is(decErr, ipfs.ErrIPFSNodeUnavailable) || strings.Contains(decErr.Error(), "从 IPFS 拉取密文失败") {
+			// SUP-07: 仅真正的 IPFS 节点网络不可达返回 503（绝不标 TAMPERED）；缺失/404/CID 篡改/DEK/GCM 失败一律 409 + TAMPERED
+			if errors.Is(decErr, ipfs.ErrIPFSNodeUnavailable) {
 				service.DefaultAuditService.Log(currentUserID, "FILE_STORAGE_UNAVAILABLE", "RECORD", rec.RecordNo, rec.HospitalID, "FAILED", "MEDIUM", c.ClientIP())
 				c.JSON(http.StatusServiceUnavailable, model.Response{
 					Code:    503,
@@ -1085,85 +1230,133 @@ func (ctrl *MedicalController) serveMockMedicalImage(c *gin.Context, file *model
 			rec = *r
 		}
 	}
-	verifyColor := "#f59e0b"
-	verifyText := "临床元数据预览切片（未检索到链下加密附件实体，仅作结构化预览）"
+	verifyColor := "#b45309"
+	verifyBg := "#fef3c7"
+	verifyBorder := "#fcd34d"
+	verifyText := "未锚定或待核验（当前无链下原始影像附件实体，仅展示结构化元数据）"
 	if rec.ID > 0 && service.DefaultMedicalService != nil {
 		service.DefaultMedicalService.VerifyRecord(&rec)
 		if rec.IsTampered {
 			c.JSON(http.StatusConflict, model.Response{
 				Code:    409,
-				Message: fmt.Sprintf("安全拦截：关联病历未通过防篡改校验，禁止渲染存证预览切片 (%s)", rec.TamperReason),
+				Message: fmt.Sprintf("安全拦截：关联病历未通过防篡改校验，禁止渲染存证预览卡片 (%s)", rec.TamperReason),
 			})
 			return
 		}
 		if rec.Verified {
-			verifyColor = "#22c55e"
-			verifyText = "Hyperledger Fabric 账本结构化摘要校验：通过 (元数据预览切片)"
+			verifyColor = "#047857"
+			verifyBg = "#ecfdf5"
+			verifyBorder = "#6ee7b7"
+			if rec.FabricTxID != "" {
+				verifyText = fmt.Sprintf("已锚定 Fabric 链上交易 · 摘要校验通过 (区块 #%d)", rec.BlockHeight)
+			} else {
+				verifyText = "账本结构化摘要校验：通过（待同步链上交易号）"
+			}
 		}
 	}
-	diag := rec.Diagnosis
+
+	recordNo := rec.RecordNo
+	if recordNo == "" {
+		recordNo = "未关联病历单号"
+	}
+	fileName := file.FileName
+	if fileName == "" {
+		fileName = "无原始附件"
+	}
+	fileType := strings.ToUpper(strings.TrimSpace(file.FileType))
+	if fileType == "" {
+		fileType = "STRUCTURED"
+	}
+	diag := strings.TrimSpace(rec.Diagnosis)
 	if diag == "" {
-		diag = "临床常规辅助检查未见显著器质性病变"
+		diag = "待确诊"
 	}
-	if diagRunes := []rune(diag); len(diagRunes) > 30 {
-		diag = string(diagRunes[:30]) + "..."
+	if diagRunes := []rune(diag); len(diagRunes) > 38 {
+		diag = string(diagRunes[:38]) + "..."
+	}
+	vitals := strings.TrimSpace(rec.VitalSigns)
+	if vitals == "" {
+		vitals = "未录入"
+	}
+	if vRunes := []rune(vitals); len(vRunes) > 52 {
+		vitals = string(vRunes[:52]) + "..."
+	}
+	cidText := strings.TrimSpace(file.IPFSCID)
+	if cidText == "" {
+		cidText = "无链下附件"
+	}
+	hashText := strings.TrimSpace(file.FileHash)
+	if hashText == "" {
+		hashText = "无附件哈希"
+	}
+	txText := strings.TrimSpace(rec.FabricTxID)
+	if txText == "" {
+		txText = "待上链同步"
 	}
 
-	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="580" viewBox="0 0 900 580">
-  <defs>
-    <linearGradient id="bgGrad" x1="0%%" y1="0%%" x2="100%%" y2="100%%">
-      <stop offset="0%%" stop-color="#090d16" />
-      <stop offset="50%%" stop-color="#0f172a" />
-      <stop offset="100%%" stop-color="#020617" />
-    </linearGradient>
-    <pattern id="pacsGrid" width="30" height="30" patternUnits="userSpaceOnUse">
-      <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#1e293b" stroke-width="0.8" opacity="0.6"/>
-    </pattern>
-  </defs>
+	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="540" viewBox="0 0 900 540">
+  <rect width="900" height="540" fill="#f8fafc" />
+  <rect x="24" y="24" width="852" height="492" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" />
 
-  <!-- 背景与 PACS 网格 -->
-  <rect width="900" height="580" fill="url(#bgGrad)" />
-  <rect width="900" height="580" fill="url(#pacsGrid)" />
+  <!-- 头部说明 -->
+  <rect x="24" y="24" width="852" height="84" rx="12" fill="#f1f5f9" />
+  <rect x="24" y="92" width="852" height="16" fill="#f1f5f9" />
+  <line x1="24" y1="108" x2="876" y2="108" stroke="#e2e8f0" stroke-width="1" />
+  <text x="52" y="60" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="20" font-weight="bold" fill="#0f172a">结构化病历存证元数据预览</text>
+  <text x="52" y="86" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" fill="#475569">当前档案无链下原始影像附件实体，以下展示真实数据库与链上存证元数据</text>
+  <rect x="740" y="46" width="108" height="30" rx="6" fill="#e2e8f0" />
+  <text x="794" y="66" text-anchor="middle" font-family="monospace" font-size="12" font-weight="bold" fill="#334155">%s</text>
 
-  <!-- 头部信息栏 -->
-  <rect x="25" y="25" width="850" height="65" rx="8" fill="#1e293b" fill-opacity="0.7" stroke="#334155" stroke-width="1.2" />
-  <text x="45" y="55" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="bold" fill="#38bdf8">MedTrust 医疗数据跨机构可信共享 · 医技检验/影像存证切片</text>
-  <text x="45" y="76" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="12" fill="#94a3b8">业务单号：%s | 存储类型：IPFS 分布式节点 | 格式：%s</text>
+  <!-- 真实临床与附件元数据 -->
+  <text x="52" y="152" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" fill="#64748b">病历单号 (RecordNo)</text>
+  <text x="230" y="152" font-family="monospace" font-size="14" font-weight="bold" fill="#0f172a">%s</text>
+  <line x1="52" y1="168" x2="848" y2="168" stroke="#f1f5f9" stroke-width="1" />
 
-  <!-- 影像主视窗 (仿真 PACS 视窗) -->
-  <rect x="25" y="105" width="850" height="340" rx="8" fill="#020617" stroke="#38bdf8" stroke-width="1" stroke-opacity="0.4" />
+  <text x="52" y="198" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" fill="#64748b">附件名称 (FileName)</text>
+  <text x="230" y="198" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="14" fill="#1e293b">%s</text>
+  <line x1="52" y1="214" x2="848" y2="214" stroke="#f1f5f9" stroke-width="1" />
 
-  <!-- 心电 / 生化波形图仿真 -->
-  <path d="M 40 280 L 120 280 L 135 250 L 145 320 L 155 210 L 170 340 L 180 270 L 195 290 L 260 280 
-           L 320 280 L 335 250 L 345 320 L 355 210 L 370 340 L 380 270 L 395 290 L 460 280
-           L 520 280 L 535 250 L 545 320 L 555 210 L 570 340 L 580 270 L 595 290 L 660 280
-           L 720 280 L 735 250 L 745 320 L 755 210 L 770 340 L 780 270 L 795 290 L 860 280"
-        fill="none" stroke="#22c55e" stroke-width="2.2" stroke-linejoin="round" />
+  <text x="52" y="244" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" fill="#64748b">临床确诊 (Diagnosis)</text>
+  <text x="230" y="244" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="bold" fill="#0f172a">%s</text>
+  <line x1="52" y1="260" x2="848" y2="260" stroke="#f1f5f9" stroke-width="1" />
 
-  <!-- 辅助测量标尺与坐标 -->
-  <line x1="40" y1="280" x2="860" y2="280" stroke="#15803d" stroke-width="0.8" stroke-dasharray="4,4" opacity="0.5" />
-  <text x="50" y="140" font-family="monospace" font-size="14" fill="#38bdf8" font-weight="bold">【文件名称】%s</text>
-  <text x="50" y="165" font-family="'Microsoft YaHei', sans-serif" font-size="13" fill="#cbd5e1">【临床结论】%s</text>
-  <text x="50" y="190" font-family="'Microsoft YaHei', sans-serif" font-size="12" fill="#94a3b8">【生命体征与参数】%s</text>
+  <text x="52" y="290" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" fill="#64748b">生命体征 (VitalSigns)</text>
+  <text x="230" y="290" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" fill="#334155">%s</text>
+  <line x1="52" y1="306" x2="848" y2="306" stroke="#f1f5f9" stroke-width="1" />
 
-  <!-- 密码学与区块链防伪印记 -->
-  <rect x="25" y="460" width="850" height="95" rx="8" fill="#1e293b" fill-opacity="0.8" stroke="#334155" stroke-width="1.2" />
-  <text x="45" y="488" font-family="monospace" font-size="12" fill="#a78bfa">IPFS CID: %s</text>
-  <text x="45" y="512" font-family="monospace" font-size="12" fill="#64748b">原始明文 SHA-256: %s</text>
-  <text x="45" y="536" font-family="'Microsoft YaHei', sans-serif" font-size="13" font-weight="bold" fill="%s">%s</text>
+  <text x="52" y="336" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" fill="#64748b">IPFS 密文 CID</text>
+  <text x="230" y="336" font-family="monospace" font-size="12" fill="#475569">%s</text>
+  <line x1="52" y1="352" x2="848" y2="352" stroke="#f1f5f9" stroke-width="1" />
+
+  <text x="52" y="382" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" fill="#64748b">文件 SHA-256</text>
+  <text x="230" y="382" font-family="monospace" font-size="12" fill="#475569">%s</text>
+  <line x1="52" y1="398" x2="848" y2="398" stroke="#f1f5f9" stroke-width="1" />
+
+  <text x="52" y="428" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" fill="#64748b">Fabric 交易哈希</text>
+  <text x="230" y="428" font-family="monospace" font-size="12" fill="#475569">%s</text>
+
+  <!-- 底部真实存证校验状态栏 -->
+  <rect x="52" y="452" width="796" height="44" rx="8" fill="%s" stroke="%s" stroke-width="1" />
+  <text x="72" y="479" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="bold" fill="%s">%s</text>
 </svg>`,
-		html.EscapeString(rec.RecordNo), html.EscapeString(strings.ToUpper(file.FileType)),
-		html.EscapeString(file.FileName), html.EscapeString(diag), html.EscapeString(rec.VitalSigns),
-		html.EscapeString(file.IPFSCID), html.EscapeString(file.FileHash),
-		verifyColor, html.EscapeString(verifyText),
+		html.EscapeString(fileType),
+		html.EscapeString(recordNo),
+		html.EscapeString(fileName),
+		html.EscapeString(diag),
+		html.EscapeString(vitals),
+		html.EscapeString(cidText),
+		html.EscapeString(hashText),
+		html.EscapeString(txText),
+		verifyBg, verifyBorder, verifyColor, html.EscapeString(verifyText),
 	)
 
 	encodedSvgName := url.QueryEscape(file.FileName + ".svg")
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Security-Policy", "sandbox")
-	c.Header("Content-Type", "image/svg+xml")
+	c.Header("Cache-Control", "no-store")
+	c.Header("Content-Type", "image/svg+xml; charset=utf-8")
 	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"; filename*=UTF-8''%s", encodedSvgName, encodedSvgName))
-	c.Data(http.StatusOK, "image/svg+xml", []byte(svg))
+	c.Data(http.StatusOK, "image/svg+xml; charset=utf-8", []byte(svg))
 }
 
 // GetPatientInfectionRisks 查询患者高危传染病及医护安全威胁分析
@@ -1177,8 +1370,21 @@ func (ctrl *MedicalController) GetPatientInfectionRisks(c *gin.Context) {
 
 	currentUserID := c.GetUint64("user_id")
 	role := c.GetString("role")
+	var caller *model.User
+	if currentUserID > 0 {
+		u, uErr := repository.DefaultUserRepository.FindByID(currentUserID)
+		if uErr != nil || u == nil || u.Status == "DISABLED" {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "账号已被停用或不存在，禁止访问"})
+			return
+		}
+		caller = u
+		role = u.Role
+		if service.IsTechAccount(*u) {
+			role = "technician"
+		}
+	}
 
-	// 身份校验：仅允许 doctor 或患者本人访问；admin、supervisor 与非本人患者一律返回 403 Forbidden（治理/管理权限与临床病原学数据隔离）
+	// 身份校验：仅允许临床 doctor 或患者本人访问；admin、supervisor、technician 与非本人患者一律返回 403 Forbidden
 	if role == "admin" || role == "supervisor" {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "治理/管理权限与临床病原学数据分离，禁止访问患者高危传染病临床明细"})
 		return
@@ -1191,15 +1397,23 @@ func (ctrl *MedicalController) GetPatientInfectionRisks(c *gin.Context) {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限不足，禁止访问"})
 		return
 	}
+	if role == "doctor" {
+		var hID uint64
+		if caller != nil {
+			hID = caller.HospitalID
+		}
+		if isCallerHospitalDisabled(currentUserID, hID) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "所属医疗机构已停用，暂停传染病风险预检与调阅"})
+			return
+		}
+	}
 
 	// 若调用者为医生，必须按其实际已授权病历集合 (authSet) 计算风险，严禁穿透暴露患者外院 PRIVATE 锁定的私密病名与单号
 	if role == "doctor" {
-		recs, _ := service.DefaultMedicalService.GetRecords(patientID, 0, 0, 0, currentUserID, false, "", "", 0, 0)
-		authSet := make(map[uint64]bool)
-		for _, r := range recs {
-			if r.HasAccess {
-				authSet[r.ID] = true
-			}
+		authSet, authErr := service.DefaultMedicalService.GetAuthorizedRecordIDsForDoctor(patientID, currentUserID)
+		if authErr != nil {
+			c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "核验病历授权范围失败，请稍后重试"})
+			return
 		}
 		if len(authSet) == 0 {
 			// WP-07: 分级脱敏响应——预授权急诊分诊医生不再被 403 硬阻断，改为返回脱敏职业暴露防护等级，
@@ -1270,12 +1484,35 @@ func (ctrl *MedicalController) GetRecordInfectionRisks(c *gin.Context) {
 
 	currentUserID := c.GetUint64("user_id")
 	role := c.GetString("role")
-	if role == "admin" || role == "supervisor" {
+	var caller *model.User
+	if currentUserID > 0 {
+		u, uErr := repository.DefaultUserRepository.FindByID(currentUserID)
+		if uErr != nil || u == nil || u.Status == "DISABLED" {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "账号已被停用或不存在，禁止访问"})
+			return
+		}
+		caller = u
+		role = u.Role
+		if service.IsTechAccount(*u) {
+			role = "technician"
+		}
+	}
+	if role == "admin" || role == "supervisor" || role == "technician" {
 		c.JSON(http.StatusForbidden, model.Response{
 			Code:    403,
-			Message: "治理/管理权限与临床病原学数据分离，禁止访问病历高危传染病临床明细",
+			Message: "治理/管理或医技权限与临床病原学数据分离，禁止访问病历高危传染病临床明细",
 		})
 		return
+	}
+	if role == "doctor" {
+		var hID uint64
+		if caller != nil {
+			hID = caller.HospitalID
+		}
+		if isCallerHospitalDisabled(currentUserID, hID) {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "所属医疗机构已停用，暂停传染病风险查询"})
+			return
+		}
 	}
 
 	recPtr, err := repository.DefaultMedicalRepository.FindRecordByID(recordID)
@@ -1297,10 +1534,10 @@ func (ctrl *MedicalController) GetRecordInfectionRisks(c *gin.Context) {
 		UserAgent:   c.Request.UserAgent(),
 		IsEmergency: false,
 	})
-	if err != nil || !decision.Allowed {
+	if err != nil || decision == nil || !decision.Allowed {
 		c.JSON(http.StatusForbidden, model.Response{
 			Code:    403,
-			Message: fmt.Sprintf("权限拦截 (403 Forbidden): %s", decision.Reason),
+			Message: fmt.Sprintf("权限拦截 (403 Forbidden): %s", extractDenyReason(decision, err)),
 		})
 		return
 	}
@@ -1309,11 +1546,13 @@ func (ctrl *MedicalController) GetRecordInfectionRisks(c *gin.Context) {
 		service.DefaultAccessEngine.RecordSuccessfulAccess(currentUserID, rec.PatientID)
 		authSet := map[uint64]bool{recordID: true}
 		if rec.PatientID > 0 {
-			recs, _ := service.DefaultMedicalService.GetRecords(rec.PatientID, 0, 0, 0, currentUserID, false, "", "", 0, 0)
-			for _, r := range recs {
-				if r.HasAccess {
-					authSet[r.ID] = true
-				}
+			scopedSet, authErr := service.DefaultMedicalService.GetAuthorizedRecordIDsForDoctor(rec.PatientID, currentUserID)
+			if authErr != nil {
+				c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "核验病历授权范围失败，请稍后重试"})
+				return
+			}
+			for id := range scopedSet {
+				authSet[id] = true
 			}
 			alert, err := service.GetInfectionService().AnalyzePatientRisksWithScope(rec.PatientID, authSet)
 			if err != nil {
@@ -1352,6 +1591,10 @@ func (ctrl *MedicalController) EvaluateInfectionText(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数解析失败"})
 		return
 	}
+	if len(req.Text) > 64*1024 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "待评估文本超过 64KB 安全上限"})
+		return
+	}
 
 	alert := service.GetInfectionService().EvaluateDirectText(req.Text)
 	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "success", Data: alert})
@@ -1361,8 +1604,25 @@ func (ctrl *MedicalController) EvaluateInfectionText(c *gin.Context) {
 func (ctrl *MedicalController) DiagnosticAssist(c *gin.Context) {
 	currentUserID := c.GetUint64("user_id")
 	role := c.GetString("role")
+	var caller *model.User
+	if currentUserID > 0 {
+		u, uErr := repository.DefaultUserRepository.FindByID(currentUserID)
+		if uErr != nil || u == nil || u.Status == "DISABLED" {
+			c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "账号已被停用或不存在，禁止调用 AI 辅助诊断服务"})
+			return
+		}
+		caller = u
+		role = u.Role
+		if service.IsTechAccount(*u) {
+			role = "technician"
+		}
+	}
 	if role != "doctor" {
-		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "仅执业医师角色可调用 AI 辅助诊断服务"})
+		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "仅临床执业医师角色可调用 AI 辅助诊断服务"})
+		return
+	}
+	if caller != nil && isCallerHospitalDisabled(currentUserID, caller.HospitalID) {
+		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "所属医疗机构已停用，暂停调用 AI 辅助诊断服务"})
 		return
 	}
 

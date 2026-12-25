@@ -170,7 +170,7 @@ func (ctrl *AccessController) ApproveRequest(c *gin.Context) {
 
 	auth, err := service.DefaultAccessRequestService.ApproveRequest(serviceCtx(c), patientID, reqPtr)
 	if err != nil {
-		if errors.Is(err, service.ErrRequestAlreadyHandled) || errors.Is(err, service.ErrRequestExpired) {
+		if errors.Is(err, service.ErrRequestAlreadyHandled) || errors.Is(err, service.ErrRequestExpired) || errors.Is(err, service.ErrRequestDoctorIneligible) {
 			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
 			return
 		}

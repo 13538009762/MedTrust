@@ -12,7 +12,10 @@ import {
   formatOnsetTime,
   getDisplayEtiology,
   maskIDCard,
-  getBarcodeData
+  getBarcodeData,
+  formatHospName,
+  setHospitalNameDirectory,
+  clearHospitalNameDirectory,
 } from '../recordFormatters'
 
 describe('recordFormatters unit tests', () => {
@@ -109,5 +112,22 @@ describe('recordFormatters unit tests', () => {
     const res = getBarcodeData('REC202609001')
     expect(res.bars.length).toBeGreaterThan(0)
     expect(res.totalWidth).toBeGreaterThan(0)
+  })
+
+  it('formatHospName should use dynamic directory and never hardcode hospital 1/2/3', () => {
+    clearHospitalNameDirectory()
+    expect(formatHospName(1)).toBe('医疗机构 #1')
+    expect(formatHospName(99)).toBe('医疗机构 #99')
+    expect(formatHospName(undefined)).toBe('未登记医疗机构')
+    expect(formatHospName(1, '显式传入医院')).toBe('显式传入医院')
+
+    setHospitalNameDirectory([
+      { id: 1, name: '更名后的总院' },
+      { id: 4, name: '市第四人民医院' },
+    ])
+    expect(formatHospName(1)).toBe('更名后的总院')
+    expect(formatHospName(4)).toBe('市第四人民医院')
+    expect(formatHospName(5)).toBe('医疗机构 #5')
+    clearHospitalNameDirectory()
   })
 })

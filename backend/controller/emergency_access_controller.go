@@ -349,6 +349,25 @@ func (ctrl *AccessController) BreakGlass(c *gin.Context) {
 	}
 	rec := *recPtr
 
+	// 若医生已具备常规合法调阅权限，直接返回 409 指引走常规通道，避免制造虚假破窗事件
+	regDecision, regErr := service.DefaultAccessEngine.Evaluate(service.AccessRequest{
+		UserID:      doctorID,
+		Role:        "doctor",
+		PatientID:   rec.PatientID,
+		RecordID:    req.RecordID,
+		Action:      "VIEW",
+		IsEmergency: false,
+		DryRun:      true,
+	})
+	if regErr == nil && regDecision != nil && regDecision.Allowed {
+		c.JSON(http.StatusConflict, model.Response{
+			Code:    409,
+			Message: "您对该病历已具备合法访问权限，无需发起紧急破窗调阅，请直接走常规调阅接口读取病历",
+			Data:    regDecision,
+		})
+		return
+	}
+
 	// 统一权限网关的前置核验 (医生身份、是否被处罚 RESTRICTED)
 	decision, _ := service.DefaultAccessEngine.EvaluateAccess(doctorID, rec.PatientID, req.RecordID, true)
 	if !decision.Allowed {

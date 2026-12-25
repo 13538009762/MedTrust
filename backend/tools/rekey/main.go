@@ -44,9 +44,39 @@ type RekeyReport struct {
 	Failed                int
 }
 
+func resolveOldKeysForRekey(oldKeyEnv string, cfg *config.Config, newKey []byte) (primaryOld []byte, fallbackOld []byte, err error) {
+	if strings.TrimSpace(oldKeyEnv) != "" {
+		k, parseErr := parseKey(oldKeyEnv)
+		if parseErr != nil {
+			return nil, nil, fmt.Errorf("解析环境变量 REKEY_OLD_KEY 失败: %w", parseErr)
+		}
+		return k, nil, nil
+	}
+	if cfg == nil {
+		return nil, nil, fmt.Errorf("config is nil")
+	}
+	master := cfg.GetAESMasterKey()
+	prev := cfg.GetAESPreviousMasterKey()
+	if len(master) == 32 && !bytes.Equal(master, newKey) {
+		primaryOld = master
+		if len(prev) == 32 && !bytes.Equal(prev, master) && !bytes.Equal(prev, newKey) {
+			fallbackOld = prev
+		}
+		return primaryOld, fallbackOld, nil
+	}
+	if len(prev) == 32 && !bytes.Equal(prev, newKey) {
+		return prev, nil, nil
+	}
+	return nil, nil, fmt.Errorf("无法解析有效的 32 字节旧主密钥，请设置 REKEY_OLD_KEY 环境变量")
+}
+
 // rekeyDatabase 按主键游标分页、按批次事务原子重包装 DEK（绑定 BuildAAD(patientID, recordNo)）并立即执行解密校验。
 // scopeFileIDs 为空时全库扫描，非空时仅处理指定 file IDs（便于集成测试与精准补跑）。
 func rekeyDatabase(db *gorm.DB, oldKey, newKey []byte, batchSize int, dryRun bool, scopeFileIDs []uint64) (RekeyReport, error) {
+	return rekeyDatabaseWithFallback(db, oldKey, nil, newKey, batchSize, dryRun, scopeFileIDs)
+}
+
+func rekeyDatabaseWithFallback(db *gorm.DB, oldKey, fallbackOldKey, newKey []byte, batchSize int, dryRun bool, scopeFileIDs []uint64) (RekeyReport, error) {
 	var report RekeyReport
 	if db == nil {
 		return report, fmt.Errorf("database connection is nil")
@@ -100,34 +130,39 @@ func rekeyDatabase(db *gorm.DB, oldKey, newKey []byte, batchSize int, dryRun boo
 			}
 		}
 
+		var batchScanned, batchRotated, batchSkipped, batchFailed int
 		processBatch := func(tx *gorm.DB) error {
+			batchScanned, batchRotated, batchSkipped, batchFailed = 0, 0, 0, 0
 			for _, f := range files {
-				report.Scanned++
+				batchScanned++
 				rec, ok := recMap[f.RecordID]
 				if !ok || rec.RecordNo == "" {
-					report.Failed++
+					batchFailed++
 					return fmt.Errorf("FileID=%d 缺失有效关联病历 (RecordID=%d)，无法构造 DEK AAD", f.ID, f.RecordID)
 				}
 
 				// 幂等支持：若已是目标新 KEK 封装，校验可解封后跳过
 				if curID, isV2 := crypto.ExtractDEKKeyID(f.EncryptedDEK); isV2 && curID == newKEKID {
 					if err := crypto.VerifyDEKWithAAD(f.EncryptedDEK, rec.PatientID, rec.RecordNo, newKey); err != nil {
-						report.Failed++
+						batchFailed++
 						return fmt.Errorf("FileID=%d 标注已使用新 KEK(%s) 但自检失败: %w", f.ID, newKEKID, err)
 					}
-					report.SkippedAlreadyRotated++
+					batchSkipped++
 					continue
 				}
 
 				newDEK, err := crypto.RewrapDEKWithAAD(f.EncryptedDEK, rec.PatientID, rec.RecordNo, oldKey, newKey)
+				if err != nil && len(fallbackOldKey) == 32 && !bytes.Equal(fallbackOldKey, oldKey) && !bytes.Equal(fallbackOldKey, newKey) {
+					newDEK, err = crypto.RewrapDEKWithAAD(f.EncryptedDEK, rec.PatientID, rec.RecordNo, fallbackOldKey, newKey)
+				}
 				if err != nil {
-					report.Failed++
+					batchFailed++
 					return fmt.Errorf("FileID=%d RecordID=%d Name=%s DEK 重包装失败: %w", f.ID, f.RecordID, f.FileName, err)
 				}
 
 				// 落库前立即使用新主密钥与同源 AAD 回验，杜绝坏数据写入
 				if err := crypto.VerifyDEKWithAAD(newDEK, rec.PatientID, rec.RecordNo, newKey); err != nil {
-					report.Failed++
+					batchFailed++
 					return fmt.Errorf("FileID=%d 新封装 DEK 自检未通过: %w", f.ID, err)
 				}
 
@@ -136,28 +171,34 @@ func rekeyDatabase(db *gorm.DB, oldKey, newKey []byte, batchSize int, dryRun boo
 						Where("id = ? AND encrypted_dek = ?", f.ID, f.EncryptedDEK).
 						Update("encrypted_dek", newDEK)
 					if res.Error != nil {
-						report.Failed++
+						batchFailed++
 						return fmt.Errorf("FileID=%d 更新数据库失败: %w", f.ID, res.Error)
 					}
 					if res.RowsAffected != 1 {
-						report.Failed++
+						batchFailed++
 						return fmt.Errorf("FileID=%d 发生并发修改，拒绝覆盖写入", f.ID)
 					}
 				}
-				report.Rotated++
+				batchRotated++
 			}
 			return nil
 		}
 
+		var batchErr error
 		if dryRun {
-			if err := processBatch(db); err != nil {
-				return report, err
-			}
+			batchErr = processBatch(db)
 		} else {
-			if err := db.Transaction(processBatch); err != nil {
-				return report, err
-			}
+			batchErr = db.Transaction(processBatch)
 		}
+		if batchErr != nil {
+			report.Scanned += batchScanned
+			report.Failed += batchFailed
+			return report, batchErr
+		}
+		report.Scanned += batchScanned
+		report.Rotated += batchRotated
+		report.SkippedAlreadyRotated += batchSkipped
+		report.Failed += batchFailed
 	}
 
 	return report, nil
@@ -190,27 +231,18 @@ func main() {
 		log.Fatalf("加载配置失败: %v", err)
 	}
 
-	var oldKeyBytes []byte
-	if oldKeyEnv := strings.TrimSpace(os.Getenv("REKEY_OLD_KEY")); oldKeyEnv != "" {
-		oldKeyBytes, err = parseKey(oldKeyEnv)
-		if err != nil {
-			log.Fatalf("解析环境变量 REKEY_OLD_KEY 失败: %v", err)
-		}
-	} else if prev := cfg.GetAESPreviousMasterKey(); len(prev) == 32 {
-		oldKeyBytes = prev
-	} else {
-		oldKeyBytes = cfg.GetAESMasterKey()
-	}
-	if len(oldKeyBytes) != 32 {
-		log.Fatalf("无法解析有效的 32 字节旧主密钥，请设置 REKEY_OLD_KEY 环境变量")
-	}
-	defer clear(oldKeyBytes)
-
 	newKeyBytes, err := parseKey(newKeyEnv)
 	if err != nil {
 		log.Fatalf("解析环境变量 REKEY_NEW_KEY 失败: %v", err)
 	}
 	defer clear(newKeyBytes)
+
+	oldKeyBytes, fallbackOldKeyBytes, err := resolveOldKeysForRekey(os.Getenv("REKEY_OLD_KEY"), cfg, newKeyBytes)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	defer clear(oldKeyBytes)
+	defer clear(fallbackOldKeyBytes)
 
 	if bytes.Equal(oldKeyBytes, newKeyBytes) {
 		log.Fatalf("错误: 旧主密钥与 REKEY_NEW_KEY 相同，无需轮转")
@@ -229,7 +261,7 @@ func main() {
 	fmt.Printf("旧 KEK ID: %s -> 新 KEK ID: %s\n", crypto.ComputeKEKID(oldKeyBytes), crypto.ComputeKEKID(newKeyBytes))
 	fmt.Printf("====================================================\n")
 
-	report, err := rekeyDatabase(db, oldKeyBytes, newKeyBytes, *batchSize, *dryRun, nil)
+	report, err := rekeyDatabaseWithFallback(db, oldKeyBytes, fallbackOldKeyBytes, newKeyBytes, *batchSize, *dryRun, nil)
 	fmt.Printf("\n处理结果: 扫描=%d, 轮转成功=%d, 幂等跳过=%d, 失败=%d\n",
 		report.Scanned, report.Rotated, report.SkippedAlreadyRotated, report.Failed)
 	if err != nil {

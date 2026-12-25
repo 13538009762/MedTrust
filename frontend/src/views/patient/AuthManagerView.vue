@@ -1172,6 +1172,7 @@ import {
 } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { useSSE } from '../../composables/useSSE'
+import { isErrorToastShown } from '@/utils/passwordPolicy'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -1289,7 +1290,9 @@ async function handleSaveMedicalKey() {
       medicalKeyVisible.value = false
     }
   } catch (err: any) {
-    ElMessage.error(err?.message || err?.response?.data?.message || '更新调阅密钥失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || err?.response?.data?.message || '更新调阅密钥失败')
+    }
   } finally {
     savingMedicalKey.value = false
   }
@@ -1660,7 +1663,9 @@ async function handleBatchApproveSelected() {
       window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     }
   } catch (err: any) {
-    ElMessage.error(err?.message || err?.response?.data?.message || '批量授权处理失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || err?.response?.data?.message || '批量授权处理失败')
+    }
   } finally {
     batchOperating.value = false
     batchActionType.value = null
@@ -1702,7 +1707,9 @@ async function handleBatchRejectSelected() {
       window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     }
   } catch (err: any) {
-    ElMessage.error(err?.message || err?.response?.data?.message || '批量驳回失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || err?.response?.data?.message || '批量驳回失败')
+    }
   } finally {
     batchOperating.value = false
     batchActionType.value = null
@@ -1723,7 +1730,7 @@ async function handleOneClickApproveAll() {
       {
         confirmButtonText: `确认全部同意 (${count}项)`,
         cancelButtonText: '取消',
-        type: 'primary',
+        type: 'info',
       }
     )
   } catch {
@@ -1803,7 +1810,9 @@ async function handleOneClickRejectAll() {
       window.dispatchEvent(new CustomEvent('medtrust:notifications-sync'))
     }
   } catch (err: any) {
-    ElMessage.error(err?.message || err?.response?.data?.message || '批量驳回失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || err?.response?.data?.message || '批量驳回失败')
+    }
   } finally {
     batchOperating.value = false
     batchActionType.value = null

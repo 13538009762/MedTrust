@@ -12,15 +12,24 @@
     <div class="api-guide-card mb-3">
       <div class="agc-title">外部大模型 API 配置指引：</div>
       <div class="agc-body">
-        <p>您只需在系统配置文件 <code>backend/config/config.yaml</code> 或环境变量中设置如下参数，后端即可自动切换至外部大模型：</p>
+        <p>您只需在项目根目录 <code>.env</code>（推荐，避免密钥入库）或 <code>backend/config/config.yaml</code> 中按 DeepSeek 官方 OpenAI 兼容协议设置如下参数，重启后端与 AI Agent 后即可自动生效：</p>
         <pre class="code-block font-mono">
-# 配置文件: backend/config/config.yaml
+# 推荐：项目根目录 .env
+AI_API_URL=https://api.deepseek.com
+AI_API_KEY=<your-api-key>              # 亦支持 DEEPSEEK_API_KEY
+AI_MODEL=deepseek-flash                # 官方模型：deepseek-flash 或 deepseek-v4-pro
+AI_THINKING=enabled                    # 思考模式开关：enabled / disabled
+AI_REASONING_EFFORT=high               # 思考强度：none / low / high / max
+
+# 配置文件默认值: backend/config/config.yaml
 ai:
   enabled: true
-  api_url: "https://api.deepseek.com/v1"  # 外部大模型 API 端点
-  api_key: "sk-your-real-api-key-here"    # 填入您的 API Key
-  model: "deepseek-chat"                  # 模型名称 (如 deepseek-chat, gpt-4o, qwen-turbo)
+  api_url: "https://api.deepseek.com"
+  api_key: ""                          # 留空，由 .env 注入
+  model: "deepseek-flash"
   temperature: 0.2
+  thinking: "enabled"
+  reasoning_effort: "high"
         </pre>
       </div>
     </div>

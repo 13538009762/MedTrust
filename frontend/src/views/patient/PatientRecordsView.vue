@@ -906,6 +906,7 @@ import {
   verifyRecordApi
 } from '../../api'
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
+import { copyTextToClipboard } from '@/utils/hashFormatters'
 import { formatEncounterType } from '@/utils/recordFormatters'
 
 const records = ref<any[]>([])
@@ -1410,10 +1411,12 @@ function formatTxId(txId?: string) {
 function copyTxId(txId?: string) {
   if (!txId) return
   const clean = txId.replace(/^0x/i, '')
-  navigator.clipboard.writeText(clean).then(() => {
-    ElMessage.success('区块链存证 TxID 已复制到剪贴板')
-  }).catch(() => {
-    ElMessage.info(`TxID: ${clean}`)
+  void copyTextToClipboard(clean).then((ok) => {
+    if (ok) {
+      ElMessage.success('区块链存证 TxID 已复制到剪贴板')
+    } else {
+      ElMessage.info(`TxID: ${clean}`)
+    }
   })
 }
 </script>

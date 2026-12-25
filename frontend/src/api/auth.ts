@@ -7,6 +7,7 @@ import type {
   CaptchaResp,
   AccountChangeRequest,
   SubmitAccountRequestReq,
+  UpdateEmergencyProfileReq,
 } from '@/types'
 
 export function loginApi(data: LoginReq): Promise<ApiEnvelope<LoginResp>> {
@@ -48,6 +49,10 @@ export function updateMedicalKeyApi(data: { old_key?: string; new_key: string })
 
 export function updateProfileApi(data: Record<string, unknown>): Promise<ApiEnvelope<User>> {
   return client.put('/auth/profile', data)
+}
+
+export function updateMyEmergencyProfileApi(data: UpdateEmergencyProfileReq): Promise<ApiEnvelope<User>> {
+  return client.put('/auth/emergency-profile', data)
 }
 
 export function updateAvatarApi(data: { avatar: string } | string): Promise<ApiEnvelope<User>> {

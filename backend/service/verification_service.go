@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"medtrust-backend/config"
+	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/repository"
 )
 
@@ -98,10 +99,10 @@ func (s *VerificationService) VerifyByActor(recordID, actorUserID uint64, client
 		ChainVal:  chainClinicalHash,
 		Detail: func() string {
 			if stage2Pass {
+				if detail.LocalFileHash == "KEK_MISMATCH" || detail.LocalFileHash == "IPFS_NODE_UNAVAILABLE" {
+					return "数据库临床核心结构化字段与区块链账本 ClinicalHash 一致（阶段一附件待主密钥/IPFS 恢复后复验）"
+				}
 				return "数据库18项临床核心结构化字段与主附件哈希构成的综合摘要与 Fabric 账本 ClinicalHash 100% 一致"
-			}
-			if detail.LocalFileHash == "KEK_MISMATCH" {
-				return "阶段一因主密钥 KEK 版本不匹配暂未解封附件，跳过临床摘要篡改判定（非数据篡改，请配置 AES_PREVIOUS_MASTER_KEY 或执行 rekey）"
 			}
 			if chainData == nil {
 				return "区块链分布式账本中尚未检索到该病历存证资产，无法完成 ClinicalHash 比对"
@@ -110,24 +111,44 @@ func (s *VerificationService) VerifyByActor(recordID, actorUserID uint64, client
 		}(),
 	}
 
-	// 阶段 3: 联盟链分布式账本与节点背书凭证核验（核验链上存在、交易ID非空且同步状态已达 COMPLETED 终态）
+	// 阶段 3: 联盟链分布式账本与节点背书凭证核验（拒绝伪造占位符 RECONCILED_ON_CHAIN，并如实区分 Live Fabric 与 MockLedger）
 	channelID := strings.TrimSpace(config.AppConfig.Blockchain.ChannelID)
 	if channelID == "" {
 		channelID = "medicalchannel"
 	}
+	isLiveFabric := blockchain.DefaultService != nil && blockchain.DefaultService.IsLiveFabric()
+	endorserMSP := chainStringField(chainData, "endorser_msp_id")
+	hasRealTxID := record.FabricTxID != "" && record.FabricTxID != "RECONCILED_ON_CHAIN"
 	syncReady := record.SyncStatus == "" || record.SyncStatus == SyncStatusCompleted
-	stage3Pass := chainData != nil && record.FabricTxID != "" && syncReady
+	stage3Pass := chainData != nil && hasRealTxID && syncReady && (!isLiveFabric || endorserMSP != "")
+	stage3ChainVal := fmt.Sprintf("Block #%d | Channel: %s | 模式: 本地仿真账本 (MockLedger)", record.BlockHeight, channelID)
+	if isLiveFabric {
+		mspLabel := endorserMSP
+		if mspLabel == "" {
+			mspLabel = "缺失背书MSP"
+		}
+		stage3ChainVal = fmt.Sprintf("Block #%d | Channel: %s | Endorser: %s", record.BlockHeight, channelID, mspLabel)
+	}
 	stage3 := VerificationStageItem{
 		StageName: "阶段三：联盟链分布式背书与出块凭据核验",
 		Passed:    stage3Pass,
 		LocalVal:  record.FabricTxID,
-		ChainVal:  fmt.Sprintf("Block #%d | Channel: %s | Peers: Org1MSP, Org2MSP", record.BlockHeight, channelID),
+		ChainVal:  stage3ChainVal,
 		Detail: func() string {
 			if stage3Pass {
-				return "Hyperledger Fabric 2.5 智能合约多组织背书有效，区块真实固化存证"
+				if isLiveFabric {
+					return fmt.Sprintf("Hyperledger Fabric 2.5 联盟链节点 (%s) 背书有效，区块真实固化存证", endorserMSP)
+				}
+				return "本地仿真账本模式存证有效（非多组织生产联盟链背书），数据指纹固化一致"
+			}
+			if record.FabricTxID == "RECONCILED_ON_CHAIN" {
+				return "存证交易 ID 为对账占位符 (RECONCILED_ON_CHAIN)，缺失真实链上交易哈希"
 			}
 			if !syncReady {
 				return fmt.Sprintf("该病历链上存证同步状态为 %s（非 COMPLETED 终态），尚未完成最终对账确认", record.SyncStatus)
+			}
+			if isLiveFabric && chainData != nil && endorserMSP == "" {
+				return "联盟链资产缺失背书组织 MSP 标识 (endorser_msp_id)，未通过可信背书核验"
 			}
 			return "尚未在联盟链网络形成完整交易背书"
 		}(),
@@ -137,9 +158,12 @@ func (s *VerificationService) VerifyByActor(recordID, actorUserID uint64, client
 
 	verified := stage1.Passed && stage2.Passed && stage3.Passed && !record.IsTampered && record.Verified
 	msg := "动态核验成功：数据库临床内容与 Fabric 链上固化凭证完全一致，数据真实完整，未遭篡改"
+	if !isLiveFabric && verified {
+		msg = "动态核验成功（本地仿真账本模式）：数据库临床内容与本地账本固化凭证完全一致，未遭篡改"
+	}
 	if record.IsTampered {
 		msg = "【高危安全警报】检测到数据完整性哈希不匹配！数据库中的病历数据已被非法篡改！"
-	} else if detail.LocalFileHash == "KEK_MISMATCH" {
+	} else if detail.LocalFileHash == "KEK_MISMATCH" || detail.LocalFileHash == "IPFS_NODE_UNAVAILABLE" {
 		msg = detail.FileStageDetail
 	} else if !stage3Pass {
 		msg = "【区块链同步告警】" + stage3.Detail

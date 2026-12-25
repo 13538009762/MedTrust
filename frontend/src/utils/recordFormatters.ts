@@ -118,11 +118,31 @@ export function formatRecordStatus(st?: string): string {
   return st
 }
 
-export function formatHospName(hId?: number) {
-  if (hId === 1) return '第一人民医院'
-  if (hId === 2) return '省立中心医院'
-  if (hId === 3) return '协和医学中心'
-  return '医疗中心'
+const dynamicHospitalNames = new Map<number, string>()
+
+export function setHospitalNameDirectory(list: Array<{ id: number; name: string }>) {
+  dynamicHospitalNames.clear()
+  for (const item of list) {
+    const name = (item?.name || '').trim()
+    if (item?.id > 0 && name) {
+      dynamicHospitalNames.set(item.id, name)
+    }
+  }
+}
+
+export function clearHospitalNameDirectory() {
+  dynamicHospitalNames.clear()
+}
+
+export function formatHospName(hId?: number, explicitName?: string): string {
+  const cleanExplicit = (explicitName || '').trim()
+  if (cleanExplicit) return cleanExplicit
+  if (hId && hId > 0) {
+    const mapped = dynamicHospitalNames.get(hId)
+    if (mapped) return mapped
+    return `医疗机构 #${hId}`
+  }
+  return '未登记医疗机构'
 }
 
 export function maskIDCard(idCard?: string): string {

@@ -19,6 +19,7 @@ GET     /api/v1/medical-records/:id/infection-risks
 GET     /api/v1/notifications
 GET     /api/v1/notifications/stream
 GET     /api/v1/patients
+GET     /api/v1/patients/:id/emergency-profile
 GET     /api/v1/patients/:id/infection-risks
 GET     /api/v1/supervisor/access-heatmap
 GET     /api/v1/supervisor/auth-funnel
@@ -87,9 +88,11 @@ POST    /api/v1/verification/:record_id
 POST    /api/v1/verification/restore/:record_id
 POST    /api/v1/verification/simulate-tamper/:record_id
 PUT     /api/v1/auth/avatar
+PUT     /api/v1/auth/emergency-profile
 PUT     /api/v1/auth/medical-key
 PUT     /api/v1/auth/password
 PUT     /api/v1/auth/profile
+PUT     /api/v1/patients/:id/emergency-profile
 PUT     /api/v1/system/departments/:id
 PUT     /api/v1/system/hospitals/:id
 PUT     /api/v1/system/hospitals/:id/status

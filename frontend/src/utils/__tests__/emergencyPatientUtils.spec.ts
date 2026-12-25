@@ -7,7 +7,8 @@ import {
   normalizeClinicalValue,
   resolveBloodTypeState,
   resolveAllergyState,
-  resolveRecordDisplayMeta
+  resolveRecordDisplayMeta,
+  formatEmergencyEditorLabel
 } from '../emergencyPatientUtils'
 
 describe('emergencyPatientUtils unit tests', () => {
@@ -145,5 +146,19 @@ describe('emergencyPatientUtils unit tests', () => {
     expect(meta.examStatusLabel).toBe('检查完成/待确诊')
     expect(meta.blockHeightText).toBe('Block #42')
     expect(meta.ipfsCid).toBe('bafkrei-file-cid-001')
+  })
+
+  it('formatEmergencyEditorLabel should format doctor, patient, and empty editor identities', () => {
+    expect(formatEmergencyEditorLabel(null)).toBe('')
+    expect(formatEmergencyEditorLabel({ name: '张三', role: 'patient', role_label: '患者本人' })).toBe('张三（患者本人）')
+    expect(
+      formatEmergencyEditorLabel({
+        name: '王明德',
+        role: 'doctor',
+        title: '主治医师',
+        hospital: '省立中心医院',
+        department: '心血管内科',
+      }),
+    ).toBe('王明德 · 主治医师（省立中心医院 · 心血管内科）')
   })
 })

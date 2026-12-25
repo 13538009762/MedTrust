@@ -38,6 +38,7 @@ type FabricGatewayConfig struct {
 // FabricGatewayService 官方 Fabric 2.5 Gateway 真实连接服务实现
 type FabricGatewayService struct {
 	cfg                FabricGatewayConfig
+	activeEndpoint     string
 	connected          bool
 	closed             bool
 	connecting         bool
@@ -296,7 +297,7 @@ func (s *FabricGatewayService) tryConnect() error {
 	s.supervisorGW = supGW
 	s.supervisorContract = supContract
 	s.supervisorErr = supErrMsg
-	s.cfg.PeerEndpoint = endpoint
+	s.activeEndpoint = endpoint
 	s.connected = true
 	s.statusMessage = "Connected to Fabric Gateway successfully"
 	s.mu.Unlock()
@@ -536,6 +537,7 @@ func (s *FabricGatewayService) selectContractForAsset(assetType, assetID string)
 			}
 			return nil, "", fmt.Errorf("Fabric supervisor identity unavailable (%s): refusing to submit %s without Supervisor ABAC credential", supErr, assetID)
 		}
+		log.Printf("[FabricGateway] ⚠️ 未配置独立监管证书 (supervisor_cert_path/key_path)，降级使用主身份提交监管审计交易 asset=%s type=%s", assetID, assetType)
 		return primary, "primary", nil
 	}
 	return primary, "primary", nil
@@ -578,12 +580,20 @@ func (s *FabricGatewayService) GetBlockchainStatus() BlockchainStatusDTO {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	endpoint := s.activeEndpoint
+	if endpoint == "" {
+		endpoint = s.cfg.PeerEndpoint
+	}
+	tlsEnabled := strings.TrimSpace(s.cfg.TLSCertPath) != ""
 	status := BlockchainStatusDTO{
-		Mode:        "fabric",
-		Connected:   s.connected,
-		Network:     s.cfg.ChannelID,
-		Chaincode:   s.cfg.ChaincodeID,
-		LatestBlock: s.blockCount,
+		Mode:              "fabric",
+		Connected:         s.connected,
+		Network:           s.cfg.ChannelID,
+		Chaincode:         s.cfg.ChaincodeID,
+		LatestBlock:       s.blockCount,
+		GatewayMSPID:      s.cfg.MSPID,
+		GatewayEndpoint:   endpoint,
+		GatewayTLSEnabled: &tlsEnabled,
 	}
 
 	if s.connected {
@@ -718,6 +728,7 @@ func (s *FabricGatewayService) CommitAsset(assetType, assetID string, payload ma
 			"hospital_id": payloadStr(payload, "hospital_id"),
 			"result":      payloadStr(payload, "result"),
 			"risk_level":  payloadStr(payload, "risk_level"),
+			"reason":      payloadStr(payload, "reason"),
 			"timestamp":   ts,
 		}
 		jsonBytes, _ := json.Marshal(auditPayload)
@@ -836,8 +847,8 @@ func (s *FabricGatewayService) CommitAsset(assetType, assetID string, payload ma
 	log.Printf("[FabricGateway] ✅ 交易已成功上链: TxID=%s, BlockHeight=%d, Contract=%s, Method=%s, Identity=%s",
 		txID, height, s.cfg.ChaincodeID, methodName, identityRole)
 
-	if TxRecorder != nil {
-		TxRecorder(assetType, assetID, txID, height, s.cfg.ChannelID, s.cfg.ChaincodeID, "VALID")
+	if recorder := getTxRecorder(); recorder != nil {
+		recorder(assetType, assetID, txID, height, s.cfg.ChannelID, s.cfg.ChaincodeID, "VALID")
 	}
 
 	return txID, height, nil
@@ -862,8 +873,9 @@ func (s *FabricGatewayService) QueryAsset(assetID string) (map[string]interface{
 	if err != nil {
 		if isNetworkErr(err) {
 			s.markDisconnected(contract, fmt.Sprintf("evaluate error: %v", err))
+			return nil, false
 		}
-		// 备用 QueryMedicalRecord
+		// 备用 QueryMedicalRecord（仅在非网络断连错误时尝试旧版链码方法）
 		result, err = contract.EvaluateTransaction("QueryMedicalRecord", assetID)
 		if err != nil {
 			if isNetworkErr(err) {
@@ -899,7 +911,6 @@ func (s *FabricGatewayService) GetHistory(assetID string) ([]ChainRecord, error)
 	s.mu.RLock()
 	connected := s.connected
 	contract := s.contract
-	blockCount := s.blockCount
 	s.mu.RUnlock()
 
 	if !connected || contract == nil {
@@ -925,9 +936,10 @@ func (s *FabricGatewayService) GetHistory(assetID string) ([]ChainRecord, error)
 		if strings.HasPrefix(txID, "LOG-") {
 			txID = ""
 		}
+		// 审计记录本身不携带真实区块高度，置 0 防止把进程内重启归零的 blockCount 误回填至病历记录
 		records = append(records, ChainRecord{
 			TxID:        txID,
-			BlockHeight: blockCount,
+			BlockHeight: 0,
 			Timestamp:   l.Timestamp,
 			AssetType:   "AUDIT",
 			AssetID:     l.RecordID,

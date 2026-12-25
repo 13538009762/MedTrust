@@ -705,7 +705,6 @@
   border-radius: 50%;
   background-color: #ef4444;
   display: inline-block;
-  will-change: transform, opacity;
   animation: pulse-dot 1.8s infinite;
 }
 

@@ -20,6 +20,8 @@ import (
 
 	"medtrust-backend/config"
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/blockchain"
+	"medtrust-backend/pkg/risk"
 	"medtrust-backend/repository"
 )
 
@@ -37,7 +39,7 @@ var (
 	DefaultAIDiagnosticService *AIDiagnosticService
 	aiDiagnosticOnce           sync.Once
 	aiExternalHTTPClient       = &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: 90 * time.Second,
 		Transport: &http.Transport{
 			MaxIdleConns:        20,
 			MaxIdleConnsPerHost: 10,
@@ -69,10 +71,13 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 
 	// 1. 查询患者基础身份档案
 	var patient model.User
-	if pPtr, err := repository.DefaultUserRepository.FindByID(req.PatientID); err != nil || pPtr == nil {
-		return nil, errors.New("就诊患者档案不存在")
+	if pPtr, err := repository.DefaultUserRepository.FindByID(req.PatientID); err != nil || pPtr == nil || pPtr.Role != "patient" {
+		return nil, ErrPatientNotFound
 	} else {
 		patient = *pPtr
+	}
+	if DefaultMedicalService != nil {
+		DefaultMedicalService.enrichPatientIdentityProfile(&patient)
 	}
 
 	var doctor model.User
@@ -81,7 +86,7 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 	} else {
 		doctor = *dPtr
 	}
-	if doctor.Status == "DISABLED" {
+	if doctor.Role != "doctor" || IsTechAccount(doctor) || doctor.Status == "DISABLED" {
 		return nil, ErrAIDiagnosticForbidden
 	}
 	if doctor.HospitalID > 0 {
@@ -96,12 +101,12 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 		return nil, fmt.Errorf("读取患者授权病历失败: %w", err)
 	}
 
-	// 过滤出当前医生具备合法明文查阅权的病历，并检查是否存在本院在途接诊记录
+	// 过滤出当前医生具备合法明文查阅权的病历，并检查是否存在本人或已获权的本院在途接诊记录
 	var candidateRecords []model.MedicalRecord
 	var candidateIDs []uint64
 	hasInHospitalActiveEncounter := false
 	for _, r := range allRecords {
-		if r.HospitalID == doctor.HospitalID &&
+		if doctor.HospitalID > 0 && r.HospitalID == doctor.HospitalID && (r.DoctorID == doctorID || r.HasAccess) &&
 			(r.Status == "INITIAL_DIAGNOSIS" || r.Status == "WAITING_EXAM" || r.Status == "PROCESSING_EXAM" || r.Status == "EXAM_COMPLETED") {
 			hasInHospitalActiveEncounter = true
 		}
@@ -125,6 +130,21 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 	for _, r := range candidateRecords {
 		if !validSet[r.ID] {
 			continue
+		}
+		// 实时链上/密文防篡改复核（防止数据库已遭静默篡改但缓存字段仍为 VERIFIED 时流入 AI）
+		if !r.IsTampered && !strings.EqualFold(strings.TrimSpace(r.IntegrityStatus), "TAMPERED") &&
+			r.FabricTxID != "" && DefaultMedicalService != nil && blockchain.DefaultService != nil {
+			shouldVerify := blockchain.DefaultService.GetBlockchainStatus().Mode == "fabric"
+			if !shouldVerify {
+				_, shouldVerify = blockchain.DefaultService.QueryAsset(r.RecordNo)
+			}
+			if shouldVerify {
+				DefaultMedicalService.VerifyRecord(&r)
+				if r.IsTampered {
+					_ = repository.DefaultMedicalRepository.UpdateIntegrityStatus(r.ID, "TAMPERED")
+					r.IntegrityStatus = "TAMPERED"
+				}
+			}
 		}
 		// DOC-03: 强制隔离已检测到篡改的病历，严禁篡改内容进入 SOAP、线索、时间轴与外部 LLM Prompt
 		if r.IsTampered || strings.EqualFold(strings.TrimSpace(r.IntegrityStatus), "TAMPERED") {
@@ -401,24 +421,44 @@ func (s *AIDiagnosticService) AnalyzePatientDiagnosticCorrelationWithContext(ctx
 
 	// 9. 如果外部 AI API 已配置，尝试调用外部真实大模型接口
 	aiCfg := config.AppConfig.AI
-	apiKey := aiCfg.APIKey
-	if envKey := os.Getenv("AI_API_KEY"); envKey != "" {
+	apiKey := strings.TrimSpace(aiCfg.APIKey)
+	if envKey := strings.TrimSpace(os.Getenv("AI_API_KEY")); envKey != "" {
+		apiKey = envKey
+	} else if envKey := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")); envKey != "" {
 		apiKey = envKey
 	}
-	apiUrl := aiCfg.APIURL
-	if envUrl := os.Getenv("AI_API_URL"); envUrl != "" {
+	apiUrl := strings.TrimSpace(aiCfg.APIURL)
+	if envUrl := strings.TrimSpace(os.Getenv("AI_API_URL")); envUrl != "" {
 		apiUrl = envUrl
 	}
-	modelName := aiCfg.Model
-	if envModel := os.Getenv("AI_MODEL"); envModel != "" {
+	modelName := strings.TrimSpace(aiCfg.Model)
+	if envModel := strings.TrimSpace(os.Getenv("AI_MODEL")); envModel != "" {
 		modelName = envModel
 	}
 	if modelName == "" {
-		modelName = "deepseek-chat"
+		modelName = "deepseek-flash"
+	}
+	thinking := strings.ToLower(strings.TrimSpace(aiCfg.Thinking))
+	if envThinking := strings.ToLower(strings.TrimSpace(os.Getenv("AI_THINKING"))); envThinking != "" {
+		thinking = envThinking
+	}
+	if thinking == "" {
+		thinking = "enabled"
+	}
+	reasoningEffort := strings.ToLower(strings.TrimSpace(aiCfg.ReasoningEffort))
+	if envEffort := strings.ToLower(strings.TrimSpace(os.Getenv("AI_REASONING_EFFORT"))); envEffort != "" {
+		reasoningEffort = envEffort
+	}
+	if reasoningEffort == "" {
+		reasoningEffort = "high"
 	}
 
 	if apiKey != "" && apiUrl != "" && aiCfg.Enabled {
-		llmRes, err := s.callExternalLLM(ctx, meta.RequestID, apiUrl, apiKey, modelName, rawPrompt)
+		llmRes, err := s.callExternalLLMWithOptions(ctx, meta.RequestID, apiUrl, apiKey, modelName, rawPrompt, externalLLMOptions{
+			Temperature:     aiCfg.Temperature,
+			Thinking:        thinking,
+			ReasoningEffort: reasoningEffort,
+		})
 		if err != nil {
 			log.Printf("[AI-Diagnostic] external LLM failed (model=%s, url=%s): %v — fallback to built-in engine", modelName, apiUrl, err)
 		} else if llmRes != nil {
@@ -471,7 +511,7 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 	} else {
 		doctor = *dPtr
 	}
-	if doctor.Status == "DISABLED" {
+	if doctor.Role != "doctor" || IsTechAccount(doctor) || doctor.Status == "DISABLED" {
 		return nil
 	}
 	if doctor.HospitalID > 0 {
@@ -526,11 +566,35 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 	if doctor.Status != "RESTRICTED" {
 		if emgs, emgErr := repository.DefaultEmergencyRepository.ListRecentActiveEmgs(doctorID, now.Add(-24*time.Hour)); emgErr == nil {
 			for _, e := range emgs {
-				if e.PatientID == patientID {
+				// 严格 PAT-04：必须存在未撤销的 AUTH_EMG* 且无更新的 SINGLE PRIVATE 锁
+				if e.PatientID == patientID && isEmergencyEventStillFollowupValid(e, auths, auths, doctorID, now) {
 					emgRecordMap[e.RecordID] = true
 				}
 			}
 		}
+	}
+
+	riskCache := make(map[bool]risk.RiskEvaluation)
+	checkRiskAllowed := func(recID uint64, isCross bool, accessChan string) bool {
+		if DefaultAccessEngine == nil || DefaultAccessEngine.GetRiskEngine() == nil {
+			return true
+		}
+		eval, cached := riskCache[isCross]
+		if !cached {
+			eval = DefaultAccessEngine.GetRiskEngine().Evaluate(doctorID, patientID, isCross, true, false)
+			riskCache[isCross] = eval
+		}
+		if eval.Level == "HIGH" {
+			return false
+		}
+		if eval.Level == "MEDIUM" && accessChan != "BREAK_GLASS" {
+			if !isCross && accessChan == "HOSPITAL" && isOnlyRestrictedStatusMedium(eval) {
+				return true
+			}
+			return canWaiveMediumWithExplicitConfirm(eval, isCross, doctor.Status) &&
+				hasRecentExplicitDoctorConfirm(auths, doctorID, recID, now)
+		}
+		return true
 	}
 
 	var validatedIDs []uint64
@@ -556,28 +620,39 @@ func (s *AIDiagnosticService) ValidateAuthorizedRecordScope(doctorID, patientID 
 			continue
 		}
 
+		isCross := rec.HospitalID != doctor.HospitalID
 		hasConsent, _ := repository.EvaluateConsentInAuthorizations(auths, doctorID, doctor.HospitalID, rid, now)
 
-		// 2. 急诊紧急破窗 (Break-Glass) 24h 有效通行权
+		// 2. 急诊紧急破窗 (Break-Glass) 24h 有效通行权（仍受 HIGH 风险拦截）
 		if doctor.Status != "RESTRICTED" && emgRecordMap[rid] {
-			validatedIDs = append(validatedIDs, rid)
+			if checkRiskAllowed(rid, isCross, "BREAK_GLASS") {
+				validatedIDs = append(validatedIDs, rid)
+			}
 			continue
 		}
 
 		// 3. 本院非经治医生：必须严格尊重患者 SINGLE PRIVATE 隐私锁，仅无有效隐私锁时按 DD-02 同科室或高级职称协同放行
-		if rec.HospitalID == doctor.HospitalID {
+		if !isCross {
 			hasActivePrivateLock := repository.HasActivePrivateLockInAuthorizations(auths, rid, now)
 			isSameDept := IsSameDepartmentCollab(doctor, docDeptName, rec)
 			isSenior := doctor.Title == "主任医师" || doctor.Title == "副主任医师"
-			if (!hasActivePrivateLock && (isSameDept || isSenior)) || hasConsent {
-				validatedIDs = append(validatedIDs, rid)
+			if !hasActivePrivateLock && (isSameDept || isSenior) {
+				if checkRiskAllowed(rid, false, "HOSPITAL") {
+					validatedIDs = append(validatedIDs, rid)
+				}
+			} else if hasConsent {
+				if checkRiskAllowed(rid, false, "AUTHORIZED") {
+					validatedIDs = append(validatedIDs, rid)
+				}
 			}
 			continue
 		}
 
 		// 4. 跨院病历：核验患者显式授权（受限账号禁止跨院调阅）
 		if doctor.Status != "RESTRICTED" && hasConsent {
-			validatedIDs = append(validatedIDs, rid)
+			if checkRiskAllowed(rid, true, "AUTHORIZED") {
+				validatedIDs = append(validatedIDs, rid)
+			}
 			continue
 		}
 	}
@@ -1231,7 +1306,7 @@ func (s *AIDiagnosticService) extractHiddenAllergyClues(
 			RecordNo string
 			Hosp     string
 		}{
-			Fields:   []string{r.Symptoms, r.ChiefComplaint, r.DiagnosticBasis, r.TreatmentPlan},
+			Fields:   []string{r.Symptoms, r.ChiefComplaint, r.PresentIllness, r.Diagnosis, r.DiagnosticBasis, r.TreatmentPlan},
 			RecordNo: r.RecordNo,
 			Hosp:     r.HospitalName,
 		})
@@ -1312,6 +1387,55 @@ func (s *AIDiagnosticService) detectSemanticContradictions(
 	hasAllergyAffirm := false
 	var allergyRecords []string
 
+	hasDMDenial := false
+	var dmDenialRecords []string
+	hasDMAffirm := false
+	var dmAffirmRecords []string
+
+	stripFamilyHistoryForDenial := func(fields []string) string {
+		var kept []string
+		for _, f := range fields {
+			if strings.TrimSpace(f) == "" {
+				continue
+			}
+			inFam := false
+			for _, cl := range clinicalClauseSepRe.Split(normalizeClinicalSymbols(f), -1) {
+				sub := strings.TrimSpace(cl)
+				if sub == "" {
+					continue
+				}
+				if strings.Contains(sub, "家族史") {
+					if loc := patientSubjectReturnRe.FindStringIndex(sub); loc != nil && loc[0] > strings.Index(sub, "家族史") {
+						inFam = false
+						sub = strings.TrimSpace(sub[loc[0]:])
+					} else if selfContainedFamilyNegRe.MatchString(sub) {
+						inFam = false
+						continue
+					} else {
+						inFam = true
+						continue
+					}
+				} else if inFam {
+					if loc := patientSubjectReturnRe.FindStringIndex(sub); loc != nil {
+						inFam = false
+						sub = strings.TrimSpace(sub[loc[0]:])
+					} else {
+						continue
+					}
+				}
+				if relativeSubjectPrefixRe.MatchString(sub) {
+					if loc := patientSubjectReturnRe.FindStringIndex(sub); loc != nil {
+						sub = strings.TrimSpace(sub[loc[0]:])
+					} else {
+						continue
+					}
+				}
+				kept = append(kept, sub)
+			}
+		}
+		return strings.Join(kept, "，")
+	}
+
 	type contradictionSource struct {
 		Label  string
 		Fields []string
@@ -1335,7 +1459,7 @@ func (s *AIDiagnosticService) detectSemanticContradictions(
 	}
 
 	for _, src := range sources {
-		t := src.Text
+		t := stripFamilyHistoryForDenial(src.Fields)
 		affirmT := filterAffirmativeClinicalFields(src.Fields...)
 
 		if strings.Contains(t, "否认高血压") || strings.Contains(t, "无高血压") {
@@ -1346,6 +1470,15 @@ func (s *AIDiagnosticService) detectSemanticContradictions(
 			strings.Contains(affirmT, "氨氯地平") || strings.Contains(affirmT, "缬沙坦") {
 			hasHTNAffirm = true
 			affirmRecords = append(affirmRecords, src.Label)
+		}
+
+		if strings.Contains(t, "否认糖尿病") || strings.Contains(t, "无糖尿病") {
+			hasDMDenial = true
+			dmDenialRecords = append(dmDenialRecords, src.Label)
+		}
+		if strings.Contains(affirmT, "糖尿病") || strings.Contains(affirmT, "二甲双胍") || strings.Contains(affirmT, "胰岛素") {
+			hasDMAffirm = true
+			dmAffirmRecords = append(dmAffirmRecords, src.Label)
 		}
 
 		if strings.Contains(t, "否认药物过敏") || strings.Contains(t, "无药物过敏") || strings.Contains(t, "否认过敏") || strings.Contains(t, "无过敏") {
@@ -1364,6 +1497,16 @@ func (s *AIDiagnosticService) detectSemanticContradictions(
 			Description:        fmt.Sprintf("部分病历记载【否认高血压病史】(%s)，但其他病历或用药记录显示【存在高血压确诊或口服降压药】(%s)", strings.Join(denialRecords, "、"), strings.Join(affirmRecords, "、")),
 			InvolvedRecords:    append(denialRecords, affirmRecords...),
 			VerificationAdvice: "接诊医生需当面测量双上肢血压，并逐一核实患者真实慢病确诊史与长期服药种类",
+		})
+	}
+
+	// 1b. 糖尿病慢病自述矛盾探测
+	if hasDMDenial && hasDMAffirm {
+		contradictions = append(contradictions, model.SemanticContradictionDTO{
+			ContradictionType:  "既往糖尿病史陈述矛盾",
+			Description:        fmt.Sprintf("部分病历记载【否认糖尿病史】(%s)，但其他病历或用药记录显示【存在糖尿病确诊或使用降糖药】(%s)", strings.Join(dmDenialRecords, "、"), strings.Join(dmAffirmRecords, "、")),
+			InvolvedRecords:    append(dmDenialRecords, dmAffirmRecords...),
+			VerificationAdvice: "建议接诊医生核查空腹血糖、糖化血红蛋白及既往长期用药记录",
 		})
 	}
 
@@ -1498,7 +1641,9 @@ var (
 	protectiveAntibodyRe     = regexp.MustCompile(`(?i)(?:乙肝|乙型肝炎)?(?:表面抗体|保护性抗体|抗-?hbs|hbsab)(?:\s*(?:阳性|\(\+\)|弱阳性|滴度[^\s，。；,;!\n]*))?`)
 	localNoAllergyPhraseRe   = regexp.MustCompile(`(?:对)?[^\s，。；,;!\n]{0,12}(?:药物|食物)?不过敏`)
 	relativeSubjectPrefixRe  = regexp.MustCompile(`^(?:其)?(?:父亲?|母亲?|父母|兄弟|姐妹|兄|弟|姐|妹|子女|儿子|女儿|爷爷|奶奶|外公|外婆|配偶|丈夫|妻子|家属|亲属)`)
-	patientSubjectReturnRe   = regexp.MustCompile(`(?:患者本人|本人|个人史|既往史|现病史|主诉|查体|诊断|检验|检查)`)
+	selfContainedFamilyNegRe = regexp.MustCompile(`(?:家族(?:遗传)?史\s*[:：]?\s*(?:无特殊|无异常|无明显异常|无传染病史|无遗传病史|否认|无)|(?:否认|无)家族(?:遗传)?史)`)
+	patientSubjectReturnRe   = regexp.MustCompile(`(?:患者本人|患者|本人|个人史|既往史|现病史|主诉|查体|诊断|检验|检查|实验室|化验|既往有|曾确诊|确诊)`)
+	familyLabBreakoutRe      = regexp.MustCompile(`(?i)(?:hbsag|hiv|hcv|tppa|rpr|抗-?hiv|抗-?hcv)`)
 	pendingOrderVerbRe       = regexp.MustCompile(`(?:拟查|待查|建议(?:完善|行|复查|查|做)|预约|申请|开具|计划查|待结果|结果未回|待回报|待排除)`)
 	positiveResultEvidenceRe = regexp.MustCompile(`(?i)(?:阳性|\(\+\)|确诊|检出|活动期|携带)`)
 	suffixNegatedTokenRe     = regexp.MustCompile(`(?i)(?:抗-?hiv|hiv(?:-?[12])?(?:-?ab)?|艾滋病?|人类免疫缺陷病毒|梅毒(?:螺旋体)?(?:\s*(?:抗体|tppa|rpr|tpha|trust))*|rpr|tppa|tpha|trust|hbsag|乙(?:型)?肝(?:炎)?(?:\s*(?:表面抗原|抗原|hbsag|dna|病毒|两对半))*|丙(?:型)?肝(?:炎)?(?:\s*(?:抗体|抗-?hcv|hcv|rna))*|抗-?hcv|hcv(?:-?rna)?|肺结核|结核(?:杆菌|分枝杆菌)?(?:\s*(?:抗体|t-?spot|ppd|igra|痰涂片))?|新冠(?:病毒)?|sars-cov-2|mrsa|cre|vre|多重耐药菌?|狂犬(?:病|病毒)?|克-?雅氏病|cjd|青霉素|头孢|磺胺|消炎药|皮试|皮疹|红疹|高血压|药物过敏|过敏|黑便|胃溃疡|胃出血|穿孔|呕血|晕厥|意识丧失|抽搐|跌倒|黑矇)(?:抗体|表面抗原|抗原|核酸|dna|rna|pcr|皮试)?(?:\s*\((?:抗-?)?[a-z][a-z0-9\-/ ]{0,15}\))?\s*(?:\(\-\)|\(阴性\)|阴性|negative|non-?reactive|未见|未检出|不过敏|排除)`)
@@ -1622,17 +1767,32 @@ func filterAffirmativeClinicalText(text string) string {
 			continue
 		}
 
-		// 家族史作用域隔离：遇到"家族史"进入家族史区，直至显式回到患者本人/诊断/检验等段落
+		// 家族史作用域隔离：遇到"家族史"进入家族史区，直至显式回到患者本人/诊断/检验等段落；
+		// 自包含否定句（如"家族史无特殊"）不污染后续子句。
 		if strings.Contains(sub, "家族史") {
 			if loc := patientSubjectReturnRe.FindStringIndex(sub); loc != nil && loc[0] > strings.Index(sub, "家族史") {
 				inFamilyHistory = false
 				sub = strings.TrimSpace(sub[loc[0]:])
+			} else if selfContainedFamilyNegRe.MatchString(sub) {
+				inFamilyHistory = false
+				continue
 			} else {
 				inFamilyHistory = true
 				continue
 			}
 		} else if inFamilyHistory {
-			if loc := patientSubjectReturnRe.FindStringIndex(sub); loc != nil {
+			if !relativeSubjectPrefixRe.MatchString(sub) {
+				pLoc := patientSubjectReturnRe.FindStringIndex(sub)
+				labLoc := familyLabBreakoutRe.FindStringIndex(sub)
+				if pLoc != nil || labLoc != nil {
+					inFamilyHistory = false
+					if pLoc != nil && pLoc[0] > 0 && (labLoc == nil || pLoc[0] < labLoc[0]) {
+						sub = strings.TrimSpace(sub[pLoc[0]:])
+					}
+				} else {
+					continue
+				}
+			} else if loc := patientSubjectReturnRe.FindStringIndex(sub); loc != nil {
 				inFamilyHistory = false
 				sub = strings.TrimSpace(sub[loc[0]:])
 			} else {
@@ -1787,6 +1947,12 @@ func (s *AIDiagnosticService) enforceNonDiagnosticOutputGuard(res *model.Diagnos
 	}
 	res.PredictedDiseases = nil
 
+	res.AnalysisSummary = maskInlinePII(res.AnalysisSummary)
+	res.SOAPSummary.Subjective = maskInlinePII(res.SOAPSummary.Subjective)
+	res.SOAPSummary.Objective = maskInlinePII(res.SOAPSummary.Objective)
+	res.SOAPSummary.Assessment = maskInlinePII(res.SOAPSummary.Assessment)
+	res.SOAPSummary.Plan = maskInlinePII(res.SOAPSummary.Plan)
+
 	if violatesNonDiagnosticGuard(res.AnalysisSummary) {
 		res.AnalysisSummary = "【安全合规后置拦截】已过滤疑似新疾病确诊或新处方表述：本系统仅提供已授权跨院历史病历的客观摘要，正式诊疗决策须由执业医师当面确立。"
 	}
@@ -1803,19 +1969,115 @@ func (s *AIDiagnosticService) enforceNonDiagnosticOutputGuard(res *model.Diagnos
 		safeOrders := make([]string, 0, len(res.RecommendedTreatment.SuggestedOrders))
 		for _, ord := range res.RecommendedTreatment.SuggestedOrders {
 			if !violatesNonDiagnosticGuard(ord) {
-				safeOrders = append(safeOrders, ord)
+				safeOrders = append(safeOrders, maskInlinePII(ord))
 			}
 		}
 		res.RecommendedTreatment.SuggestedOrders = safeOrders
 	}
 
-	// 建立历史病历记载原文白名单 (逐行)
+	// 允许引用的授权病历单号白名单（防止 LLM 幻觉或注入伪造未授权单号）
+	allowedRecNos := map[string]bool{
+		"":                       true,
+		"PRESENT_ENCOUNTER":      true,
+		"GLOBAL":                 true,
+		"ALL_AUTHORIZED_RECORDS": true,
+	}
+	for _, r := range authorizedRecords {
+		if rn := strings.TrimSpace(r.RecordNo); rn != "" {
+			allowedRecNos[rn] = true
+		}
+	}
+
+	// 护栏覆盖 HiddenAllergyClues（剥离越权诊断/处方与幻觉单号，并执行 PII 脱敏）
+	if len(res.HiddenAllergyClues) > 0 {
+		safeClues := make([]model.HiddenClueDTO, 0, len(res.HiddenAllergyClues))
+		for _, cl := range res.HiddenAllergyClues {
+			cl.ClueType = maskInlinePII(cl.ClueType)
+			cl.Content = maskInlinePII(cl.Content)
+			if violatesNonDiagnosticGuard(cl.Content) || violatesNonDiagnosticGuard(cl.ClueType) {
+				continue
+			}
+			srcNo := strings.TrimSpace(cl.SourceRecordNo)
+			if !allowedRecNos[srcNo] {
+				cl.SourceRecordNo = ""
+			}
+			safeClues = append(safeClues, cl)
+		}
+		if len(safeClues) == 0 {
+			safeClues = append(safeClues, model.HiddenClueDTO{
+				ClueType:       "过敏与高危线索排查正常",
+				Content:        "跨院非结构化自由文本中未检出隐匿性药物皮疹或急性出血溃疡记录，接诊时按常规流程复核过敏史即可",
+				SourceRecordNo: "GLOBAL",
+				SourceHospital: "MedTrust 语义抽取引擎",
+			})
+		}
+		res.HiddenAllergyClues = safeClues
+	}
+
+	// 护栏覆盖 SemanticContradictions
+	if len(res.SemanticContradictions) > 0 {
+		safeCTs := make([]model.SemanticContradictionDTO, 0, len(res.SemanticContradictions))
+		for _, ct := range res.SemanticContradictions {
+			ct.ContradictionType = maskInlinePII(ct.ContradictionType)
+			ct.Description = maskInlinePII(ct.Description)
+			ct.VerificationAdvice = maskInlinePII(ct.VerificationAdvice)
+			if violatesNonDiagnosticGuard(ct.Description) || violatesNonDiagnosticGuard(ct.VerificationAdvice) {
+				continue
+			}
+			if len(ct.InvolvedRecords) > 0 {
+				filteredRefs := make([]string, 0, len(ct.InvolvedRecords))
+				for _, ref := range ct.InvolvedRecords {
+					refTrim := strings.TrimSpace(ref)
+					if allowedRecNos[refTrim] || refTrim == "本次接诊输入" {
+						filteredRefs = append(filteredRefs, refTrim)
+						continue
+					}
+					// 兼容 "医院名 (RECxxx)" 格式：仅保留括号内单号命中白名单的引用
+					if lp := strings.LastIndex(refTrim, "("); lp >= 0 && strings.HasSuffix(refTrim, ")") {
+						inner := strings.TrimSpace(refTrim[lp+1 : len(refTrim)-1])
+						if allowedRecNos[inner] {
+							filteredRefs = append(filteredRefs, refTrim)
+						}
+					}
+				}
+				ct.InvolvedRecords = filteredRefs
+			}
+			safeCTs = append(safeCTs, ct)
+		}
+		if len(safeCTs) == 0 {
+			safeCTs = append(safeCTs, model.SemanticContradictionDTO{
+				ContradictionType:  "跨院陈述一致性核验正常",
+				Description:        "已授权跨院病历在慢病既往史、用药史及主要症状演化上保持临床逻辑一致，未检出重大自述矛盾",
+				InvolvedRecords:    []string{"ALL_AUTHORIZED_RECORDS"},
+				VerificationAdvice: "可直接参考既往跨院病程记录，按常规流程问诊查体",
+			})
+		}
+		res.SemanticContradictions = safeCTs
+	}
+
+	// 护栏覆盖 ClinicalWarnings（严禁 LLM 借警告字段夹带新处方或确诊结论）
+	if len(res.ClinicalWarnings) > 0 {
+		safeWarnings := make([]string, 0, len(res.ClinicalWarnings))
+		for _, w := range res.ClinicalWarnings {
+			masked := maskInlinePII(w)
+			if violatesNonDiagnosticGuard(masked) {
+				continue
+			}
+			safeWarnings = append(safeWarnings, masked)
+		}
+		res.ClinicalWarnings = safeWarnings
+	}
+
+	// 建立历史病历记载原文白名单 (同时容纳原始行与归一化脱敏行)
 	documented := make(map[string]bool)
 	for _, r := range authorizedRecords {
 		for _, l := range strings.Split(r.TreatmentPlan, "\n") {
 			l = strings.TrimSpace(l)
 			if l != "" {
 				documented[l] = true
+				if masked := strings.TrimSpace(maskInlinePII(l)); masked != "" {
+					documented[masked] = true
+				}
 			}
 		}
 	}
@@ -1849,7 +2111,7 @@ func (s *AIDiagnosticService) excerptDocumentedHistoricalMedications(authorizedR
 		}
 		lines := strings.Split(r.TreatmentPlan, "\n")
 		for _, l := range lines {
-			l = strings.TrimSpace(l)
+			l = strings.TrimSpace(maskInlinePII(l))
 			// 仅摘录形如「药品名 + 规格/用法」的记载行，过滤编号前缀与空行
 			if l == "" || seen[l] || isPureBracketHeader(l) {
 				continue
@@ -1981,27 +2243,73 @@ func (s *AIDiagnosticService) buildDiagnosticPrompt(
 	return sb.String()
 }
 
-// callExternalLLM 调用外部真实大模型接口 (OpenAI 协议兼容)
-func (s *AIDiagnosticService) callExternalLLM(ctx context.Context, requestID, apiURL, apiKey, modelName, prompt string) (*model.DiagnosticAssistResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	endpoint := apiURL
-	if !strings.HasSuffix(endpoint, "/chat/completions") {
-		endpoint = strings.TrimRight(endpoint, "/") + "/chat/completions"
-	}
+type externalLLMOptions struct {
+	Temperature     float64
+	Thinking        string
+	ReasoningEffort string
+}
 
+func isDeepSeekTarget(apiURL, modelName string) bool {
+	return strings.Contains(strings.ToLower(apiURL), "deepseek.com") ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "deepseek-")
+}
+
+func buildExternalLLMRequestBody(apiURL, modelName, prompt string, opts externalLLMOptions) map[string]interface{} {
 	reqBody := map[string]interface{}{
 		"model": modelName,
 		"messages": []map[string]string{
 			{"role": "system", "content": "你是一位医疗电子病历结构化梳理专家，严格以 JSON 格式输出分析结果。你只做病历检索摘要、知情状态核验与 SOAP 客观汇总：绝对禁止输出新疾病诊断 (predicted_diseases 必须为空数组)，禁止推荐或合成任何新处方用药。"},
 			{"role": "user", "content": prompt},
 		},
-		"temperature": 0.2,
+		"stream":     false,
+		"max_tokens": 8192,
 		"response_format": map[string]string{
 			"type": "json_object",
 		},
 	}
+
+	temp := opts.Temperature
+	if temp <= 0 {
+		temp = 0.2
+	}
+	thinking := strings.ToLower(strings.TrimSpace(opts.Thinking))
+	effort := strings.ToLower(strings.TrimSpace(opts.ReasoningEffort))
+
+	if isDeepSeekTarget(apiURL, modelName) {
+		if thinking == "enabled" || thinking == "disabled" {
+			reqBody["thinking"] = map[string]string{"type": thinking}
+		}
+		if thinking == "enabled" && effort != "" {
+			reqBody["reasoning_effort"] = effort
+		}
+		if thinking != "enabled" {
+			reqBody["temperature"] = temp
+		}
+	} else {
+		reqBody["temperature"] = temp
+	}
+	return reqBody
+}
+
+// callExternalLLM 调用外部真实大模型接口 (OpenAI 协议兼容)
+func (s *AIDiagnosticService) callExternalLLM(ctx context.Context, requestID, apiURL, apiKey, modelName, prompt string) (*model.DiagnosticAssistResult, error) {
+	return s.callExternalLLMWithOptions(ctx, requestID, apiURL, apiKey, modelName, prompt, externalLLMOptions{
+		Temperature:     0.2,
+		Thinking:        "enabled",
+		ReasoningEffort: "high",
+	})
+}
+
+func (s *AIDiagnosticService) callExternalLLMWithOptions(ctx context.Context, requestID, apiURL, apiKey, modelName, prompt string, opts externalLLMOptions) (*model.DiagnosticAssistResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	endpoint := strings.TrimSpace(apiURL)
+	if !strings.HasSuffix(endpoint, "/chat/completions") {
+		endpoint = strings.TrimRight(endpoint, "/") + "/chat/completions"
+	}
+
+	reqBody := buildExternalLLMRequestBody(endpoint, modelName, prompt, opts)
 
 	bodyBytes, err := json.Marshal(reqBody)
 	if err != nil {
@@ -2046,7 +2354,10 @@ func (s *AIDiagnosticService) callExternalLLM(ctx context.Context, requestID, ap
 		return nil, errors.New("empty choices returned from external AI API")
 	}
 
-	rawContent := openAIResp.Choices[0].Message.Content
+	rawContent := strings.TrimSpace(openAIResp.Choices[0].Message.Content)
+	if rawContent == "" {
+		return nil, errors.New("empty content returned from external AI API")
+	}
 
 	var parsed model.DiagnosticAssistResult
 	if err := json.Unmarshal([]byte(rawContent), &parsed); err != nil {

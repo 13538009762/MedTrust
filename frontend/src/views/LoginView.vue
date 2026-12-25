@@ -211,7 +211,7 @@
                 支持执业医生、医技科室、就诊患者与监管专员登录；临床执业及监管账号由医院管理员核验开设。
               </p>
 
-              <div class="demo-panel">
+              <div v-if="enableDemoAccounts" class="demo-panel">
                 <button
                   type="button"
                   class="demo-toggle-btn"
@@ -360,6 +360,53 @@
                 </div>
               </div>
 
+              <el-form-item label="安全验证码" required class="reg-form-item">
+                <div class="captcha-wrapper">
+                  <el-input
+                    id="register-captcha"
+                    v-model="captchaAnswer"
+                    placeholder="请输入计算结果"
+                    :prefix-icon="Finished"
+                    size="large"
+                    class="captcha-input"
+                    autocomplete="off"
+                  />
+                  <div
+                    class="captcha-img-container"
+                    role="button"
+                    tabindex="0"
+                    aria-label="刷新图形验证码"
+                    title="点击刷新验证码"
+                    @click="fetchCaptcha"
+                    @keydown.enter.prevent="fetchCaptcha"
+                    @keydown.space.prevent="fetchCaptcha"
+                  >
+                    <img
+                      v-if="captchaImg"
+                      :src="captchaImg"
+                      alt="验证码"
+                      class="captcha-img"
+                    />
+                    <span
+                      v-if="captchaImg"
+                      class="captcha-refresh-hint"
+                      aria-hidden="true"
+                    >
+                      <el-icon><Refresh /></el-icon>
+                      <span>点击刷新</span>
+                    </span>
+                    <span v-else-if="captchaLoading" class="captcha-loading">
+                      <el-icon class="is-loading"><Loading /></el-icon>
+                      加载中
+                    </span>
+                    <span v-else class="captcha-loading is-retry">
+                      <el-icon><Refresh /></el-icon>
+                      点击刷新
+                    </span>
+                  </div>
+                </div>
+              </el-form-item>
+
               <el-button
                 type="primary"
                 class="login-btn"
@@ -384,13 +431,13 @@
     <!-- 底部通栏磨砂状态栏 -->
     <footer class="bottom-bar">
       <div class="bottom-left">
-        <span class="bottom-strong">互认医联体</span>
+        <span class="bottom-strong">跨院互认网络</span>
         <span class="bottom-dot" aria-hidden="true">·</span>
-        <span>第一人民医院（总院） / 省立中心医院 / 协和医学中心</span>
+        <span>支持区域医联体与各级医疗机构协同接入</span>
       </div>
 
       <div class="bottom-center">
-        <span>密码学可信鉴权 · X.509 机构认证 · 等保三级合规</span>
+        <span>可信身份鉴权 · 多机构资质认证 · 全链路合规审计</span>
       </div>
 
       <div class="bottom-right">
@@ -512,13 +559,17 @@ const featureCards: FeatureCardItem[] = [
   },
 ]
 
-const demoAccounts: DemoAccountItem[] = [
-  { roleLabel: '执业医生', username: 'doc_a', password: '123456', hint: '心内科' },
-  { roleLabel: '医技科室', username: 'tech_lab_a', password: '123456', hint: '检验科' },
-  { roleLabel: '就诊患者', username: 'pat_zhang', password: '123456', hint: '张三' },
-  { roleLabel: '监管专员', username: 'supervisor', password: '123456', hint: '合规督察' },
-  { roleLabel: '系统管理员', username: 'admin', password: '123456', hint: '平台管理' },
-]
+const enableDemoAccounts = import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEMO_ACCOUNTS === 'true'
+
+const demoAccounts: DemoAccountItem[] = enableDemoAccounts
+  ? [
+      { roleLabel: '执业医生', username: 'doc_a', password: '123456', hint: '心内科' },
+      { roleLabel: '医技科室', username: 'tech_lab_a', password: '123456', hint: '检验科' },
+      { roleLabel: '就诊患者', username: 'pat_zhang', password: '123456', hint: '张三' },
+      { roleLabel: '监管专员', username: 'supervisor', password: '123456', hint: '合规督察' },
+      { roleLabel: '系统管理员', username: 'admin', password: '123456', hint: '平台管理' },
+    ]
+  : []
 
 const chainConnected = computed<boolean>(() => Boolean(chainStatus.value?.connected))
 
@@ -668,6 +719,7 @@ function switchToRegister(): void {
     confirm_password: '',
   }
   mode.value = 'register'
+  void fetchCaptcha()
 }
 
 function handleInstitutionAppeal(): void {
@@ -806,6 +858,10 @@ async function handleRegister(): Promise<void> {
     ElMessage.warning('两次输入的密码不一致，请核对')
     return
   }
+  if (!captchaAnswer.value.trim()) {
+    ElMessage.warning('请输入安全验证码计算结果')
+    return
+  }
 
   regLoading.value = true
   try {
@@ -815,6 +871,8 @@ async function handleRegister(): Promise<void> {
       id_card: regForm.value.id_card,
       phone: regForm.value.phone,
       password: regForm.value.password,
+      captcha_answer: captchaAnswer.value.trim(),
+      captcha_token: captchaToken.value,
     })
 
     if (res.code === 200) {
@@ -833,6 +891,7 @@ async function handleRegister(): Promise<void> {
     if (!isErrorToastShown(err)) {
       ElMessage.error(extractApiErrorMessage(err, '注册失败'))
     }
+    void fetchCaptcha()
   } finally {
     regLoading.value = false
   }

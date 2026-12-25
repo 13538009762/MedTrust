@@ -108,14 +108,19 @@
           <div class="profile-main-meta">
             <div class="name-row">
               <span class="patient-name">{{ selectedPatient.real_name }}</span>
-              <el-tag :type="selectedPatient.gender === '女' ? 'danger' : 'primary'" effect="plain" class="meta-tag">
-                {{ selectedPatient.gender || '男' }}
+              <el-tag :type="selectedPatient.gender === '女' ? 'danger' : (selectedPatient.gender === '男' ? 'primary' : 'info')" effect="plain" class="meta-tag">
+                {{ selectedPatient.gender || '性别未登记' }}
               </el-tag>
               <el-tag type="info" effect="plain" class="meta-tag">
-                {{ selectedPatient.age }} 岁
+                {{ selectedPatient.age ? `${selectedPatient.age} 岁` : '年龄未登记' }}
               </el-tag>
-              <el-tag type="success" effect="plain" class="meta-tag">
-                医保参保正常
+              <el-tag
+                size="small"
+                :type="selectedPatient.id_card ? 'success' : 'warning'"
+                effect="plain"
+                class="meta-tag"
+              >
+                {{ selectedPatient.id_card ? '实名档案已登记' : '实名信息待补录' }}
               </el-tag>
               <span class="patient-no-badge">ID: {{ selectedPatient.user_no || `PAT_${selectedPatient.id}` }}</span>
             </div>
@@ -145,9 +150,46 @@
           </div>
 
           <div class="profile-actions-right">
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :icon="Edit"
+              :disabled="auth.user?.status === 'RESTRICTED' || auth.user?.hospital_status === 0"
+              :title="auth.user?.status === 'RESTRICTED' ? '当前账号处于监管受限状态，无法修改急救档案' : (auth.user?.hospital_status === 0 ? '所属机构已停用' : '核验并编辑该患者急救健康档案')"
+              @click="emergencyProfileDialogVisible = true"
+            >
+              编辑急救档案
+            </el-button>
             <el-button size="small" :icon="Refresh" @click="refreshPatientRecords" :loading="loadingRecords">
               刷新病历
             </el-button>
+          </div>
+        </div>
+
+        <!-- 急救档案最新编辑人溯源条 -->
+        <div class="emergency-editor-bar">
+          <div class="eeb-left">
+            <span class="eeb-title">急救档案来源溯源：</span>
+            <template v-if="selectedPatient.emergency_profile_editor">
+              <el-tag
+                size="small"
+                :type="selectedPatient.emergency_profile_editor.role === 'doctor' ? 'primary' : 'success'"
+                effect="light"
+                disable-transitions
+              >
+                {{ selectedPatient.emergency_profile_editor.role === 'doctor' ? '医生核验' : '患者自填' }}
+              </el-tag>
+              <span class="eeb-editor">
+                最新编辑人：<strong>{{ formatEmergencyEditorLabel(selectedPatient.emergency_profile_editor) }}</strong>
+              </span>
+              <span v-if="selectedPatient.emergency_profile_editor.updated_at" class="eeb-time">
+                · 更新于 {{ selectedPatient.emergency_profile_editor.updated_at }}
+              </span>
+            </template>
+            <span v-else class="eeb-empty">
+              尚未登记持久化急救档案（点击右上角“编辑急救档案”补充，保存后自动记录最新编辑人身份）
+            </span>
           </div>
         </div>
 
@@ -206,6 +248,12 @@
                 </div>
                 <div class="allergy-safe-sub text-muted">
                   档案已明确否认过敏史 · 常规用药仍需密切观察不良反应
+                </div>
+              </div>
+              <div v-if="selectedPatient.derived_allergy_clues?.length" class="derived-clue-box">
+                <div class="derived-clue-title">已授权病历线索（须核实）：</div>
+                <div v-for="(clue, idx) in selectedPatient.derived_allergy_clues" :key="idx" class="derived-clue-item">
+                  {{ clue }}
                 </div>
               </div>
             </div>
@@ -270,7 +318,20 @@
             </div>
             <div class="bento-body">
               <div class="chronic-text">
-                {{ selectedPatient.chronic_diseases || '暂未登记既往重大慢性病史' }}
+                {{ normalizeClinicalValue(selectedPatient.chronic_diseases) || '暂未登记既往重大慢性病史' }}
+              </div>
+              <div v-if="selectedPatient.derived_chronic_diseases?.length" class="derived-chronic-row">
+                <span class="derived-chronic-label">已授权病历提取：</span>
+                <el-tag
+                  v-for="item in selectedPatient.derived_chronic_diseases"
+                  :key="item"
+                  size="small"
+                  type="primary"
+                  effect="light"
+                  disable-transitions
+                >
+                  {{ item }}
+                </el-tag>
               </div>
               <p class="bento-note">用药注意靶器官损伤与并发症相互作用</p>
             </div>
@@ -562,14 +623,15 @@
               </template>
             </el-table-column>
 
-            <el-table-column prop="encounter_type" label="就诊类型" width="95" align="center">
+            <el-table-column prop="encounter_type" label="就诊类型" width="110" align="center">
               <template #default="{ row }">
                 <el-tag
                   size="small"
-                  :type="row.encounter_type === '急诊' ? 'danger' : row.encounter_type === '复诊' ? 'warning' : 'primary'"
+                  :type="row.encounter_type === 'EMERGENCY' || row.encounter_type === '急诊' ? 'danger' : (row.encounter_type === 'INPATIENT' || row.encounter_type === '复诊' ? 'warning' : 'primary')"
                   effect="plain"
+                  disable-transitions
                 >
-                  {{ row.encounter_type || '普通门诊' }}
+                  {{ formatEncounterType(row.encounter_type) }}
                 </el-tag>
               </template>
             </el-table-column>
@@ -1141,6 +1203,16 @@
       @adopt-soap="handleAdoptEmergencySOAP"
       @adopt-treatment="handleAdoptEmergencyTreatment"
     />
+
+    <!-- 医生核验与编辑患者急救健康档案弹窗 -->
+    <EmergencyProfileEditDialog
+      v-model="emergencyProfileDialogVisible"
+      mode="doctor"
+      :patient-name="selectedPatient?.real_name"
+      :initial-profile="selectedPatient"
+      :saving="savingEmergencyProfile"
+      @submit="handleSaveEmergencyProfile"
+    />
   </div>
 </template>
 
@@ -1158,6 +1230,7 @@ const isWideScreen = computed(() => windowWidth.value >= 1200)
 import {
   Search,
   FirstAidKit,
+  Edit,
   CircleCheck,
   CircleCheckFilled,
   Warning,
@@ -1192,24 +1265,28 @@ import {
   resolveBloodTypeState,
   resolveAllergyState,
   resolveRecordDisplayMeta,
-  resolveEmergencyInfectionViewModel
+  resolveEmergencyInfectionViewModel,
+  formatEmergencyEditorLabel
 } from '@/utils/emergencyPatientUtils'
 import {
   getCaptchaApi,
   listPatientsApi,
   listRecordsApi,
   getRecordDetailApi,
-  listHospitalsApi,
   listDepartmentsApi,
   getPatientInfectionRisksApi,
+  updatePatientEmergencyProfileApi,
   applyConsentRequestApi,
   batchConsentRequestApi,
   unlockPatientKeyApi,
   breakGlassEmergencyBatchApi
 } from '../../api'
 import { useAuthStore } from '../../stores/auth'
+import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import AiDiagnosticDialog from '../../components/AiDiagnosticDialog.vue'
+import EmergencyProfileEditDialog from '../../components/EmergencyProfileEditDialog.vue'
+import type { UpdateEmergencyProfileReq } from '@/types'
 import axios from 'axios'
 import { evaluateVitalSummaryTags } from '@/utils/vitalSignsEvaluator'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
@@ -1305,6 +1382,36 @@ const batchConsentForm = ref({
 
 // AI 跨期全景推演弹窗状态
 const aiDiagnosticVisible = ref(false)
+const emergencyProfileDialogVisible = ref(false)
+const savingEmergencyProfile = ref(false)
+
+async function handleSaveEmergencyProfile(payload: UpdateEmergencyProfileReq) {
+  const patientId = Number(selectedPatient.value?.id || 0)
+  if (!patientId) return
+  savingEmergencyProfile.value = true
+  try {
+    const res = await updatePatientEmergencyProfileApi(patientId, payload)
+    if (res?.code === 200 && res.data) {
+      const preservedAlert = selectedPatient.value?.infection_alert ?? null
+      const merged = { ...res.data, infection_alert: preservedAlert }
+      selectedPatient.value = merged
+      candidatePatients.value = candidatePatients.value.map((p: any) =>
+        p.id === patientId ? { ...p, ...res.data } : p
+      )
+      matchedCandidates.value = matchedCandidates.value.map((p: any) =>
+        p.id === patientId ? { ...p, ...res.data } : p
+      )
+      emergencyProfileDialogVisible.value = false
+      ElMessage.success('急救健康档案已保存并记录您的最新编辑身份')
+    }
+  } catch (err: any) {
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || '保存急救健康档案失败')
+    }
+  } finally {
+    savingEmergencyProfile.value = false
+  }
+}
 
 // 密钥核验验证码状态
 const keyUnlockCaptchaImg = ref('')
@@ -1365,37 +1472,27 @@ function resetEmergencyForm() {
   }
 }
 
-// 医院与科室字典缓存（启动时自动从后端系统字典表动态刷新，避免新增医院/科室错显）
-const hospitals = ref<Record<number, string>>({
-  1: '第一人民医院 (医联体总院)',
-  2: '省立中心医院 (第二人民医院)',
-  3: '协和医学中心 (第三人民医院)',
+const hospitalDirectory = useHospitalDirectoryStore()
+
+// 医院与科室字典统一复用全局 useHospitalDirectoryStore 与后端科室接口，避免硬编码示例名称
+const hospitals = computed<Record<number, string>>(() => {
+  const map: Record<number, string> = {}
+  for (const h of hospitalDirectory.hospitals) {
+    if (h?.id && h?.name) map[h.id] = h.name
+  }
+  return map
 })
 
-const departments = ref<Record<number, string>>({
-  1: '心血管内科',
-  2: '急诊重症监护科 (EICU)',
-  3: '骨创伤外科',
-  4: '神经内科',
-  5: '呼吸与危重症医学科',
-  6: '消化内科',
-})
+const departments = ref<Record<number, string>>({})
 
 async function loadOrgDictionaries() {
   try {
-    const [hospRes, deptRes] = await Promise.allSettled([
-      listHospitalsApi(),
+    const [, deptRes] = await Promise.allSettled([
+      hospitalDirectory.ensureLoaded(),
       listDepartmentsApi(),
     ])
-    if (hospRes.status === 'fulfilled' && hospRes.value?.code === 200 && Array.isArray(hospRes.value.data)) {
-      const next: Record<number, string> = { ...hospitals.value }
-      for (const h of hospRes.value.data) {
-        if (h?.id && h?.name) next[h.id] = h.name
-      }
-      hospitals.value = next
-    }
     if (deptRes.status === 'fulfilled' && deptRes.value?.code === 200 && Array.isArray(deptRes.value.data)) {
-      const next: Record<number, string> = { ...departments.value }
+      const next: Record<number, string> = {}
       for (const d of deptRes.value.data) {
         if (d?.id && d?.name) next[d.id] = d.name
       }
@@ -1925,7 +2022,6 @@ async function submitEmergencyAccess() {
       patient_id: selectedPatient.value.id,
       emergency_reason: emergencyForm.value.emergencyReason,
       description: emergencyForm.value.description,
-      doctorConfirmed: true,
       doctor_confirmed: true,
     })
     ElMessage.success(res.message || '急救绿色通道已激活！已成功为该患者解除全量密文保护，存证实时广播至 Fabric 联盟链！')

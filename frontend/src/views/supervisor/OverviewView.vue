@@ -1316,7 +1316,6 @@ function renderFunnelChart(funnelData: any) {
   height: 7px;
   border-radius: 50%;
   background: #10b981;
-  will-change: transform, opacity;
   animation: pulse-green 1.8s infinite;
 }
 .stream-filter-box {

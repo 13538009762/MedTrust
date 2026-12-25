@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/risk"
 	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
 )
@@ -28,6 +29,22 @@ type AccessRequestInput struct {
 	PrecheckOnly bool
 }
 
+func hasHighAnomalyRisk(eval risk.RiskEvaluation) bool {
+	if eval.Level != "HIGH" {
+		return false
+	}
+	for _, f := range eval.Factors {
+		if !f.Triggered {
+			continue
+		}
+		switch f.RuleID {
+		case "RULE-F1", "RULE-F2", "RULE-H1", "RULE-S1", "RULE-DB1":
+			return true
+		}
+	}
+	return false
+}
+
 // SubmitAccessRequest 医生发起常规访问申请：风控评估 + 申请单落库 + 审计
 func (s *AccessRequestService) SubmitAccessRequest(ctx context.Context, doctorID uint64, input AccessRequestInput) (*AccessDecision, error) {
 	var doctor model.User
@@ -39,13 +56,24 @@ func (s *AccessRequestService) SubmitAccessRequest(ctx context.Context, doctorID
 		record = *r
 	}
 
-	decision, err := DefaultAccessEngine.EvaluateAccess(doctorID, input.PatientID, input.RecordID, false)
+	decision, err := DefaultAccessEngine.Evaluate(AccessRequest{
+		UserID:      doctorID,
+		Role:        "doctor",
+		PatientID:   input.PatientID,
+		RecordID:    input.RecordID,
+		Action:      "VIEW",
+		Purpose:     input.Purpose,
+		Source:      "WEB",
+		IPAddress:   clientIPFromContext(ctx),
+		IsEmergency: false,
+		DryRun:      input.PrecheckOnly,
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	// IDOR 或高危拒绝拦截：绝不允许将患者与非本人病历关联入库为 PENDING 申请，防止跨患者信息探测与泄露
-	if record.ID == 0 || record.PatientID != input.PatientID || decision.Decision == "REJECTED" {
+	// IDOR 或高危拒绝/异常高风险拦截：绝不允许将患者与非本人病历关联入库为 PENDING 申请，防止跨患者信息探测与异常申请刷屏
+	if record.ID == 0 || record.PatientID != input.PatientID || decision.Decision == "REJECTED" || hasHighAnomalyRisk(decision.RiskEvaluation) {
 		targetID := record.RecordNo
 		if targetID == "" {
 			targetID = fmt.Sprintf("REC_%d", input.RecordID)
@@ -139,7 +167,7 @@ func (s *AccessRequestService) ApplyConsent(ctx context.Context, doctorID uint64
 		input.ScopeType = "SINGLE"
 	} else if input.PatientID > 0 {
 		pat, err := repository.DefaultUserRepository.FindByID(input.PatientID)
-		if err != nil || pat == nil {
+		if err != nil || pat == nil || pat.Role != "patient" {
 			return nil, ErrPatientNotFound
 		}
 		targetPatientID = pat.ID
@@ -236,6 +264,11 @@ func (s *AccessRequestService) BatchApplyConsent(ctx context.Context, doctorID u
 		return nil, eligErr
 	}
 	doctor := *docPtr
+
+	pat, pErr := repository.DefaultUserRepository.FindByID(input.PatientID)
+	if pErr != nil || pat == nil || pat.Role != "patient" {
+		return nil, ErrPatientNotFound
+	}
 
 	if input.Purpose == "" {
 		input.Purpose = "急救临床协同诊疗，批量申请调阅患者既往受控病历档案"
@@ -383,7 +416,8 @@ func (s *AccessRequestService) ApproveRequest(ctx context.Context, patientID uin
 		return nil, ErrRequestAlreadyHandled
 	}
 	now := time.Now()
-	if !req.ExpireAt.IsZero() && !req.ExpireAt.After(now) {
+	hasExpireAt := !req.ExpireAt.IsZero() && req.ExpireAt.After(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
+	if hasExpireAt && !req.ExpireAt.After(now) {
 		_ = repository.Transaction(func(tx *repository.TxRunner) error {
 			_, err := tx.Model(&model.AccessRequest{}).
 				Where("id = ? AND patient_id = ? AND status = 'PENDING'", req.ID, patientID).
@@ -391,6 +425,11 @@ func (s *AccessRequestService) ApproveRequest(ctx context.Context, patientID uin
 			return err
 		})
 		return nil, ErrRequestExpired
+	}
+
+	// 审批前复核申请医生当前执业资格与医院启停状态（防提交后受限/停用/离职仍被误核准）
+	if _, eligErr := validateKeyUnlockDoctorEligibility(req.DoctorID, req.TargetHospitalID); eligErr != nil {
+		return nil, ErrRequestDoctorIneligible
 	}
 
 	days, clampErr := ClampAuthDays(req.Days, 7)
@@ -430,6 +469,7 @@ func (s *AccessRequestService) ApproveRequest(ctx context.Context, patientID uin
 				"status":     "APPROVED",
 				"decision":   "ALLOWED",
 				"scope_type": scopeType,
+				"days":       days,
 			})
 		if err != nil {
 			return err
@@ -445,6 +485,7 @@ func (s *AccessRequestService) ApproveRequest(ctx context.Context, patientID uin
 	req.Status = "APPROVED"
 	req.Decision = "ALLOWED"
 	req.ScopeType = scopeType
+	req.Days = days
 
 	txID, _, cErr := CommitAssetWithCompensation("AUTHORIZATION", authNo, map[string]interface{}{
 		"auth_no":     authNo,

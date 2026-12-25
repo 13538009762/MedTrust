@@ -10,6 +10,7 @@ import (
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/pkg/crypto"
+	"medtrust-backend/pkg/ipfs"
 	"medtrust-backend/repository"
 	"strconv"
 	"strings"
@@ -245,6 +246,8 @@ func (s *MedicalService) VerifyRecordDetailed(r *model.MedicalRecord) *VerifyRec
 		}
 
 		// 全附件遍历直连验真：每一份含 CID 的附件都必须通过 Kubo 远端拉取 + AES-256-GCM 认证标签校验 + 明文哈希一致性校验
+		// 注意：遇 ErrKEKMismatch 或 ErrIPFSNodeUnavailable 时严禁提前 return，必须继续执行阶段二临床综合哈希比对！
+		var stage1DeferredKind string
 		decryptedHashes := make(map[int]string, len(r.Files))
 		primaryIdx := -1
 		for idx := range r.Files {
@@ -256,14 +259,18 @@ func (s *MedicalService) VerifyRecordDetailed(r *model.MedicalRecord) *VerifyRec
 				_, decHash, decErr := s.DecryptFileAndComputeHashVerified(r, f, true)
 				if decErr != nil {
 					if errors.Is(decErr, crypto.ErrKEKMismatch) {
-						r.CurrentHash = ComputeRecordHashV2(r)
-						r.IsTampered = false
-						r.Verified = false
+						stage1DeferredKind = "KEK_MISMATCH"
 						detail.FileStagePassed = false
 						detail.LocalFileHash = "KEK_MISMATCH"
 						detail.FileStageDetail = fmt.Sprintf("【密钥轮转提示】附件 %s 的信封 KEK 标识与当前配置主密钥不匹配，请配置 AES_PREVIOUS_MASTER_KEY 或执行 rekey 轮转（非数据篡改）", f.FileName)
-						r.TamperReason = ""
-						return detail
+						break
+					}
+					if errors.Is(decErr, ipfs.ErrIPFSNodeUnavailable) {
+						stage1DeferredKind = "IPFS_NODE_UNAVAILABLE"
+						detail.FileStagePassed = false
+						detail.LocalFileHash = "IPFS_NODE_UNAVAILABLE"
+						detail.FileStageDetail = fmt.Sprintf("【IPFS 连接提示】IPFS 分布式存储节点当前不可达，暂未完成附件 %s 密文解封验真（非数据篡改，待节点恢复后复核）", f.FileName)
+						break
 					}
 					r.CurrentHash = ComputeRecordHashV2(r)
 					r.IsTampered = true
@@ -309,43 +316,48 @@ func (s *MedicalService) VerifyRecordDetailed(r *model.MedicalRecord) *VerifyRec
 			}
 		}
 
-		if primaryFile.IPFSCID != "" {
-			primaryDecHash := decryptedHashes[primaryIdx]
-			matchedHash, fileMatched := MatchRecordChainFileHash(r.Files, primaryFile, primaryDecHash, chainFileHash)
-			// 若匹配到同病历历史附件，确认该附件亦已通过上述真实 IPFS 解密验真
-			if fileMatched && chainFileHash != "" && primaryDecHash != chainFileHash {
-				verifiedSibling := false
-				for idx := range r.Files {
-					if dh, ok := decryptedHashes[idx]; ok && dh == chainFileHash {
-						verifiedSibling = true
-						break
+		if stage1DeferredKind == "" {
+			if primaryFile.IPFSCID != "" {
+				primaryDecHash := decryptedHashes[primaryIdx]
+				matchedHash, fileMatched := MatchRecordChainFileHash(r.Files, primaryFile, primaryDecHash, chainFileHash)
+				// 若匹配到同病历历史附件，确认该附件亦已通过上述真实 IPFS 解密验真
+				if fileMatched && chainFileHash != "" && primaryDecHash != chainFileHash {
+					verifiedSibling := false
+					for idx := range r.Files {
+						if dh, ok := decryptedHashes[idx]; ok && dh == chainFileHash {
+							verifiedSibling = true
+							break
+						}
+					}
+					if !verifiedSibling {
+						fileMatched = false
 					}
 				}
-				if !verifiedSibling {
-					fileMatched = false
+				detail.LocalFileHash = matchedHash
+				if !fileMatched || (primaryFile.EncryptedDEK != "" && chainFileHash == "") {
+					expectedFH := chainFileHash
+					if expectedFH == "" {
+						expectedFH = primaryFile.FileHash
+					}
+					r.CurrentHash = ComputeRecordHashV2(r)
+					r.IsTampered = true
+					r.Verified = false
+					detail.FileStagePassed = false
+					detail.FileStageDetail = "【严重告警】IPFS 解密明文计算的 SHA-256 指纹与链上登记 FileHash 不匹配，附件可能遭篡改替换"
+					r.TamperReason = fmt.Sprintf("【IPFS 密文安全告警】IPFS 解密明文 SHA-256 (%s...) 与链上登记文件指纹 (%s...) 不匹配！", ShortHashPrefix(primaryDecHash), ShortHashPrefix(expectedFH))
+					return detail
 				}
+				detail.FileStagePassed = true
+				detail.FileStageDetail = fmt.Sprintf("已直连 IPFS 完成全部 %d 份附件拉取与 AES-256-GCM 认证标签/AAD 校验，解密明文 SHA-256 指纹与链上登记 FileHash 完全吻合", len(r.Files))
+			} else {
+				detail.LocalFileHash = primaryFile.FileHash
+				detail.FileStagePassed = true
+				detail.FileStageDetail = "附件与医学影像二进制明文计算的 SHA-256 指纹与链上登记 FileHash 完全吻合"
 			}
-			detail.LocalFileHash = matchedHash
-			if !fileMatched || (primaryFile.EncryptedDEK != "" && chainFileHash == "") {
-				expectedFH := chainFileHash
-				if expectedFH == "" {
-					expectedFH = primaryFile.FileHash
-				}
-				r.CurrentHash = ComputeRecordHashV2(r)
-				r.IsTampered = true
-				r.Verified = false
-				detail.FileStagePassed = false
-				detail.FileStageDetail = "【严重告警】IPFS 解密明文计算的 SHA-256 指纹与链上登记 FileHash 不匹配，附件可能遭篡改替换"
-				r.TamperReason = fmt.Sprintf("【IPFS 密文安全告警】IPFS 解密明文 SHA-256 (%s...) 与链上登记文件指纹 (%s...) 不匹配！", ShortHashPrefix(primaryDecHash), ShortHashPrefix(expectedFH))
-				return detail
-			}
-			detail.FileStagePassed = true
-			detail.FileStageDetail = fmt.Sprintf("已直连 IPFS 完成全部 %d 份附件拉取与 AES-256-GCM 认证标签/AAD 校验，解密明文 SHA-256 指纹与链上登记 FileHash 完全吻合", len(r.Files))
-		} else {
-			detail.LocalFileHash = primaryFile.FileHash
-			detail.FileStagePassed = true
-			detail.FileStageDetail = "附件与医学影像二进制明文计算的 SHA-256 指纹与链上登记 FileHash 完全吻合"
 		}
+
+		// 阶段 2 之前若阶段一被暂缓（KEK_MISMATCH / IPFS_NODE_UNAVAILABLE），继续执行阶段二临床综合哈希比对
+		_ = stage1DeferredKind
 	}
 
 	// 阶段 2：优先执行 v2（全归属字段 + 全附件排序指纹）精确比对；向下兼容存量 v1 种子/历史链上资产
@@ -371,7 +383,7 @@ func (s *MedicalService) VerifyRecordDetailed(r *model.MedicalRecord) *VerifyRec
 	r.CurrentHash = matchedHash
 	detail.ClinicalStagePassed = matched
 
-	// 严密安全校验：凡是计算哈希与链上不可篡改指纹不相等的，绝对判定为篡改！
+	// 严密安全校验：凡是计算哈希与链上不可篡改指纹不相等的，绝对判定为篡改！（即使阶段一处于 KEK_MISMATCH / IPFS_NODE_UNAVAILABLE）
 	if !matched {
 		r.IsTampered = true
 		r.Verified = false
@@ -384,6 +396,11 @@ func (s *MedicalService) VerifyRecordDetailed(r *model.MedicalRecord) *VerifyRec
 			subChain = subChain[:16]
 		}
 		r.TamperReason = fmt.Sprintf("【区块链安全告警】病历关键临床数据（主诉/现病史/体征/诊断/处置）或文件指纹已被恶意篡改！当前哈希: %s..., 链上不可篡改凭证: %s...", subMatched, subChain)
+	} else if detail.LocalFileHash == "KEK_MISMATCH" || detail.LocalFileHash == "IPFS_NODE_UNAVAILABLE" {
+		// 阶段二临床字段完整未篡改，仅阶段一因密钥轮转或 IPFS 离线暂未解封 -> 非篡改但尚未 Verified
+		r.IsTampered = false
+		r.Verified = false
+		r.TamperReason = ""
 	} else {
 		r.IsTampered = false
 		r.Verified = true
@@ -393,13 +410,15 @@ func (s *MedicalService) VerifyRecordDetailed(r *model.MedicalRecord) *VerifyRec
 
 // EnsureBaselineLedgerAnchored 初始化或补充链上初始资产存证，确保种子病历在数据库被攻击篡改前已将基准哈希固化在 Fabric 账本中
 func EnsureBaselineLedgerAnchored() {
+	if config.AppConfig.IsProduction() {
+		return
+	}
 	if blockchain.DefaultService == nil {
 		return
 	}
 
 	// 1. 仅在非生产模式下自动注入与更新 3 份标准种子病历 (REC20250501001, REC20250502002, REC20250503003)
-	if !config.AppConfig.IsProduction() {
-		seedRecordDefinitions := []struct {
+	seedRecordDefinitions := []struct {
 			RecordNo       string
 			PatientUserNo  string
 			DoctorUserNo   string
@@ -566,17 +585,15 @@ func EnsureBaselineLedgerAnchored() {
 				"encounter_type": seed.EncounterType,
 				"create_time":    seedNow.Format(time.RFC3339),
 			})
-			// 若真实 Fabric 或 MockLedger 链上资产已存在导致 CommitAsset 报错，绝不用未上链的新随机 CID 覆盖 MySQL 附件，防止链上链下 CID 脑裂
-			if commitErr != nil && isChainAlreadyExistsOrTerminalErr(commitErr) {
+			// 若真实 Fabric 或 MockLedger 上链失败（含“已存在”或任意瞬态网络抖动），绝不用未上链的新随机 CID 覆盖 MySQL 附件，防止链上链下 CID 脑裂
+			if commitErr != nil || txID == "" {
 				_ = ipfsSvc.Delete(cid)
 				if recFound {
-					log.Printf("[EnsureBaselineLedgerAnchored] ℹ️ 种子病历 %s 链上资产已存在，保留既有链上锚点与附件绑定 (TxID=%s)", seed.RecordNo, existing.FabricTxID)
+					log.Printf("[EnsureBaselineLedgerAnchored] ⚠️ 种子病历 %s 上链跳过/失败，保留既有链上锚点与附件绑定 (TxID=%s, err=%v)", seed.RecordNo, existing.FabricTxID, commitErr)
+				} else {
+					log.Printf("[EnsureBaselineLedgerAnchored] ⚠️ 种子病历 %s 初始上链失败，已清理临时密文 (err=%v)", seed.RecordNo, commitErr)
 				}
 				continue
-			}
-			if (commitErr != nil || txID == "") && recFound && existing.FabricTxID != "" {
-				txID = existing.FabricTxID
-				height = existing.BlockHeight
 			}
 
 			if !recFound {
@@ -605,21 +622,31 @@ func EnsureBaselineLedgerAnchored() {
 					SyncStatus:     seedSyncStatus,
 					CreatedAt:      seedNow,
 				}
-				_ = repository.DefaultMedicalRepository.CreateRecord(&record)
-				fileRec := model.MedicalFile{
-					RecordID:     record.ID,
-					FileName:     seedFileName,
-					FileType:     "pdf",
-					FileSize:     uint64(len(fileData)),
-					IPFSCID:      cid,
-					EncryptedDEK: encDEK,
-					IVNonce:      ivNonce,
-					FileHash:     fileHash,
-					CreatedAt:    seedNow,
+				if txErr := repository.Transaction(func(tx *repository.TxRunner) error {
+					if err := tx.Create(&record); err != nil {
+						return fmt.Errorf("创建种子病历失败: %w", err)
+					}
+					fileRec := model.MedicalFile{
+						RecordID:     record.ID,
+						FileName:     seedFileName,
+						FileType:     "pdf",
+						FileSize:     uint64(len(fileData)),
+						IPFSCID:      cid,
+						EncryptedDEK: encDEK,
+						IVNonce:      ivNonce,
+						FileHash:     fileHash,
+						CreatedAt:    seedNow,
+					}
+					if err := tx.Create(&fileRec); err != nil {
+						return fmt.Errorf("创建种子病历附件失败: %w", err)
+					}
+					return nil
+				}); txErr != nil {
+					log.Printf("[EnsureBaselineLedgerAnchored] ⚠️ 种子病历 %s 事务落库失败: %v", seed.RecordNo, txErr)
+					continue
 				}
-				_ = repository.DefaultMedicalRepository.CreateFile(&fileRec)
 			} else {
-				_ = repository.DefaultMedicalRepository.UpdateMedicalRecordFields(existing.ID, map[string]interface{}{
+				if uErr := repository.DefaultMedicalRepository.UpdateMedicalRecordFields(existing.ID, map[string]interface{}{
 					"fabric_tx_id":    txID,
 					"block_height":    height,
 					"diagnosis":       seed.Diagnosis,
@@ -631,11 +658,16 @@ func EnsureBaselineLedgerAnchored() {
 					"duration":        seed.Duration,
 					"encounter_type":  seed.EncounterType,
 					"department_name": seed.DepartmentName,
-				})
-				_ = repository.DefaultMedicalRepository.UpsertRecordFile(existing.ID, seedFileName, "pdf", uint64(len(fileData)), cid, encDEK, ivNonce, fileHash)
+				}); uErr != nil {
+					log.Printf("[EnsureBaselineLedgerAnchored] ⚠️ 更新种子病历 %s 失败: %v", seed.RecordNo, uErr)
+					continue
+				}
+				if fErr := repository.DefaultMedicalRepository.UpsertRecordFile(existing.ID, seedFileName, "pdf", uint64(len(fileData)), cid, encDEK, ivNonce, fileHash); fErr != nil {
+					log.Printf("[EnsureBaselineLedgerAnchored] ⚠️ 更新种子病历附件 %s 失败: %v", seed.RecordNo, fErr)
+					continue
+				}
 			}
 			log.Printf("[EnsureBaselineLedgerAnchored] ✅ 种子病历 %s 已真实加密注入 IPFS 并锚定账本: TxID=%s, Height=%d", seed.RecordNo, txID, height)
-		}
 	}
 
 	// 2. 检查其余动态上传的已完结病历并确保上链锚定（跳过尚未完成医技检查/终诊的在途就诊单）
@@ -654,31 +686,24 @@ func EnsureBaselineLedgerAnchored() {
 		if rec.IntegrityStatus == "TAMPERED" {
 			continue
 		}
+		// 严禁对数据库已记录 FabricTxID（但链上缺失——属篡改/丢账本证据）的非种子病历自动重锚洗白
+		if rec.FabricTxID != "" {
+			continue
+		}
 		fileHash := ""
 		cid := ""
 		if primary := SelectPrimaryMedicalFile(&rec); primary != nil {
 			fileHash = primary.FileHash
 			cid = primary.IPFSCID
 		}
-		// SUP-08: 禁止启动兜底将因 Kubo 离线暂存的空 CID/空附件记录永久上链锁死
-		if rec.SyncStatus == SyncStatusPending && cid == "" && len(rec.Files) == 0 {
+		// SUP-08: 无论 SyncStatus 为何值，禁止启动兜底将无附件/空 CID 记录永久上链锁死
+		if cid == "" || len(rec.Files) == 0 {
 			continue
 		}
 		clinicalHash := ComputeRecordHash(&rec)
 
-		chainData, exists := blockchain.DefaultService.QueryAsset(rec.RecordNo)
-		needCommit := !exists
-		if exists && chainData != nil {
-			currClinicalHash := strings.TrimSpace(fmt.Sprintf("%v", chainData["clinical_hash"]))
-			currFileHash := strings.TrimSpace(fmt.Sprintf("%v", chainData["file_hash"]))
-			// 绝不覆写已存在链上 clinical_hash 的非种子病历（防止篡改后的 DB 在重启时反向洗白链上账本）；
-			// 仅在历史遗留记录链上缺失 clinical_hash 且文件指纹仍一致时执行一次回填。
-			if (currClinicalHash == "" || currClinicalHash == "<nil>") && fileHash != "" && currFileHash == fileHash {
-				needCommit = true
-			}
-		}
-
-		if needCommit {
+		_, exists := blockchain.DefaultService.QueryAsset(rec.RecordNo)
+		if !exists {
 			txID, height, err := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", rec.RecordNo, map[string]interface{}{
 				"record_no":      rec.RecordNo,
 				"patient_id":     rec.PatientID,

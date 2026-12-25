@@ -69,6 +69,36 @@
   background: var(--mt-success, #059669);
 }
 
+.header-right-chip.is-warning {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+
+.header-right-chip.is-warning .chain-status-dot {
+  background: #d97706;
+}
+
+.header-right-chip.is-danger {
+  background: #fef2f2;
+  color: #dc2626;
+  border-color: #fecaca;
+}
+
+.header-right-chip.is-danger .chain-status-dot {
+  background: #ef4444;
+}
+
+.header-right-chip.is-neutral {
+  background: #f8fafc;
+  color: #475569;
+  border-color: #e2e8f0;
+}
+
+.header-right-chip.is-neutral .chain-status-dot {
+  background: #94a3b8;
+}
+
 /* ── 个人主卡片 ──────────────────────────────── */
 .profile-card {
   margin-bottom: 16px;

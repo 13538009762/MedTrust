@@ -102,6 +102,23 @@ func TestAIDiagnostic_ExcludesTamperedRecords_MixedRecords(t *testing.T) {
 	if err := repository.DB.Create(&recClean).Error; err != nil {
 		t.Fatalf("create recClean failed: %v", err)
 	}
+	// 将干净病历真实锚定到 Mock 账本，确保实时 VerifyRecord 校验通过
+	if cleanTx, cleanHeight, aErr := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", recClean.RecordNo, map[string]interface{}{
+		"record_no":     recClean.RecordNo,
+		"patient_id":    recClean.PatientID,
+		"doctor_id":     recClean.DoctorID,
+		"hospital_id":   recClean.HospitalID,
+		"clinical_hash": ComputeRecordHashV2(&recClean),
+		"data_type":     recClean.DataType,
+		"create_time":   recClean.CreatedAt.UTC().Truncate(time.Second).Format(time.RFC3339),
+	}); aErr != nil {
+		t.Fatalf("anchor recClean failed: %v", aErr)
+	} else {
+		repository.DB.Model(&recClean).Updates(map[string]interface{}{
+			"fabric_tx_id": cleanTx,
+			"block_height": cleanHeight,
+		})
+	}
 	if err := repository.DB.Create(&recTampered).Error; err != nil {
 		t.Fatalf("create recTampered failed: %v", err)
 	}

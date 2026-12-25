@@ -27,7 +27,11 @@ func (ctrl *SupervisorController) Overview(c *gin.Context) {
 	pendingAudits := repository.DefaultEmergencyRepository.CountPendingAudits()
 	totalLogs := repository.DefaultAuditRepository.CountTotal()
 
-	rawTotalTx, blockHeight := blockchain.DefaultService.GetStats()
+	var rawTotalTx int
+	var blockHeight uint64
+	if blockchain.DefaultService != nil {
+		rawTotalTx, blockHeight = blockchain.DefaultService.GetStats()
+	}
 	totalTx := int64(rawTotalTx)
 	if dbTxCount, dbMaxBlock := repository.DefaultAuditRepository.GetBlockchainTxStats(); dbTxCount > totalTx || dbMaxBlock > blockHeight {
 		if dbTxCount > totalTx {
@@ -82,6 +86,18 @@ func (ctrl *SupervisorController) Overview(c *gin.Context) {
 	})
 }
 
+func maskPatientNameForGovernance(name string) string {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) == 1 {
+		return "*"
+	}
+	return string(runes[0]) + strings.Repeat("*", len(runes)-1)
+}
+
 func (ctrl *SupervisorController) ListEmergencyEvents(c *gin.Context) {
 	status := c.Query("status")
 	role := c.GetString("role")
@@ -116,43 +132,78 @@ func (ctrl *SupervisorController) ListEmergencyEvents(c *gin.Context) {
 	recMap := loadRecordsBatch(recordIDSet)
 	hospMap := loadHospitalsBatch(hospIDSet)
 
-	// Batch 2 + DOC-11: 按医生分组时间排序后双指针滑窗，在 O(N log N) 内计算每位医生在 [t-1h, t] 窗口期内的去重破窗突发次数
+	// Batch 2 + DOC-11: 基于未经过 status 过滤的全量窗口事件按医生分组滑窗，在 O(N log N) 内计算每位医生在 [t-1h, t] 窗口期内的去重破窗突发次数
 	// 同批次 batch_no（或独立单次的 event_no）计为 1 次，防止单次抢救解锁同一患者 N 份病历误触发 >8 次高频告警
-	burstCountMap := make(map[int]int64, len(list)*2)
-	docEvents := make(map[uint64][]int)
-	for i := range list {
-		docEvents[list[i].DoctorID] = append(docEvents[list[i].DoctorID], i)
-	}
-	burstKey := func(ev *model.EmergencyAccessEvent) string {
-		if ev.BatchNo != "" {
-			return "B:" + ev.BatchNo
+	burstCountMap := make(map[int]int64, len(list))
+	if role != "patient" && len(list) > 0 {
+		docIDSeen := make(map[uint64]bool)
+		docIDs := make([]uint64, 0)
+		minTime := list[0].CreatedAt
+		maxTime := list[0].CreatedAt
+		for i := range list {
+			if !docIDSeen[list[i].DoctorID] {
+				docIDSeen[list[i].DoctorID] = true
+				docIDs = append(docIDs, list[i].DoctorID)
+			}
+			if list[i].CreatedAt.Before(minTime) {
+				minTime = list[i].CreatedAt
+			}
+			if list[i].CreatedAt.After(maxTime) {
+				maxTime = list[i].CreatedAt
+			}
 		}
-		return "E:" + ev.EventNo
-	}
-	for _, indices := range docEvents {
-		sort.Slice(indices, func(a, b int) bool {
-			return list[indices[a]].CreatedAt.Before(list[indices[b]].CreatedAt)
-		})
-		left := 0
-		upper := 0
-		windowKeyCounts := make(map[string]int)
-		for pos := 0; pos < len(indices); pos++ {
-			curTime := list[indices[pos]].CreatedAt
-			windowStart := curTime.Add(-1 * time.Hour)
-			for upper < len(indices) && !list[indices[upper]].CreatedAt.After(curTime) {
-				k := burstKey(&list[indices[upper]])
-				windowKeyCounts[k]++
-				upper++
+		burstSource := list
+		if fullWin, wErr := repository.DefaultEmergencyRepository.ListEventsForBurstWindow(docIDs, minTime.Add(-1*time.Hour), maxTime); wErr == nil && len(fullWin) > 0 {
+			burstSource = fullWin
+		}
+		burstKey := func(ev *model.EmergencyAccessEvent) string {
+			if ev.BatchNo != "" {
+				return "B:" + ev.BatchNo
 			}
-			for left < upper && list[indices[left]].CreatedAt.Before(windowStart) {
-				k := burstKey(&list[indices[left]])
-				windowKeyCounts[k]--
-				if windowKeyCounts[k] <= 0 {
-					delete(windowKeyCounts, k)
+			return "E:" + ev.EventNo
+		}
+		srcByDoc := make(map[uint64][]model.EmergencyAccessEvent)
+		for i := range burstSource {
+			ev := burstSource[i]
+			srcByDoc[ev.DoctorID] = append(srcByDoc[ev.DoctorID], ev)
+		}
+		for docID := range srcByDoc {
+			evs := srcByDoc[docID]
+			sort.Slice(evs, func(a, b int) bool {
+				return evs[a].CreatedAt.Before(evs[b].CreatedAt)
+			})
+			srcByDoc[docID] = evs
+		}
+		targetByDoc := make(map[uint64][]int)
+		for i := range list {
+			targetByDoc[list[i].DoctorID] = append(targetByDoc[list[i].DoctorID], i)
+		}
+		for docID, indices := range targetByDoc {
+			sort.Slice(indices, func(a, b int) bool {
+				return list[indices[a]].CreatedAt.Before(list[indices[b]].CreatedAt)
+			})
+			evs := srcByDoc[docID]
+			left := 0
+			upper := 0
+			windowKeyCounts := make(map[string]int)
+			for _, idx := range indices {
+				curTime := list[idx].CreatedAt
+				windowStart := curTime.Add(-1 * time.Hour)
+				for upper < len(evs) && !evs[upper].CreatedAt.After(curTime) {
+					k := burstKey(&evs[upper])
+					windowKeyCounts[k]++
+					upper++
 				}
-				left++
+				for left < upper && evs[left].CreatedAt.Before(windowStart) {
+					k := burstKey(&evs[left])
+					windowKeyCounts[k]--
+					if windowKeyCounts[k] <= 0 {
+						delete(windowKeyCounts, k)
+					}
+					left++
+				}
+				burstCountMap[idx] = int64(len(windowKeyCounts))
 			}
-			burstCountMap[indices[pos]] = int64(len(windowKeyCounts))
 		}
 	}
 
@@ -182,6 +233,15 @@ func (ctrl *SupervisorController) ListEmergencyEvents(c *gin.Context) {
 			if list[i].PatientFeedback == "OBJECTED" {
 				list[i].AuditComparisonSummary = service.DefaultEmergencyService.GenerateAuditComparisonSummary(&list[i])
 			}
+		}
+		// admin 运维治理视角隔离患者临床急救叙述与完整姓名
+		if role == "admin" {
+			list[i].Description = "【系统运维治理视角已隐藏临床急救描述】"
+			if strings.TrimSpace(list[i].PatientComment) != "" {
+				list[i].PatientComment = "【系统运维治理视角已隐藏患者临床申诉】"
+			}
+			list[i].AuditComparisonSummary = ""
+			list[i].PatientName = maskPatientNameForGovernance(list[i].PatientName)
 		}
 	}
 
@@ -353,7 +413,11 @@ func (ctrl *SupervisorController) ListAuditLogs(c *gin.Context) {
 }
 
 func (ctrl *SupervisorController) VerifyRecord(c *gin.Context) {
-	recordID, _ := strconv.ParseUint(c.Param("record_id"), 10, 64)
+	recordID, err := strconv.ParseUint(c.Param("record_id"), 10, 64)
+	if err != nil || recordID == 0 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的病历 ID"})
+		return
+	}
 	callerID := c.GetUint64("user_id")
 	callerRole := c.GetString("role")
 
@@ -436,7 +500,11 @@ func (ctrl *SupervisorController) SimulateTamper(c *gin.Context) {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限拦截：篡改演练仅限监管人员 (supervisor) 角色执行"})
 		return
 	}
-	recordID, _ := strconv.ParseUint(c.Param("record_id"), 10, 64)
+	recordID, err := strconv.ParseUint(c.Param("record_id"), 10, 64)
+	if err != nil || recordID == 0 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的病历 ID"})
+		return
+	}
 	res, err := service.DefaultVerificationService.SimulateTamperByActor(recordID, c.GetUint64("user_id"), c.ClientIP())
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
@@ -460,7 +528,11 @@ func (ctrl *SupervisorController) RestoreTamperedRecord(c *gin.Context) {
 		c.JSON(http.StatusForbidden, model.Response{Code: 403, Message: "权限拦截：数据恢复仅限监管人员 (supervisor) 角色执行"})
 		return
 	}
-	recordID, _ := strconv.ParseUint(c.Param("record_id"), 10, 64)
+	recordID, err := strconv.ParseUint(c.Param("record_id"), 10, 64)
+	if err != nil || recordID == 0 {
+		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的病历 ID"})
+		return
+	}
 	res, err := service.DefaultVerificationService.RestoreTamperedRecordByActor(recordID, c.GetUint64("user_id"), c.ClientIP())
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: err.Error()})
@@ -549,7 +621,11 @@ func (ctrl *SupervisorController) ListBlockchainTransactions(c *gin.Context) {
 	txID := c.Query("tx_id")
 	status := c.Query("status")
 
-	list, total, _ := repository.DefaultAuditRepository.ListBlockchainTransactions(businessType, txID, status, offset, pageSize)
+	list, total, err := repository.DefaultAuditRepository.ListBlockchainTransactions(businessType, txID, status, offset, pageSize)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "查询区块链存证交易流水失败，请稍后重试"})
+		return
+	}
 
 	c.JSON(http.StatusOK, model.Response{
 		Code:    200,

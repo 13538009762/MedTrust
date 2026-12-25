@@ -128,3 +128,15 @@ func TestValidateAvatarDataURI_AcceptsRasterPNG_RejectsSVGAndOversize(t *testing
 		t.Fatalf("超过 MaxAvatarDataURILength 的头像 Data URI 必须被拒绝")
 	}
 }
+
+func TestValidatePDF_UnclosedLiteralStringRejected(t *testing.T) {
+	// 恶意 PDF：在 /JavaScript 之前插入未闭合 '(' 企图绕过词法扫描
+	malicious := []byte("%PDF-1.4\n1 0 obj\n(unclosed string\nendobj\n2 0 obj\n<< /S /JavaScript /JS (alert(1)) >>\nendobj\n%%EOF")
+	if err := ValidateMedicalFile("evil.pdf", malicious); err == nil {
+		t.Fatalf("包含未闭合字面字符串 '(' 的恶意 PDF 必须被 Fail-Closed 拦截")
+	}
+	unclosedEOF := []byte("%PDF-1.4\n1 0 obj\n(unclosed until EOF\n")
+	if err := ValidateMedicalFile("eof.pdf", unclosedEOF); err == nil {
+		t.Fatalf("扫到 EOF 仍未闭合 '(' 的异常 PDF 必须被 Fail-Closed 拦截")
+	}
+}

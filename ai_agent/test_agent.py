@@ -4,6 +4,7 @@ import hmac
 import json
 import time
 import unittest
+from unittest.mock import MagicMock, patch
 from agent import MedTrustAgent, sanitize_agent_output
 from tools import validate_keyword, validate_record_id, validate_risk_level, extract_jwt_claims, is_tool_allowed_for_role, MEDTRUST_JWT_SECRET
 
@@ -123,51 +124,58 @@ class TestAIAgentSecurity(unittest.TestCase):
 
     def test_controlled_medical_tools_execution_and_trace(self):
         """测试受控工具执行链路与审计追踪日志(tool_trace)输出"""
-        # 1. 医生查询病历 -> 触发 tool_query_medical_records
-        res_doc = self.agent.run("查询患者李雷的病历", self.doctor_token)
-        self.assertTrue(res_doc["tool_called"].startswith("query_patient_records"))
-        self.assertEqual(res_doc["tool_status"], "EXECUTED")
-        self.assertIn("tool_trace", res_doc)
-        self.assertTrue(len(res_doc["tool_trace"]) > 0)
-        trace_item = res_doc["tool_trace"][0]
-        self.assertEqual(trace_item["tool"], "query_patient_records")
-        self.assertIn("endpoint", trace_item)
-        self.assertIn("auth_check", trace_item)
+        fake_get_resp = MagicMock(status_code=200)
+        fake_get_resp.json.return_value = {"code": 200, "data": []}
+        fake_post_resp = MagicMock(status_code=200)
+        fake_post_resp.json.return_value = {"code": 200, "data": {"record_no": "REC1", "verified": True, "is_tampered": False}}
 
-        # 2. 患者查询授权策略 -> 触发 tool_query_authorizations
-        res_pat = self.agent.run("查看我的授权策略列表", self.patient_token)
-        self.assertTrue(res_pat["tool_called"].startswith("query_my_authorizations"))
-        self.assertEqual(res_pat["tool_status"], "EXECUTED")
-        self.assertTrue(len(res_pat["tool_trace"]) > 0)
-        self.assertEqual(res_pat["tool_trace"][0]["tool"], "query_my_authorizations")
+        with patch("requests.Session.get", return_value=fake_get_resp), \
+             patch("requests.Session.post", return_value=fake_post_resp):
+            # 1. 医生查询病历 -> 触发 tool_query_medical_records
+            res_doc = self.agent.run("查询患者李雷的病历", self.doctor_token)
+            self.assertTrue(res_doc["tool_called"].startswith("query_patient_records"))
+            self.assertEqual(res_doc["tool_status"], "EXECUTED")
+            self.assertIn("tool_trace", res_doc)
+            self.assertTrue(len(res_doc["tool_trace"]) > 0)
+            trace_item = res_doc["tool_trace"][0]
+            self.assertEqual(trace_item["tool"], "query_patient_records")
+            self.assertIn("endpoint", trace_item)
+            self.assertIn("auth_check", trace_item)
 
-        # 3. 监管员查询高风险告警 -> 触发 tool_query_audit_logs
-        res_sup = self.agent.run("查询高风险安全告警", self.supervisor_token)
-        self.assertTrue(res_sup["tool_called"].startswith("analyze_audit_anomalies"))
-        self.assertEqual(res_sup["tool_status"], "EXECUTED")
-        self.assertTrue(len(res_sup["tool_trace"]) > 0)
-        self.assertEqual(res_sup["tool_trace"][0]["tool"], "analyze_audit_anomalies")
+            # 2. 患者查询授权策略 -> 触发 tool_query_authorizations
+            res_pat = self.agent.run("查看我的授权策略列表", self.patient_token)
+            self.assertTrue(res_pat["tool_called"].startswith("query_my_authorizations"))
+            self.assertEqual(res_pat["tool_status"], "EXECUTED")
+            self.assertTrue(len(res_pat["tool_trace"]) > 0)
+            self.assertEqual(res_pat["tool_trace"][0]["tool"], "query_my_authorizations")
 
-        # 4. 医生核验数据完整性 -> 触发 tool_verify_integrity
-        res_verify = self.agent.run("核验病历1的数据真实完整性", self.doctor_token)
-        self.assertTrue(res_verify["tool_called"].startswith("verify_record_integrity"))
-        self.assertEqual(res_verify["tool_status"], "EXECUTED")
-        self.assertTrue(len(res_verify["tool_trace"]) > 0)
-        self.assertEqual(res_verify["tool_trace"][0]["tool"], "verify_record_integrity")
+            # 3. 监管员查询高风险告警 -> 触发 tool_query_audit_logs
+            res_sup = self.agent.run("查询高风险安全告警", self.supervisor_token)
+            self.assertTrue(res_sup["tool_called"].startswith("analyze_audit_anomalies"))
+            self.assertEqual(res_sup["tool_status"], "EXECUTED")
+            self.assertTrue(len(res_sup["tool_trace"]) > 0)
+            self.assertEqual(res_sup["tool_trace"][0]["tool"], "analyze_audit_anomalies")
 
-        # 5. 非示例名单患者("林秀芝的病历")应准确抽取出"林秀芝"而不带trailing"的"字
-        res_name = self.agent.run("查询患者林秀芝的病历", self.doctor_token)
-        self.assertEqual(res_name["tool_called"], "query_patient_records(keyword='林秀芝')")
+            # 4. 医生核验数据完整性 -> 触发 tool_verify_integrity
+            res_verify = self.agent.run("核验病历1的数据真实完整性", self.doctor_token)
+            self.assertTrue(res_verify["tool_called"].startswith("verify_record_integrity"))
+            self.assertEqual(res_verify["tool_status"], "EXECUTED")
+            self.assertTrue(len(res_verify["tool_trace"]) > 0)
+            self.assertEqual(res_verify["tool_trace"][0]["tool"], "verify_record_integrity")
 
-        # 5b. 不带"患者"前缀的"查询林秀芝最近的检查记录"同样准确提取姓名
-        res_name_prefix = self.agent.run("查询林秀芝最近的检查记录", self.doctor_token)
-        self.assertEqual(res_name_prefix["tool_called"], "query_patient_records(keyword='林秀芝')")
+            # 5. 非示例名单患者("林秀芝的病历")应准确抽取出"林秀芝"而不带trailing"的"字
+            res_name = self.agent.run("查询患者林秀芝的病历", self.doctor_token)
+            self.assertEqual(res_name["tool_called"], "query_patient_records(keyword='林秀芝')")
 
-        # 5c. 监管待审核紧急访问事件路由
-        res_sup_emg = self.agent.run("查看待审核的紧急访问事件", self.supervisor_token)
-        self.assertEqual(res_sup_emg["tool_called"], "query_emergency_events(status='PENDING_AUDIT')")
-        self.assertEqual(res_sup_emg["tool_status"], "EXECUTED")
-        self.assertEqual(res_sup_emg["tool_trace"][0]["tool"], "query_emergency_events")
+            # 5b. 不带"患者"前缀的"查询林秀芝最近的检查记录"同样准确提取姓名
+            res_name_prefix = self.agent.run("查询林秀芝最近的检查记录", self.doctor_token)
+            self.assertEqual(res_name_prefix["tool_called"], "query_patient_records(keyword='林秀芝')")
+
+            # 5c. 监管待审核紧急访问事件路由
+            res_sup_emg = self.agent.run("查看待审核的紧急访问事件", self.supervisor_token)
+            self.assertEqual(res_sup_emg["tool_called"], "query_emergency_events(status='PENDING_AUDIT')")
+            self.assertEqual(res_sup_emg["tool_status"], "EXECUTED")
+            self.assertEqual(res_sup_emg["tool_trace"][0]["tool"], "query_emergency_events")
 
         # 6. 未提供病历 ID 时，核验不得静默默认 record_id=1
         res_missing_id = self.agent.run("核验病历完整性", self.doctor_token)

@@ -14,7 +14,10 @@ import (
 const MaxRecordPageSize = 100
 
 func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHospitalID, currentUserID uint64, onlyCrossAccessed bool, keyword, dataType string, page, pageSize int) ([]model.MedicalRecord, error) {
-	query := repository.DefaultMedicalRepository.NewRecordQuery()
+	query, qErr := repository.DefaultMedicalRepository.NewRecordQuery()
+	if qErr != nil {
+		return nil, qErr
+	}
 
 	var currentUser model.User
 	var currentUserDeptName string
@@ -154,8 +157,10 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 
 	var list []model.MedicalRecord
 	db := query.Order("id desc")
-	// 分页下推到 SQL：pageSize>0 时按页取，避免把全表拉进内存后再截断。
-	// pageSize<=0 表示内部调用方（AI 诊断、导出等）需要全量，此时不施加 LIMIT。
+	// 分页下推到 SQL：若本查询无需内存 V-03 / onlyCrossAccessed 后置过滤，直接 SQL Offset/Limit；
+	// 若需后置过滤，则先施加安全上限 Limit(2000)，待过滤完毕后再精确切片分页，避免漏页或空页假象。
+	needsPostFilter := (keyword != "" && currentUserID > 0 && currentUser.Role != "patient" && currentUser.Role != "supervisor") ||
+		(onlyCrossAccessed && currentUser.Role == "doctor")
 	if pageSize > 0 {
 		if pageSize > MaxRecordPageSize {
 			pageSize = MaxRecordPageSize
@@ -163,7 +168,11 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 		if page < 1 {
 			page = 1
 		}
-		db = db.Offset((page - 1) * pageSize).Limit(pageSize)
+		if !needsPostFilter {
+			db = db.Offset((page - 1) * pageSize).Limit(pageSize)
+		} else {
+			db = db.Limit(2000)
+		}
 	}
 	if err := db.Find(&list); err != nil {
 		return nil, err
@@ -224,23 +233,6 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 		for id := range patIDMap {
 			pagePatIDs = append(pagePatIDs, id)
 		}
-		if !onlyCrossAccessed {
-			pageDocAuths, docAuthErr := repository.DefaultAuthPolicyRepository.ListActiveAuthorizationsForDoctorByPatients(currentUserID, currentUser.HospitalID, pagePatIDs, now)
-			if docAuthErr != nil {
-				return nil, fmt.Errorf("查询本页患者授权策略失败: %w", docAuthErr)
-			}
-			docAuths = pageDocAuths
-			emgs, _ := repository.DefaultEmergencyRepository.ListRecentActiveEmgs(currentUserID, now.Add(-24*time.Hour))
-			pagePrivAll := append([]model.Authorization{}, preloadedPrivAuths...)
-			if pAuths, pErr := repository.DefaultAuthPolicyRepository.ListPrivAuthsByPatients(pagePatIDs, now); pErr == nil {
-				pagePrivAll = append(pagePrivAll, pAuths...)
-			}
-			for _, e := range emgs {
-				if isEmergencyEventStillFollowupValid(e, docAuths, pagePrivAll, currentUserID, now) {
-					docEmgRecordIDs[e.RecordID] = true
-				}
-			}
-		}
 		pagePrivAuths, privErr := repository.DefaultAuthPolicyRepository.ListPrivAuthsByPatients(pagePatIDs, now)
 		if privErr != nil {
 			return nil, fmt.Errorf("查询本页患者隐私锁策略失败: %w", privErr)
@@ -248,6 +240,19 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 		allPrivAuths := make([]model.Authorization, 0, len(preloadedPrivAuths)+len(pagePrivAuths))
 		allPrivAuths = append(allPrivAuths, preloadedPrivAuths...)
 		allPrivAuths = append(allPrivAuths, pagePrivAuths...)
+		if !onlyCrossAccessed {
+			pageDocAuths, docAuthErr := repository.DefaultAuthPolicyRepository.ListActiveAuthorizationsForDoctorByPatients(currentUserID, currentUser.HospitalID, pagePatIDs, now)
+			if docAuthErr != nil {
+				return nil, fmt.Errorf("查询本页患者授权策略失败: %w", docAuthErr)
+			}
+			docAuths = pageDocAuths
+			emgs, _ := repository.DefaultEmergencyRepository.ListRecentActiveEmgs(currentUserID, now.Add(-24*time.Hour))
+			for _, e := range emgs {
+				if isEmergencyEventStillFollowupValid(e, docAuths, allPrivAuths, currentUserID, now) {
+					docEmgRecordIDs[e.RecordID] = true
+				}
+			}
+		}
 		consentIdx = repository.NewDoctorConsentIndex(docAuths, allPrivAuths, currentUserID, currentUser.HospitalID, now)
 	}
 
@@ -274,10 +279,11 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 	}
 	if len(allHospIDs) > 0 {
 		hosps, hospErr := repository.DefaultUserRepository.FindHospitalsByIDs(allHospIDs)
-		if hospErr == nil {
-			for _, h := range hosps {
-				hospMap[h.ID] = h
-			}
+		if hospErr != nil {
+			return nil, fmt.Errorf("查询医疗机构状态失败: %w", hospErr)
+		}
+		for _, h := range hosps {
+			hospMap[h.ID] = h
 		}
 	}
 
@@ -310,9 +316,9 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 				list[i].HasAccess = true
 				list[i].AccessType = "PATIENT_OWNER"
 
-				// 计算患者每份病历当前的自主共享控制状态
+				// 计算患者每份病历当前的自主共享控制状态（决策 4：区分院内默认受控与显式私密锁定两套文案）
 				scope := "PRIVATE"
-				summary := "私密受控 (仅经治医生)"
+				summary := "院内默认受控（本院同科/会诊可见，跨院需授权）"
 				var activeID uint64 = 0
 				targetType := "PRIVATE"
 				var targetID uint64 = 0
@@ -355,7 +361,7 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 					} else if singleAuth.AuthTargetType == "PRIVATE" {
 						scope = "PRIVATE"
 						targetType = "PRIVATE"
-						summary = "私密受控 (仅经治医生)"
+						summary = "私密锁定（仅本人与经治医生）"
 					}
 				} else {
 					// 2) 若无本单病历专属授权，O(1) 继承全局授权策略 (ScopeType == ALL)
@@ -399,10 +405,12 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 				list[i].ActiveAuthTargetID = targetID
 				list[i].ActiveAuthTargetName = targetName
 			} else if currentUser.Role == "doctor" {
-				docHospDisabled := currentUser.HospitalID > 0 && hospMap[currentUser.HospitalID].ID > 0 && hospMap[currentUser.HospitalID].Status == 0
-				recHospDisabled := list[i].HospitalID > 0 && hospMap[list[i].HospitalID].ID > 0 && hospMap[list[i].HospitalID].Status == 0
+				docHosp, docHospOK := hospMap[currentUser.HospitalID]
+				docHospDisabled := currentUser.HospitalID > 0 && (!docHospOK || docHosp.Status == 0)
+				recHosp, recHospOK := hospMap[list[i].HospitalID]
+				recHospDisabled := list[i].HospitalID > 0 && (!recHospOK || recHosp.Status == 0)
 
-				if currentUser.Status == "DISABLED" || docHospDisabled || recHospDisabled {
+				if currentUser.Status == "DISABLED" || IsTechAccount(currentUser) || docHospDisabled || recHospDisabled {
 					list[i].HasAccess = false
 					list[i].AccessType = "UNAUTHORIZED"
 				} else if list[i].DoctorID == currentUserID {
@@ -474,7 +482,8 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 							list[i].AccessType = "UNAUTHORIZED"
 						} else if eval.Level == "MEDIUM" && list[i].AccessType != "BREAK_GLASS" {
 							recentConfirm := consentIdx != nil && consentIdx.HasRecentExplicitDoctorConfirm(list[i].PatientID, list[i].ID, now)
-							if !(hasOnlyBaselineCrossOrTimeRisk(eval) && recentConfirm) {
+							sameHospCollabS1 := !isCross && list[i].AccessType == "HOSPITAL" && isOnlyRestrictedStatusMedium(eval)
+							if !sameHospCollabS1 && !(canWaiveMediumWithExplicitConfirm(eval, isCross, currentUser.Status) && recentConfirm) {
 								list[i].HasAccess = false
 								list[i].AccessType = "PENDING_CONFIRM"
 							}
@@ -569,6 +578,19 @@ func (s *MedicalService) GetRecords(patientID, doctorID, hospitalID, excludeHosp
 	}
 	list = filtered
 
+	if pageSize > 0 && needsPostFilter {
+		start := (page - 1) * pageSize
+		if start >= len(list) {
+			list = []model.MedicalRecord{}
+		} else {
+			end := start + pageSize
+			if end > len(list) {
+				end = len(list)
+			}
+			list = list[start:end]
+		}
+	}
+
 	// WP-13 / Batch 2: 按患者维度批量聚合职业暴露传染病预警（消除原循环内 3N 次数据库往返，并按当前调用者已授权病历集合脱敏跨院未授权来源单号）
 	authRecordIDsByPatient := make(map[uint64]map[uint64]bool)
 	for i := range list {
@@ -631,6 +653,9 @@ func (s *MedicalService) EnrichRecordSharingForPatient(rec *model.MedicalRecord,
 		return
 	}
 	now := time.Now()
+	if DefaultAccessEngine != nil {
+		now = DefaultAccessEngine.currentTime()
+	}
 	patientAuths, _ := repository.DefaultAuthPolicyRepository.ListPatientAuthsAtTime(patientID, now, now)
 	var singleAuth *model.Authorization
 	var globalAuth *model.Authorization
@@ -660,7 +685,7 @@ func (s *MedicalService) EnrichRecordSharingForPatient(rec *model.MedicalRecord,
 	}
 
 	scope := "PRIVATE"
-	summary := "私密受控 (仅经治医生)"
+	summary := "院内默认受控（本院同科/会诊可见，跨院需授权）"
 	var activeID uint64
 	targetType := "PRIVATE"
 	var targetID uint64
@@ -709,7 +734,7 @@ func (s *MedicalService) EnrichRecordSharingForPatient(rec *model.MedicalRecord,
 		case "PRIVATE":
 			scope = "PRIVATE"
 			targetType = "PRIVATE"
-			summary = "私密受控 (仅经治医生)"
+			summary = "私密锁定（仅本人与经治医生）"
 		}
 	}
 
@@ -751,6 +776,13 @@ func (s *MedicalService) GetRecordByIDForCaller(id, callerUserID uint64, callerR
 		rec.HospitalName = hospPtr.Name
 	}
 	s.VerifyRecord(&rec)
+	if rec.IsTampered {
+		_ = repository.DefaultMedicalRepository.UpdateIntegrityStatus(rec.ID, "TAMPERED")
+		rec.IntegrityStatus = "TAMPERED"
+	} else if rec.Verified && rec.IntegrityStatus != "VERIFIED" {
+		_ = repository.DefaultMedicalRepository.UpdateIntegrityStatus(rec.ID, "VERIFIED")
+		rec.IntegrityStatus = "VERIFIED"
+	}
 
 	// 医护职业暴露安全与传染病预警检测（按调用者真实权限边界聚合）
 	switch callerRole {
@@ -764,14 +796,11 @@ func (s *MedicalService) GetRecordByIDForCaller(id, callerUserID uint64, callerR
 		}
 	case "doctor":
 		if rec.PatientID > 0 && callerUserID > 0 {
-			authSet := map[uint64]bool{rec.ID: true}
-			if recs, listErr := s.GetRecords(rec.PatientID, 0, 0, 0, callerUserID, false, "", "", 0, 0); listErr == nil {
-				for _, item := range recs {
-					if item.HasAccess {
-						authSet[item.ID] = true
-					}
-				}
+			authSet, authErr := s.GetAuthorizedRecordIDsForDoctor(rec.PatientID, callerUserID)
+			if authErr != nil {
+				authSet = make(map[uint64]bool)
 			}
+			authSet[rec.ID] = true
 			if alert, err := GetInfectionService().AnalyzePatientRisksWithScope(rec.PatientID, authSet); err == nil && alert != nil && alert.HasRisk {
 				rec.InfectionAlert = alert
 			}
@@ -787,7 +816,165 @@ func (s *MedicalService) GetRecordByIDForCaller(id, callerUserID uint64, callerR
 	return &rec, nil
 }
 
-// EnrichPatientEmergencyProfile 为患者补充急救生命体征、血型、过敏史、紧急联系人等抢救关键信息
+// GetAuthorizedRecordIDsForDoctor 轻量计算某医生对指定患者名下具备实时访问权限的病历 ID 集合（不触发传染病扫描与展示字段组装）
+func (s *MedicalService) GetAuthorizedRecordIDsForDoctor(patientID, doctorID uint64) (map[uint64]bool, error) {
+	authSet := make(map[uint64]bool)
+	if patientID == 0 || doctorID == 0 {
+		return authSet, nil
+	}
+
+	docPtr, err := repository.DefaultUserRepository.FindByID(doctorID)
+	if err != nil {
+		return nil, fmt.Errorf("查询医生信息失败: %w", err)
+	}
+	if docPtr == nil || docPtr.Role != "doctor" || docPtr.Status == "DISABLED" || IsTechAccount(*docPtr) {
+		return authSet, nil
+	}
+	doc := *docPtr
+
+	var docDeptName string
+	if doc.DepartmentID > 0 {
+		if deptPtr, deptErr := repository.DefaultUserRepository.FindDepartmentByID(doc.DepartmentID); deptErr == nil && deptPtr != nil {
+			docDeptName = deptPtr.Name
+		}
+	}
+
+	records, err := repository.DefaultMedicalRepository.FindRecordsByPatient(patientID)
+	if err != nil {
+		return nil, fmt.Errorf("查询患者病历列表失败: %w", err)
+	}
+	if len(records) == 0 {
+		return authSet, nil
+	}
+
+	now := time.Now()
+	if DefaultAccessEngine != nil {
+		now = DefaultAccessEngine.currentTime()
+	}
+
+	hospIDSet := make(map[uint64]bool)
+	if doc.HospitalID > 0 {
+		hospIDSet[doc.HospitalID] = true
+	}
+	for _, r := range records {
+		if r.HospitalID > 0 {
+			hospIDSet[r.HospitalID] = true
+		}
+	}
+	hospIDs := make([]uint64, 0, len(hospIDSet))
+	for hid := range hospIDSet {
+		hospIDs = append(hospIDs, hid)
+	}
+	hospMap := make(map[uint64]model.Hospital, len(hospIDs))
+	if len(hospIDs) > 0 {
+		hosps, hospErr := repository.DefaultUserRepository.FindHospitalsByIDs(hospIDs)
+		if hospErr != nil {
+			return nil, fmt.Errorf("查询医疗机构状态失败: %w", hospErr)
+		}
+		for _, h := range hosps {
+			hospMap[h.ID] = h
+		}
+	}
+
+	if doc.HospitalID > 0 {
+		if h, ok := hospMap[doc.HospitalID]; !ok || h.Status == 0 {
+			return authSet, nil
+		}
+	}
+
+	patIDs := []uint64{patientID}
+	docAuths, docAuthErr := repository.DefaultAuthPolicyRepository.ListActiveAuthorizationsForDoctorByPatients(doctorID, doc.HospitalID, patIDs, now)
+	if docAuthErr != nil {
+		return nil, fmt.Errorf("查询患者授权策略失败: %w", docAuthErr)
+	}
+	privAuths, privErr := repository.DefaultAuthPolicyRepository.ListPrivAuthsByPatients(patIDs, now)
+	if privErr != nil {
+		return nil, fmt.Errorf("查询患者隐私锁策略失败: %w", privErr)
+	}
+	emgs, _ := repository.DefaultEmergencyRepository.ListRecentActiveEmgs(doctorID, now.Add(-24*time.Hour))
+	docEmgRecordIDs := make(map[uint64]bool)
+	for _, e := range emgs {
+		if isEmergencyEventStillFollowupValid(e, docAuths, privAuths, doctorID, now) {
+			docEmgRecordIDs[e.RecordID] = true
+		}
+	}
+	consentIdx := repository.NewDoctorConsentIndex(docAuths, privAuths, doctorID, doc.HospitalID, now)
+	isSenior := doc.Title == "主任医师" || doc.Title == "副主任医师"
+	riskCache := make(map[bool]risk.RiskEvaluation, 2)
+
+	for _, rec := range records {
+		if rec.HospitalID > 0 {
+			if h, ok := hospMap[rec.HospitalID]; !ok || h.Status == 0 {
+				continue
+			}
+		}
+
+		hasAccess := false
+		accessType := "UNAUTHORIZED"
+		if rec.DoctorID == doctorID {
+			hasAccess = true
+			accessType = "OWNER"
+		} else if rec.HospitalID == doc.HospitalID {
+			hasPriv := consentIdx.HasPrivateLock(rec.ID)
+			hasAuth, isAllDocAuth := consentIdx.Evaluate(rec.PatientID, rec.ID)
+			isSameDept := IsSameDepartmentCollab(doc, docDeptName, rec)
+
+			if doc.Status != "RESTRICTED" && docEmgRecordIDs[rec.ID] {
+				hasAccess = true
+				accessType = "BREAK_GLASS"
+			} else if !hasPriv && (isSameDept || isSenior) {
+				hasAccess = true
+				accessType = "HOSPITAL"
+			} else if hasAuth {
+				hasAccess = true
+				if isAllDocAuth {
+					accessType = "ALL_DOCTORS"
+				} else {
+					accessType = "AUTHORIZED"
+				}
+			}
+		} else if doc.Status != "RESTRICTED" {
+			hasAuth, isAllDocAuth := consentIdx.Evaluate(rec.PatientID, rec.ID)
+			if docEmgRecordIDs[rec.ID] {
+				hasAccess = true
+				accessType = "BREAK_GLASS"
+			} else if hasAuth {
+				hasAccess = true
+				if isAllDocAuth {
+					accessType = "ALL_DOCTORS"
+				} else {
+					accessType = "AUTHORIZED"
+				}
+			}
+		}
+
+		if hasAccess && rec.DoctorID != doctorID && DefaultAccessEngine != nil && DefaultAccessEngine.GetRiskEngine() != nil {
+			isCross := rec.HospitalID != doc.HospitalID
+			eval, cached := riskCache[isCross]
+			if !cached {
+				eval = DefaultAccessEngine.GetRiskEngine().Evaluate(doc.ID, patientID, isCross, true, false)
+				riskCache[isCross] = eval
+			}
+			if eval.Level == "HIGH" {
+				hasAccess = false
+			} else if eval.Level == "MEDIUM" && accessType != "BREAK_GLASS" {
+				recentConfirm := consentIdx.HasRecentExplicitDoctorConfirm(rec.PatientID, rec.ID, now)
+				sameHospCollabS1 := !isCross && accessType == "HOSPITAL" && isOnlyRestrictedStatusMedium(eval)
+				if !sameHospCollabS1 && !(canWaiveMediumWithExplicitConfirm(eval, isCross, doc.Status) && recentConfirm) {
+					hasAccess = false
+				}
+			}
+		}
+
+		if hasAccess {
+			authSet[rec.ID] = true
+		}
+	}
+
+	return authSet, nil
+}
+
+// EnrichPatientEmergencyProfile 为患者补充急救生命体征、血型、过敏史、紧急联系人、最新编辑人等抢救关键信息
 func (s *MedicalService) EnrichPatientEmergencyProfile(user *model.User) {
 	if user == nil || user.Role != "patient" {
 		return
@@ -796,65 +983,52 @@ func (s *MedicalService) EnrichPatientEmergencyProfile(user *model.User) {
 	// 1. 根据 18 位身份证号码推导性别与年龄
 	s.enrichPatientIdentityProfile(user)
 
-	// 2. 从最近就诊记录中获取最新生命体征参数与慢性病信息
-	// WP-13: 外部批量调用方请优先使用 ListPatients 的批量预加载版本，避免逐患者 N+1 查询
-	var latestRec model.MedicalRecord
-	recPtr, lrErr := repository.DefaultMedicalRepository.FindLatestByPatient(user.ID)
-	if lrErr == nil && recPtr != nil {
-		latestRec = *recPtr
-	}
-	if latestRec.VitalSigns != "" {
-		user.LatestVitalSigns = latestRec.VitalSigns
+	// 2. 从持久化表读取患者急救档案
+	profile, pErr := repository.DefaultEmergencyProfileRepository.FindByPatientID(user.ID)
+	if pErr != nil {
+		profile = nil
 	}
 
-	// 3. WP-07 + DOC-12: 仅展示真实持久化的抢救档案字段，回填真实 has_medical_key，严禁伪造 mock 过敏史/血型/紧急联系人
-	user.HasMedicalKey = strings.TrimSpace(user.MedicalKeyHash) != "" || strings.TrimSpace(user.MedicalKey) != ""
-	if user.LatestVitalSigns == "" {
-		user.LatestVitalSigns = "未登记"
+	// 3. 从最近就诊记录中获取最新生命体征参数
+	latestVitals := ""
+	if recPtr, lrErr := repository.DefaultMedicalRepository.FindLatestByPatient(user.ID); lrErr == nil && recPtr != nil {
+		latestVitals = recPtr.VitalSigns
 	}
-	if user.BloodType == "" {
-		user.BloodType = "未登记"
-	}
-	allergyTrim := strings.TrimSpace(user.Allergies)
-	if allergyTrim == "" || allergyTrim == "未登记" {
-		user.Allergies = "未登记"
-		user.HasAllergies = false
-	} else {
-		user.HasAllergies = true
-	}
-	if strings.TrimSpace(user.ChronicDiseases) == "" {
-		user.ChronicDiseases = "未登记"
-	}
-	if strings.TrimSpace(user.EmergencyContact) == "" {
-		user.EmergencyContact = "未登记"
-	}
-	if strings.TrimSpace(user.EmergencyPhone) == "" {
-		user.EmergencyPhone = "未登记"
-	}
+	ApplyEmergencyProfileToUser(user, profile, latestVitals, nil, nil, true)
 }
 
 // enrichPatientIdentityProfile WP-13: 零 SQL 身份画像推导（身份证号推性别/年龄），供批量与单查路径共用
 func (s *MedicalService) enrichPatientIdentityProfile(user *model.User) {
 	if len(user.IDCard) == 18 {
-		birthYearStr := user.IDCard[6:10]
-		birthYear, err := strconv.Atoi(birthYearStr)
-		if err == nil && birthYear > 1900 {
-			currentYear := time.Now().Year()
-			user.Age = currentYear - birthYear
-			if user.Age < 0 {
-				user.Age = 35
+		user.Age = 0
+		user.Gender = ""
+		now := time.Now()
+		birthYear, errY := strconv.Atoi(user.IDCard[6:10])
+		if errY == nil && birthYear > 1900 {
+			age := now.Year() - birthYear
+			birthMonth, errM := strconv.Atoi(user.IDCard[10:12])
+			birthDay, errD := strconv.Atoi(user.IDCard[12:14])
+			if errM == nil && errD == nil && birthMonth >= 1 && birthMonth <= 12 && birthDay >= 1 && birthDay <= 31 {
+				if int(now.Month()) < birthMonth || (int(now.Month()) == birthMonth && now.Day() < birthDay) {
+					age--
+				}
+			}
+			if age >= 0 && age <= 150 {
+				user.Age = age
 			}
 		}
-		// 倒数第二位为性别标识：奇数为男，偶数为女
-		genderDigit := user.IDCard[16] - '0'
-		if genderDigit%2 == 1 {
-			user.Gender = "男"
-		} else {
-			user.Gender = "女"
+		// 倒数第二位为性别标识：奇数为男，偶数为女（非数字时不伪造）
+		genderChar := user.IDCard[16]
+		if genderChar >= '0' && genderChar <= '9' {
+			if (genderChar-'0')%2 == 1 {
+				user.Gender = "男"
+			} else {
+				user.Gender = "女"
+			}
 		}
 	} else {
-		user.Gender = "男"
-		user.Age = 38
+		user.Gender = ""
+		user.Age = 0
 	}
 }
 
@@ -863,39 +1037,8 @@ func (s *MedicalService) EnrichPatientEmergencyProfileWithVitals(user *model.Use
 	if user == nil || user.Role != "patient" {
 		return
 	}
-
-	// 1. 零 SQL 身份画像推导
 	s.enrichPatientIdentityProfile(user)
-
-	// 2. 生命体征由批量预加载映射传入，本函数全程零 SQL
-	if latestVitalSigns != "" {
-		user.LatestVitalSigns = latestVitalSigns
-	}
-
-	// 3. WP-07 + DOC-12: 仅展示真实持久化的抢救档案字段，回填真实 has_medical_key，严禁伪造 mock 过敏史/血型/紧急联系人
-	user.HasMedicalKey = strings.TrimSpace(user.MedicalKeyHash) != "" || strings.TrimSpace(user.MedicalKey) != ""
-	if user.LatestVitalSigns == "" {
-		user.LatestVitalSigns = "未登记"
-	}
-	if user.BloodType == "" {
-		user.BloodType = "未登记"
-	}
-	allergyTrim := strings.TrimSpace(user.Allergies)
-	if allergyTrim == "" || allergyTrim == "未登记" {
-		user.Allergies = "未登记"
-		user.HasAllergies = false
-	} else {
-		user.HasAllergies = true
-	}
-	if strings.TrimSpace(user.ChronicDiseases) == "" {
-		user.ChronicDiseases = "未登记"
-	}
-	if strings.TrimSpace(user.EmergencyContact) == "" {
-		user.EmergencyContact = "未登记"
-	}
-	if strings.TrimSpace(user.EmergencyPhone) == "" {
-		user.EmergencyPhone = "未登记"
-	}
+	ApplyEmergencyProfileToUser(user, nil, latestVitalSigns, nil, nil, true)
 }
 
 // ListPatients 医生或系统查询患者列表（向后兼容旧签名）
@@ -903,106 +1046,57 @@ func (s *MedicalService) ListPatients(keyword string) ([]model.User, error) {
 	return s.ListPatientsForCaller(keyword, 0, "")
 }
 
-// ListPatientsForCaller 按调用者角色与授权边界查询患者列表（DOC-12）：
+// ListPatientsForCaller 按调用者角色与授权边界查询患者列表（DOC-12 + 方案A急救档案）：
 //   - 回填真实 has_medical_key；
-//   - doctor 仅从自己已获权访问（本人/同院合规/有效授权/24h破窗）的病历中提取 latest_vital_signs，
-//     严禁泄露 PRIVATE 锁定或未授权跨院病历的生命体征；
-//   - supervisor/admin/technician 不返回临床生命体征。
+//   - doctor 仅从自己已获权访问（本人/同院合规/有效授权/24h破窗）的病历中提取 latest_vital_signs 及慢病/过敏线索，
+//     并回填持久化急救档案与最新编辑人身份快照；严禁泄露 PRIVATE 锁定或未授权跨院病历内容；
+//   - supervisor/admin/technician 不返回临床急救档案明细与生命体征。
 func (s *MedicalService) ListPatientsForCaller(keyword string, callerUserID uint64, callerRole string) ([]model.User, error) {
 	users, usrErr := repository.DefaultUserRepository.ListPatients(keyword)
 	if usrErr != nil {
 		return nil, usrErr
 	}
 
-	// WP-13: 一次批量查询预加载每位患者含生命体征的病历，消除循环内逐患者 SQL (N+1 → 1)
 	patientIDs := make([]uint64, 0, len(users))
 	for i := range users {
 		patientIDs = append(patientIDs, users[i].ID)
 	}
-	latestVitalsMap := make(map[uint64]string)
 
-	// 监管/管理员/技师不得通过患者目录获取临床生命体征
-	if len(patientIDs) > 0 && callerRole != "supervisor" && callerRole != "admin" && callerRole != "technician" {
-		vitalsRecs, vitalsErr := repository.DefaultMedicalRepository.FindVitalsByPatientIDs(patientIDs)
-		if vitalsErr == nil && len(vitalsRecs) > 0 {
-			if callerRole == "doctor" && callerUserID > 0 {
-				var caller model.User
-				var callerDeptName string
-				if uPtr, uErr := repository.DefaultUserRepository.FindByID(callerUserID); uErr == nil && uPtr != nil {
-					caller = *uPtr
-				}
-				if caller.DepartmentID > 0 {
-					if dPtr, dErr := repository.DefaultUserRepository.FindDepartmentByID(caller.DepartmentID); dErr == nil && dPtr != nil {
-						callerDeptName = dPtr.Name
-					}
-				}
-				now := time.Now()
-				if DefaultAccessEngine != nil {
-					now = DefaultAccessEngine.currentTime()
-				}
-				docAuths, _ := repository.DefaultAuthPolicyRepository.ListActiveAuthorizationsForDoctorByPatients(callerUserID, caller.HospitalID, patientIDs, now)
-				privAuths, _ := repository.DefaultAuthPolicyRepository.ListPrivAuthsByPatients(patientIDs, now)
-				consentIdx := repository.NewDoctorConsentIndex(docAuths, privAuths, callerUserID, caller.HospitalID, now)
-				emgRecSet := make(map[uint64]bool)
-				if emgs, eErr := repository.DefaultEmergencyRepository.ListRecentActiveEmgs(callerUserID, now.Add(-24*time.Hour)); eErr == nil {
-					for _, e := range emgs {
-						emgRecSet[e.RecordID] = true
-					}
-				}
-				isSenior := caller.Title == "主任医师" || caller.Title == "副主任医师"
+	includeClinical := callerRole != "supervisor" && callerRole != "admin" && callerRole != "technician"
+	var profileMap map[uint64]model.PatientEmergencyProfile
+	var latestVitalsMap map[uint64]string
+	var authRecsMap map[uint64][]model.MedicalRecord
 
-				for _, r := range vitalsRecs {
-					if _, alreadySet := latestVitalsMap[r.PatientID]; alreadySet {
-						continue
-					}
-					if caller.Status == "DISABLED" {
-						continue
-					}
-					allowed := false
-					if r.DoctorID == callerUserID {
-						allowed = true
-					} else if r.HospitalID > 0 && r.HospitalID == caller.HospitalID {
-						hasPriv := consentIdx.HasPrivateLock(r.ID)
-						hasAuth, _ := consentIdx.Evaluate(r.PatientID, r.ID)
-						if caller.Status != "RESTRICTED" && emgRecSet[r.ID] {
-							allowed = true
-						} else if !hasPriv && (IsSameDepartmentCollab(caller, callerDeptName, r) || isSenior) {
-							allowed = true
-						} else if hasAuth {
-							allowed = true
-						}
-					} else if caller.Status != "RESTRICTED" {
-						hasAuth, _ := consentIdx.Evaluate(r.PatientID, r.ID)
-						if emgRecSet[r.ID] || hasAuth {
-							allowed = true
-						}
-					}
-					if allowed {
-						latestVitalsMap[r.PatientID] = r.VitalSigns
-					}
-				}
-			} else if callerRole == "patient" && callerUserID > 0 {
-				for _, r := range vitalsRecs {
-					if r.PatientID == callerUserID {
-						if _, ok := latestVitalsMap[r.PatientID]; !ok {
-							latestVitalsMap[r.PatientID] = r.VitalSigns
-						}
-					}
-				}
-			} else if callerRole == "" {
-				for _, r := range vitalsRecs {
-					if _, ok := latestVitalsMap[r.PatientID]; !ok {
-						latestVitalsMap[r.PatientID] = r.VitalSigns
-					}
-				}
-			}
-		}
+	if includeClinical && len(patientIDs) > 0 {
+		profileMap, _ = repository.DefaultEmergencyProfileRepository.FindByPatientIDs(patientIDs)
+		latestVitalsMap, authRecsMap = collectAuthorizedClinicalSummary(patientIDs, callerUserID, callerRole)
 	}
 
-	// WP-07: 批量患者目录仅展示身份识别画像（性别/年龄/已获权最新生命体征等抢救索引信息）；
-	// 严禁在批量列表中逐个调用 AnalyzePatientRisks 暴露 HIV/HBV/梅毒等传染病隐私（同时消除 2N 次全病历 SQL 扫描）
+	// WP-07: 批量患者目录严禁逐个调用 AnalyzePatientRisks 暴露 HIV/HBV/梅毒等传染病隐私
 	for i := range users {
-		s.EnrichPatientEmergencyProfileWithVitals(&users[i], latestVitalsMap[users[i].ID])
+		s.enrichPatientIdentityProfile(&users[i])
+		var profilePtr *model.PatientEmergencyProfile
+		existingChronic := ""
+		if p, ok := profileMap[users[i].ID]; ok {
+			pCopy := p
+			profilePtr = &pCopy
+			existingChronic = pCopy.ChronicDiseases
+		}
+		var derivedChronics []string
+		var derivedAllergyClues []string
+		if includeClinical {
+			authRecs := authRecsMap[users[i].ID]
+			derivedChronics = ExtractDerivedChronicDiseases(authRecs, existingChronic)
+			derivedAllergyClues = ExtractDerivedAllergyClues(authRecs)
+		}
+		ApplyEmergencyProfileToUser(
+			&users[i],
+			profilePtr,
+			latestVitalsMap[users[i].ID],
+			derivedChronics,
+			derivedAllergyClues,
+			includeClinical,
+		)
 		users[i].InfectionAlert = nil
 	}
 

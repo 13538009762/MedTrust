@@ -15,7 +15,13 @@ const router = createRouter({
       meta: { requiresAuth: true },
       children: [
         // 医生临床与医技工作台
-        { path: '', redirect: '/doctor/records' },
+        {
+          path: '',
+          redirect: () => {
+            const auth = useAuthStore()
+            return auth.token && auth.user ? homePathForRole(auth.user.role) : '/login'
+          },
+        },
         { path: 'doctor/records', name: 'doctor-records', meta: { roles: ['doctor'] }, component: () => import('../views/doctor/DoctorRecordsView.vue') },
         { path: 'doctor/patient-search', name: 'doctor-patient-search', meta: { roles: ['doctor'] }, component: () => import('../views/doctor/PatientEmergencySearchView.vue') },
         { path: 'doctor/lab-center', name: 'doctor-lab-center', meta: { roles: ['doctor', 'technician'] }, component: () => import('../views/doctor/LabCenterView.vue') },
@@ -39,6 +45,9 @@ const router = createRouter({
         { path: 'supervisor/emergency', name: 'supervisor-emergency', meta: { roles: ['supervisor'] }, component: () => import('../views/supervisor/EmergencyAuditView.vue') },
         { path: 'supervisor/audits', name: 'supervisor-audits', meta: { roles: ['supervisor'] }, component: () => import('../views/supervisor/AuditLogView.vue') },
         { path: 'supervisor/verify', name: 'supervisor-verify', meta: { roles: ['supervisor'] }, component: () => import('../views/supervisor/VerifyView.vue') },
+
+        // 受控 AI 智能检索全屏工作台（除医技角色外全角色可用）
+        { path: 'ai-assistant', name: 'ai-assistant', meta: { roles: ['doctor', 'patient', 'supervisor', 'admin'] }, component: () => import('../views/AiAssistantView.vue') },
 
         // 个人中心 (通用)
         { path: 'personal', name: 'personal', component: () => import('../views/PersonalView.vue') },
@@ -67,6 +76,13 @@ function homePathForRole(role?: string): string {
 
 router.beforeEach((to, _from, next) => {
   const auth = useAuthStore()
+  if (auth.token && !auth.user) {
+    auth.clearAuth()
+    if (to.name !== 'login') {
+      next({ name: 'login' })
+      return
+    }
+  }
   if (to.meta.requiresAuth && !auth.token) {
     next({ name: 'login' })
     return

@@ -35,7 +35,7 @@ func main() {
 
 	// WP-09: 启动期加密配置校验——生产/Fabric 模式未配置主密钥即 fail-fast；dev/test 仅一次性警告
 	if err := crypto.ValidateCryptoConfig(strings.ToLower(strings.TrimSpace(cfg.AppEnv)),
-		strings.EqualFold(cfg.Blockchain.Mode, "fabric"),
+		cfg.IsFabricMode(),
 		strings.TrimSpace(cfg.Security.AESMasterKey) != ""); err != nil {
 		log.Fatalf("Crypto boot validation failed: %v", err)
 	}
@@ -48,7 +48,7 @@ func main() {
 	fmt.Println("[MedTrust] MySQL Database Connected & AutoMigrated Successfully")
 
 	// 注册区块链底层存证交易与本地数据双写记录器 (支持论文 4.3.2 节 blockchain_transactions)
-	blockchain.TxRecorder = func(bType, bID, txID string, blockNo uint64, channel, cc, status string) {
+	blockchain.SetTxRecorder(func(bType, bID, txID string, blockNo uint64, channel, cc, status string) {
 		if repository.DB != nil {
 			rec := model.BlockchainTransaction{
 				BusinessType:  bType,
@@ -62,7 +62,7 @@ func main() {
 			}
 			_ = repository.DB.Create(&rec).Error
 		}
-	}
+	})
 
 	// 2. 初始化 Redis 客户端并检测连通性 (若无 Redis 则自动平滑降级至 MemoryCache 内存缓存)
 	repository.InitRedis()
@@ -139,7 +139,9 @@ func main() {
 		log.Printf("[MedTrust] ⚠️ Server forced to shutdown (continuing resource cleanup): %v", err)
 	}
 	middleware.StopAllRateLimiters()
-	service.ShutdownAuditWorkers(ctx)
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer drainCancel()
+	service.ShutdownAuditWorkers(drainCtx)
 	if closer, ok := blockchain.DefaultService.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}

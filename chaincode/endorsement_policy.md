@@ -50,11 +50,12 @@ graph TD
 1. **客户端 X.509 身份强制固化 (`stampIdentityFromContext`)**：  
    每次创建/变更医疗资产、知情授权、急救破窗事件或审计记录时，链码直接从 Fabric `GetClientIdentity()` 提取真实 `MSPID` 与 `ClientID` 写入账本字段，**禁止调用方伪造提交机构或提交人**；
 2. **急救破窗初始态与终态不可篡改守卫 (`CreateEmergencyRecord` / `UpdateEmergencyStatus`)**：  
-   - 破窗事件上链时强制初始 `AuditStatus = PENDING_AUDIT`，防止医生在创建记录时自行标为已审批；
-   - 监管审计变更状态时通过 `isAuthorizedEmergencyAuditor` 校验调用方是否为授权监管 MSP（`SupervisorMSP` / `RegulatorMSP` / `AdminMSP` / `Org1MSP` / `Org2MSP` 监管证书属性 `role=supervisor|admin`），严禁普通医生越权自审；
-   - 一旦进入终态（`CLOSED_APPROVED` / `CLOSED_VIOLATION`）即锁死，禁止二次篡改，且单独保留原始创建者并记录 `AuditedByMSPID` / `RevokedByMSPID`；
+   - 破窗事件上链时强制初始 `Status = PENDING_AUDIT`，防止医生在创建记录时自行标为已审批；
+   - 监管审计变更状态时通过 `isAuthorizedEmergencyAuditor` 校验调用方是否为授权监管 MSP（`SupervisorMSP` / `RegulatorMSP` / `AdminMSP`，或携带 Fabric CA 签发 `role=supervisor|admin` ecert 属性的 `Org1MSP` / `Org2MSP` 证书），严禁普通医生或无属性医院证书越权自审；
+   - **测试网证书前置条件**：`deploy/fabric/scripts/network.sh` 中的 `Admin@org1.example.com` 仅用于通道创建与链码生命周期部署；真实 Fabric 模式下必须通过 `deploy/fabric/docker-compose-ca.yaml` 与 `deploy/fabric/scripts/issue-supervisor-cert.sh` 签发携带 `role=supervisor:ecert` 属性的 `Supervisor@org1.example.com` 证书，并配置于 `backend/config/config.yaml` 的 `supervisor_cert_path` / `supervisor_key_path`；
+   - 终态锁死与**患者异议复审特例**：`CLOSED_VIOLATION` 为绝对不可变终态；`CLOSED_APPROVED` 默认禁止篡改，仅允许系统在患者提出异议时携带 `[PATIENT_OBJECTED_REOPEN]` 前缀且 `punishment` 为空或 `NONE` 的条件下单向重开为 `UNDER_INVESTIGATION`，且单独保留原始创建者并记录 `AuditedByMSPID` / `RevokedByMSPID`；
 3. **跨链授权一致性与复合键审计索引**：  
-   支持 `CreateAuthorizationRecord` 与 `RevokeAuthorizationRecord` 状态流转（兼容历史遗留 `Authorization` 键位迁移），并使用复合键 `audit~record~log`（配合游标分页 `QueryAuditLogsPaginated`）实现审计日志防截断检索。
+   支持 `CreateAuthorizationRecord`（新建强制 `ACTIVE` 状态及必填字段/枚举校验）与 `RevokeAuthorizationRecord`（按**组织级 MSP 归属** `EndorserMSPID` 或授权监管身份校验撤销权，兼容历史遗留 `Authorization` 键位迁移），并使用复合键 `audit~record~log`（配合游标分页 `QueryAuditLogsPaginated`）实现审计日志防截断检索；`QueryAuditLogs` 系列接口同时保留 `TargetType`、`HospitalID`、`Result`、`Reason`、`EndorserMSPID` 与 `ClientIdentityID` 等完整溯源字段。
 
 ---
 

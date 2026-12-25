@@ -133,6 +133,9 @@ func (r *MedicalRepository) FindRecordsByIDs(ids []uint64) ([]model.MedicalRecor
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
+	if len(ids) == 0 {
+		return []model.MedicalRecord{}, nil
+	}
 	var recs []model.MedicalRecord
 	err := DB.Where("id IN ?", ids).Find(&recs).Error
 	return recs, err
@@ -193,14 +196,28 @@ func (r *MedicalRepository) GetPatientRecordIdentifiers(patientID uint64) (recor
 	if DB == nil {
 		return nil, nil
 	}
-	DB.Model(&model.MedicalRecord{}).Where("patient_id = ?", patientID).Pluck("record_no", &recordNos)
-	DB.Model(&model.MedicalRecord{}).Where("patient_id = ?", patientID).Pluck("id", &recordIDs)
+	var rows []struct {
+		ID       uint64
+		RecordNo string
+	}
+	if err := DB.Model(&model.MedicalRecord{}).Select("id, record_no").Where("patient_id = ?", patientID).Find(&rows).Error; err != nil {
+		return nil, nil
+	}
+	recordNos = make([]string, 0, len(rows))
+	recordIDs = make([]uint64, 0, len(rows))
+	for _, row := range rows {
+		recordNos = append(recordNos, row.RecordNo)
+		recordIDs = append(recordIDs, row.ID)
+	}
 	return recordNos, recordIDs
 }
 
 func (r *MedicalRepository) FindRecordsByPatientAndIDs(patientID uint64, recordIDs []uint64) ([]model.MedicalRecord, error) {
 	if DB == nil {
 		return nil, errors.New("database not initialized")
+	}
+	if len(recordIDs) == 0 {
+		return []model.MedicalRecord{}, nil
 	}
 	var records []model.MedicalRecord
 	err := DB.Where("patient_id = ? AND id IN ?", patientID, recordIDs).Find(&records).Error
@@ -300,7 +317,7 @@ func (r *MedicalRepository) FindByDoctorAndIdempotencyKeyWithFiles(doctorID uint
 }
 
 // UpdateRecordAttachments WP-15: 更新记录关联的文件附件（含创建新文件 if missing）
-func (r *MedicalRepository) UpdateRecordAttachments(recordID uint64, cid, encDEK, ivNonce, fileHash string) error {
+func (r *MedicalRepository) UpdateRecordAttachments(recordID uint64, cid, encDEK, ivNonce, fileHash string, fileSize uint64) error {
 	if DB == nil {
 		return errors.New("database not initialized")
 	}
@@ -311,7 +328,7 @@ func (r *MedicalRepository) UpdateRecordAttachments(recordID uint64, cid, encDEK
 			RecordID:     recordID,
 			FileName:     fmt.Sprintf("规范诊疗记录_%d.pdf", recordID),
 			FileType:     "pdf",
-			FileSize:     uint64(len(fileHash)),
+			FileSize:     fileSize,
 			IPFSCID:      cid,
 			EncryptedDEK: encDEK,
 			IVNonce:      ivNonce,
@@ -325,6 +342,7 @@ func (r *MedicalRepository) UpdateRecordAttachments(recordID uint64, cid, encDEK
 		"encrypted_dek": encDEK,
 		"iv_nonce":      ivNonce,
 		"file_hash":     fileHash,
+		"file_size":     fileSize,
 	}).Error
 }
 
@@ -423,9 +441,27 @@ func (r *MedicalRepository) FindVitalsByPatientIDs(patientIDs []uint64) ([]model
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
+	if len(patientIDs) == 0 {
+		return []model.MedicalRecord{}, nil
+	}
 	var recs []model.MedicalRecord
 	err := DB.Select("id, patient_id, doctor_id, hospital_id, department_id, department_name, vital_signs").
 		Where("patient_id IN ? AND vital_signs != ''", patientIDs).
+		Order("id desc").Find(&recs).Error
+	return recs, err
+}
+
+// FindClinicalSummaryRecordsByPatientIDs 批量查询指定患者用于急救画像聚合的临床摘要字段（零 N+1，调用方须按授权边界过滤）
+func (r *MedicalRepository) FindClinicalSummaryRecordsByPatientIDs(patientIDs []uint64) ([]model.MedicalRecord, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	if len(patientIDs) == 0 {
+		return []model.MedicalRecord{}, nil
+	}
+	var recs []model.MedicalRecord
+	err := DB.Select("id, record_no, patient_id, doctor_id, hospital_id, department_id, department_name, vital_signs, diagnosis, initial_diagnosis, symptoms, chief_complaint, diagnostic_basis, treatment_plan, created_at").
+		Where("patient_id IN ?", patientIDs).
 		Order("id desc").Find(&recs).Error
 	return recs, err
 }
@@ -475,6 +511,9 @@ func (r *RecordQuery) Find(dst interface{}) error {
 }
 
 // NewRecordQuery 创建一个带 Preload 的医疗记录查询构建器
-func (r *MedicalRepository) NewRecordQuery() *RecordQuery {
-	return &RecordQuery{q: DB.Model(&model.MedicalRecord{}).Preload("Files")}
+func (r *MedicalRepository) NewRecordQuery() (*RecordQuery, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	return &RecordQuery{q: DB.Model(&model.MedicalRecord{}).Preload("Files")}, nil
 }

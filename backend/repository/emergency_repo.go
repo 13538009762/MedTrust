@@ -197,10 +197,34 @@ func (r *EmergencyRepository) FindRecentActiveEvent(doctorID, patientID, recordI
 	}
 	var activeEvt model.EmergencyAccessEvent
 	if err := DB.Where("doctor_id = ? AND patient_id = ? AND record_id = ? AND created_at >= ? AND audit_status != 'CLOSED_VIOLATION' AND patient_feedback != 'OBJECTED'",
-		doctorID, patientID, recordID, windowStart).First(&activeEvt).Error; err != nil {
+		doctorID, patientID, recordID, windowStart).Order("created_at DESC, id DESC").First(&activeEvt).Error; err != nil {
 		return nil, err
 	}
 	return &activeEvt, nil
+}
+
+// UpdateEventFields 更新紧急事件单指定字段（用于 DB 先行后链上存证回填 fabric_tx_id）
+func (r *EmergencyRepository) UpdateEventFields(id uint64, updates map[string]interface{}) error {
+	if DB == nil {
+		return errors.New("database not initialized")
+	}
+	return DB.Model(&model.EmergencyAccessEvent{}).Where("id = ?", id).Updates(updates).Error
+}
+
+// ListEventsForBurstWindow 按医生与时间窗口拉取未经过 status 过滤的破窗事件元数据，供监管列表准确计算突发次数
+func (r *EmergencyRepository) ListEventsForBurstWindow(doctorIDs []uint64, minTime, maxTime time.Time) ([]model.EmergencyAccessEvent, error) {
+	if DB == nil {
+		return nil, errors.New("database not initialized")
+	}
+	if len(doctorIDs) == 0 {
+		return []model.EmergencyAccessEvent{}, nil
+	}
+	var list []model.EmergencyAccessEvent
+	err := DB.Model(&model.EmergencyAccessEvent{}).
+		Select("doctor_id, batch_no, event_no, created_at").
+		Where("doctor_id IN ? AND created_at >= ? AND created_at <= ?", doctorIDs, minTime, maxTime).
+		Find(&list).Error
+	return list, err
 }
 
 // CountRecentBreakGlassBursts 统计某医生在窗口期内的破窗突发次数（DOC-11: 按 batch_no 去重，同一批次破窗 N 条病历仅记 1 次突发）
@@ -280,7 +304,7 @@ func (r *EmergencyRepository) FindPendingFeedbackSiblings(event model.EmergencyA
 	q := DB.Where("doctor_id = ? AND patient_id = ? AND event_no != ? AND (patient_feedback = 'PENDING' OR patient_feedback = '')",
 		event.DoctorID, event.PatientID, event.EventNo)
 	if event.BatchNo != "" {
-		q = q.Where("batch_no = ?", event.BatchNo)
+		q = q.Where("(batch_no = ? OR created_at >= ?)", event.BatchNo, windowStart)
 	} else {
 		q = q.Where("created_at >= ?", windowStart)
 	}

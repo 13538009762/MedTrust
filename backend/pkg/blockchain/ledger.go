@@ -92,14 +92,18 @@ func (l *MockLedgerService) IsLiveFabric() bool {
 func (l *MockLedgerService) GetBlockchainStatus() BlockchainStatusDTO {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
+	tlsEnabled := false
 	return BlockchainStatusDTO{
-		Mode:        "mock",
-		Connected:   true,
-		Message:     "MockLedger Active",
-		Network:     "medicalchannel",
-		Chaincode:   "medical_contract",
-		Peer:        "peer0.org1.example.com (Mock)",
-		LatestBlock: l.currentHeight,
+		Mode:              "mock",
+		Connected:         true,
+		Message:           "MockLedger Active",
+		Network:           "medicalchannel",
+		Chaincode:         "medical_contract",
+		Peer:              "peer0.org1.example.com (Mock)",
+		LatestBlock:       l.currentHeight,
+		GatewayMSPID:      "MockMSP",
+		GatewayEndpoint:   "local-mock-ledger",
+		GatewayTLSEnabled: &tlsEnabled,
 	}
 }
 
@@ -277,24 +281,35 @@ func (l *MockLedgerService) rewriteJSONLLocked(jsonlFile string, validLines [][]
 }
 
 // appendRecord 采用 O(1) 仅追加写入 NDJSON 并 Sync 落盘，消除全量重写 O(N^2) I/O 退化
-func (l *MockLedgerService) appendRecord(rec ChainRecord) {
+func (l *MockLedgerService) appendRecord(rec ChainRecord) error {
 	if l.ledgerDir == "" {
-		return
+		return nil
 	}
-	_ = os.MkdirAll(l.ledgerDir, 0755)
+	if err := os.MkdirAll(l.ledgerDir, 0755); err != nil {
+		return fmt.Errorf("create ledger dir: %w", err)
+	}
 	line, err := json.Marshal(rec)
 	if err != nil {
-		return
+		return fmt.Errorf("marshal ledger record: %w", err)
 	}
 	line = append(line, '\n')
 	jsonlFile := filepath.Join(l.ledgerDir, "ledger_history.jsonl")
 	f, err := os.OpenFile(jsonlFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
-		return
+		return fmt.Errorf("open ledger file: %w", err)
 	}
-	_, _ = f.Write(line)
-	_ = f.Sync()
-	_ = f.Close()
+	if _, err := f.Write(line); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write ledger record: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sync ledger file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close ledger file: %w", err)
+	}
+	return nil
 }
 
 func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[string]interface{}) (txID string, height uint64, err error) {
@@ -303,6 +318,20 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 	l.mu.Lock()
 	if l.stateStore == nil {
 		l.stateStore = make(map[string]string)
+	}
+
+	if !isUpdate && prefix == "EMERG_" {
+		cloned := make(map[string]interface{}, len(payload)+1)
+		for k, v := range payload {
+			cloned[k] = v
+		}
+		cloned["status"] = "PENDING_AUDIT"
+		delete(cloned, "supervisor_id")
+		delete(cloned, "audit_comment")
+		delete(cloned, "comment")
+		delete(cloned, "punishment")
+		delete(cloned, "audit_time")
+		payload = cloned
 	}
 
 	// 1. 严格对齐真实 Fabric 链码的判重与终态保护语义
@@ -321,6 +350,13 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 			}
 		}
 	} else if prefix == "EMERG_" {
+		nextStatus := strings.ToUpper(strings.TrimSpace(payloadStr(payload, "audit_status", "new_status", "status")))
+		switch nextStatus {
+		case "UNDER_INVESTIGATION", "CLOSED_APPROVED", "CLOSED_VIOLATION":
+		default:
+			l.mu.Unlock()
+			return "", 0, fmt.Errorf("非法的紧急访问裁决目标状态 %q", nextStatus)
+		}
 		if existingRaw, exists := l.stateStore[stateKey]; exists {
 			var existingMap map[string]interface{}
 			if json.Unmarshal([]byte(existingRaw), &existingMap) == nil {
@@ -330,7 +366,6 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 					return "", 0, fmt.Errorf("紧急事件 %s 已处于违规终态(%s)，禁止重复裁决或覆盖", assetID, curStatus)
 				}
 				if isMockEmergencyApprovedStatus(curStatus) {
-					nextStatus := strings.ToUpper(strings.TrimSpace(payloadStr(payload, "audit_status", "new_status", "status")))
 					punishment := strings.ToUpper(strings.TrimSpace(payloadStr(payload, "punishment")))
 					comment := payloadStr(payload, "audit_comment", "comment")
 					isPatientReopen := nextStatus == "UNDER_INVESTIGATION" &&
@@ -345,12 +380,30 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 		}
 	}
 
+	alreadyRevoked := false
+	if isUpdate && prefix == "AUTH_" {
+		if existingRaw, exists := l.stateStore[stateKey]; exists {
+			var existingMap map[string]interface{}
+			if json.Unmarshal([]byte(existingRaw), &existingMap) == nil {
+				if strings.EqualFold(strings.TrimSpace(payloadStr(existingMap, "status")), "REVOKED") {
+					alreadyRevoked = true
+				}
+			}
+		}
+	}
+
 	l.currentHeight++
 	height = l.currentHeight
 	nowStr := time.Now().Format(time.RFC3339)
 	h := sha256.New()
 	h.Write([]byte(fmt.Sprintf("%s-%s-%d-%s", assetType, assetID, height, nowStr)))
 	txID = hex.EncodeToString(h.Sum(nil))
+
+	if alreadyRevoked {
+		// 终态幂等保护：已处于 REVOKED 时保留原始撤销人与撤销时间溯源，不覆写世界状态
+		l.mu.Unlock()
+		return txID, height, nil
+	}
 
 	rec := ChainRecord{
 		TxID:        txID,
@@ -361,6 +414,11 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 		Payload:     payload,
 	}
 
+	if persistErr := l.appendRecord(rec); persistErr != nil {
+		l.currentHeight--
+		l.mu.Unlock()
+		return "", 0, fmt.Errorf("Mock 账本持久化写入失败: %w", persistErr)
+	}
 	l.appendHistoryLocked(rec)
 	if isUpdate {
 		l.stateStore[stateKey] = mergeStatePayload(l.stateStore[stateKey], prefix, payload)
@@ -368,8 +426,7 @@ func (l *MockLedgerService) CommitAsset(assetType, assetID string, payload map[s
 		payloadBytes, _ := json.Marshal(payload)
 		l.stateStore[stateKey] = string(payloadBytes)
 	}
-	l.appendRecord(rec)
-	recorder := TxRecorder
+	recorder := getTxRecorder()
 	l.mu.Unlock()
 
 	// TxRecorder 在锁外执行 DB 写入，避免数据库慢查询阻塞账本读写
@@ -386,7 +443,11 @@ func (l *MockLedgerService) QueryAsset(assetID string) (map[string]interface{}, 
 
 	var str string
 	var ok bool
-	if strings.HasPrefix(assetID, "ASSET_") || strings.HasPrefix(assetID, "AUTH_") ||
+	if strings.HasPrefix(assetID, "RECORD_") {
+		str, ok = l.stateStore["ASSET_"+strings.TrimPrefix(assetID, "RECORD_")]
+	} else if strings.HasPrefix(assetID, "EMERGENCY_") {
+		str, ok = l.stateStore["EMERG_"+strings.TrimPrefix(assetID, "EMERGENCY_")]
+	} else if strings.HasPrefix(assetID, "ASSET_") || strings.HasPrefix(assetID, "AUTH_") ||
 		strings.HasPrefix(assetID, "EMERG_") || strings.HasPrefix(assetID, "AUDIT_") {
 		str, ok = l.stateStore[assetID]
 	} else {

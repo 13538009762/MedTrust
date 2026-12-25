@@ -6,6 +6,8 @@ import type {
   MedicalExamOrder,
   RecordQueryParams,
   InfectionRiskSummary,
+  User,
+  UpdateEmergencyProfileReq,
 } from '@/types'
 
 export function listRecordsApi(params?: RecordQueryParams, config?: AxiosRequestConfig): Promise<ApiEnvelope<MedicalRecord[]>> {
@@ -17,11 +19,11 @@ export function getRecordDetailApi(id: number): Promise<ApiEnvelope<MedicalRecor
 }
 
 export function createRecordApi(data: FormData | Record<string, any>): Promise<ApiEnvelope<MedicalRecord>> {
-  return client.post('/medical-records/upload', data)
+  return client.post('/medical-records/upload', data, { timeout: 120000 })
 }
 
 export function downloadRecordApi(id: number): Promise<Blob> {
-  return client.get(`/medical-records/${id}/download`, { responseType: 'blob' })
+  return client.get(`/medical-records/${id}/download`, { responseType: 'blob', timeout: 120000 })
 }
 
 export function getRecordInfectionRisksApi(id: number): Promise<ApiEnvelope<InfectionRiskSummary>> {
@@ -34,6 +36,17 @@ export function getPatientInfectionRisksApi(patientId: number): Promise<ApiEnvel
 
 export function listPatientsApi(params?: { keyword?: string }): Promise<ApiEnvelope<any[]>> {
   return client.get('/patients', { params })
+}
+
+export function getPatientEmergencyProfileApi(patientId: number): Promise<ApiEnvelope<User>> {
+  return client.get(`/patients/${patientId}/emergency-profile`)
+}
+
+export function updatePatientEmergencyProfileApi(
+  patientId: number,
+  data: UpdateEmergencyProfileReq,
+): Promise<ApiEnvelope<User>> {
+  return client.put(`/patients/${patientId}/emergency-profile`, data)
 }
 
 export function createInitialEncounterApi(payload: Record<string, any>): Promise<ApiEnvelope<any>> {
@@ -58,7 +71,5 @@ export function processExamOrderApi(id: number): Promise<ApiEnvelope<any>> {
 }
 
 export function completeExamOrderApi(id: number, data: FormData): Promise<ApiEnvelope<any>> {
-  return client.post(`/exam-orders/${id}/complete`, data, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-  })
+  return client.post(`/exam-orders/${id}/complete`, data, { timeout: 120000 })
 }

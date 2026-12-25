@@ -189,24 +189,23 @@
             <!-- 信封加密与密码学存证凭证表单 -->
             <div class="cert-fields-grid">
               <div class="cert-item">
-                <span class="cert-k">对称加密算法：</span>
-                <span class="cert-v font-bold text-emerald-600">AES-256-GCM (AAD)</span>
+                <span class="cert-k">加密与附件状态：</span>
+                <span v-if="hasEncryptedAttachment" class="cert-v font-bold text-emerald-600">AES-256-GCM (AAD 信封加密)</span>
+                <span v-else class="cert-v text-slate-500">纯结构化病历（无链下密文附件）</span>
+              </div>
+              <div v-if="hasEncryptedAttachment" class="cert-item">
+                <span class="cert-k">密钥托管策略：</span>
+                <span class="cert-v text-slate-600">DEK 密文与 IV 随机盐由后端安全网关托管（不向前端下发）</span>
               </div>
               <div class="cert-item">
-                <span class="cert-k">加密数据密钥 (DEK)：</span>
-                <HashCapsule :value="record.encrypted_dek" :prefix-len="8" :suffix-len="8" label="加密密钥 DEK" empty-text="待同步" />
+                <span class="cert-k">IPFS 密文 CID：</span>
+                <HashCapsule v-if="getRecordCID(record)" :value="getRecordCID(record)" :prefix-len="10" :suffix-len="8" label="IPFS CID" empty-text="—" />
+                <span v-else class="cert-v text-slate-500">{{ hasEncryptedAttachment ? '待同步上链' : '无链下附件（无需 IPFS 存储）' }}</span>
               </div>
               <div class="cert-item">
-                <span class="cert-k">初始向量 (IV/Nonce)：</span>
-                <span class="cert-v mono text-xs">{{ record.iv_nonce ? `${record.iv_nonce} (96-bit)` : '—' }}</span>
-              </div>
-              <div class="cert-item">
-                <span class="cert-k">IPFS 寻址 CID：</span>
-                <HashCapsule :value="getRecordCID(record)" :prefix-len="10" :suffix-len="8" label="IPFS CID" empty-text="—" />
-              </div>
-              <div class="cert-item">
-                <span class="cert-k">数据指纹 (FileHash)：</span>
-                <HashCapsule :value="getRecordFileHash(record)" :prefix-len="10" :suffix-len="8" label="FileHash" empty-text="—" />
+                <span class="cert-k">原始文件 SHA-256：</span>
+                <HashCapsule v-if="getRecordFileHash(record)" :value="getRecordFileHash(record)" :prefix-len="10" :suffix-len="8" label="FileHash" empty-text="—" />
+                <span v-else class="cert-v text-slate-500">{{ hasEncryptedAttachment ? '—' : '无链下附件' }}</span>
               </div>
               <div class="cert-item">
                 <span class="cert-k">联盟通道 / 智能合约：</span>
@@ -524,6 +523,14 @@ defineEmits<{
 }>()
 
 const certChainBadge = computed(() => resolveCertChainBadge(props.record))
+
+const hasEncryptedAttachment = computed(() =>
+  Boolean(
+    getRecordCID(props.record) ||
+    getRecordFileHash(props.record) ||
+    (props.record?.files && props.record.files.length > 0)
+  )
+)
 
 function getRecordCID(rec: MedicalRecordRow | null): string {
   if (!rec) return ''

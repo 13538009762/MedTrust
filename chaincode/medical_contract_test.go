@@ -56,6 +56,7 @@ type fakeStub struct {
 	rangeScanCount                 int
 	partialCompositePaginatedCount int
 	lastRangeEndKey                string
+	compositeKeyErr                error
 }
 
 func (s *fakeStub) GetState(key string) ([]byte, error) {
@@ -88,6 +89,9 @@ func (s *fakeStub) GetStateByRange(startKey, endKey string) (shim.StateQueryIter
 }
 
 func (s *fakeStub) CreateCompositeKey(objectType string, attributes []string) (string, error) {
+	if s.compositeKeyErr != nil {
+		return "", s.compositeKeyErr
+	}
 	return "\x00" + objectType + "\x00" + strings.Join(attributes, "\x00") + "\x00", nil
 }
 
@@ -564,5 +568,95 @@ func TestChaincode_SUP02_ClosedApprovedReopensOnPatientObjection_ViolationImmuta
 	}
 	if withReason.Reason != "完成整改考核合格" {
 		t.Fatalf("expected reason preserved on chain, got %q", withReason.Reason)
+	}
+}
+
+func TestChaincode_Module3AuditRegression(t *testing.T) {
+	contract := new(MedicalContract)
+	hospCtx := newTestCtx("HospitalAMSP", "x509::CN=doc_h1")
+	org2NoRoleCtx := &fakeTxContext{
+		stub: hospCtx.stub,
+		id:   &fakeClientIdentity{mspID: "Org2MSP", id: "x509::CN=Admin@org2.example.com"},
+	}
+	org2SupCtx := &fakeTxContext{
+		stub: hospCtx.stub,
+		id:   &fakeClientIdentity{mspID: "Org2MSP", id: "x509::CN=sup_org2", attrs: map[string]string{"role": "supervisor"}},
+	}
+
+	// 1. P1-1: Org2MSP requires role=supervisor/admin for UpdateEmergencyStatus
+	if err := contract.CreateEmergencyRecord(hospCtx, `{"event_no":"EA-M3-01","doctor_id":"2","patient_id":"4","record_id":"1"}`); err != nil {
+		t.Fatalf("CreateEmergencyRecord failed: %v", err)
+	}
+	if err := contract.UpdateEmergencyStatus(org2NoRoleCtx, "EA-M3-01", "CLOSED_APPROVED", "501", "no role", "", ""); err == nil {
+		t.Fatalf("expected Org2MSP without role attribute to be rejected")
+	}
+	if err := contract.UpdateEmergencyStatus(org2SupCtx, "EA-M3-01", "CLOSED_APPROVED", "501", "approved", "NORMAL", ""); err != nil {
+		t.Fatalf("expected Org2MSP with role=supervisor to succeed: %v", err)
+	}
+
+	// 2. P1-2: Required fields & enum checks across the 4 write endpoints
+	if err := contract.CreateMedicalAsset(hospCtx, `{"record_id":"REC-EMPTY-HASH","patient_id":"4"}`); err == nil {
+		t.Fatalf("expected CreateMedicalAsset with empty hashes to fail")
+	}
+	if err := contract.CreateMedicalAsset(hospCtx, `{"record_id":"REC-BAD-TYPE","file_hash":"fh","data_type":"INVALID_TYPE"}`); err == nil {
+		t.Fatalf("expected CreateMedicalAsset with invalid data_type to fail")
+	}
+	if err := contract.CreateAuthorizationRecord(hospCtx, `{"auth_no":"AUTH-NO-PAT","target_type":"DOCTOR","scope":"SINGLE"}`); err == nil {
+		t.Fatalf("expected CreateAuthorizationRecord without patient_id to fail")
+	}
+	if err := contract.CreateAuthorizationRecord(hospCtx, `{"auth_no":"AUTH-BAD-TARGET","patient_id":"4","target_type":"ADMIN","scope":"SINGLE"}`); err == nil {
+		t.Fatalf("expected CreateAuthorizationRecord with invalid target_type to fail")
+	}
+	if err := contract.CreateAuthorizationRecord(hospCtx, `{"auth_no":"AUTH-BAD-SCOPE","patient_id":"4","target_type":"DOCTOR","scope":"GLOBAL"}`); err == nil {
+		t.Fatalf("expected CreateAuthorizationRecord with invalid scope to fail")
+	}
+	if err := contract.CreateAuthorizationRecord(hospCtx, `{"auth_no":"AUTH-REV-INIT","patient_id":"4","target_type":"DOCTOR","scope":"SINGLE","status":"REVOKED"}`); err == nil {
+		t.Fatalf("expected CreateAuthorizationRecord with non-ACTIVE initial status to fail")
+	}
+	if err := contract.CreateEmergencyRecord(hospCtx, `{"event_no":"EA-MISSING-FIELDS","doctor_id":"2"}`); err == nil {
+		t.Fatalf("expected CreateEmergencyRecord missing patient_id/record_id to fail")
+	}
+	if err := contract.CreateAuditRecord(hospCtx, `{"log_id":"LOG-MISSING-OP","user_id":"1"}`); err == nil {
+		t.Fatalf("expected CreateAuditRecord missing op_type to fail")
+	}
+	if err := contract.CreateAuditRecord(hospCtx, `{"log_id":"LOG-BAD-RISK","user_id":"1","op_type":"ACCESS","risk_level":"EXTREME"}`); err == nil {
+		t.Fatalf("expected CreateAuditRecord invalid risk_level to fail")
+	}
+
+	// 3. P2-1: CreateCompositeKey error must fail CreateAuditRecord without writing orphan main key
+	hospCtx.stub.compositeKeyErr = fmt.Errorf("mock composite key failure")
+	if err := contract.CreateAuditRecord(hospCtx, `{"log_id":"LOG-IDX-ERR","user_id":"1","op_type":"ACCESS","target_id":"REC-IDX","risk_level":"LOW"}`); err == nil {
+		t.Fatalf("expected CreateAuditRecord to propagate CreateCompositeKey error")
+	}
+	if hospCtx.stub.state["AUDIT_LOG-IDX-ERR"] != nil {
+		t.Fatalf("expected main audit key NOT to be persisted when composite key creation fails")
+	}
+	hospCtx.stub.compositeKeyErr = nil
+
+	// 4. P2-2: QueryAuditLogs / Paginated preserve full provenance fields and validate caller MSP
+	if err := contract.CreateAuditRecord(hospCtx, `{"log_id":"LOG-FULL-01","user_id":"312","op_type":"UNRESTRICT_DOCTOR","target_type":"USER","target_id":"REC-FULL","hospital_id":"2","result":"SUCCESS","risk_level":"MEDIUM","reason":"整改合格"}`); err != nil {
+		t.Fatalf("CreateAuditRecord full failed: %v", err)
+	}
+	logs, err := contract.QueryAuditLogs(hospCtx, "REC-FULL")
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("QueryAuditLogs full failed: len=%d err=%v", len(logs), err)
+	}
+	got := logs[0]
+	if got.TargetType != "USER" || got.HospitalID != "2" || got.Result != "SUCCESS" || got.Reason != "整改合格" || got.EndorserMSPID != "HospitalAMSP" || got.ClientIdentityID != "x509::CN=doc_h1" {
+		t.Fatalf("expected full provenance fields preserved, got %+v", got)
+	}
+	page, err := contract.QueryAuditLogsPaginated(hospCtx, "REC-FULL", 10, "")
+	if err != nil || len(page.Records) != 1 || page.Records[0].EndorserMSPID != "HospitalAMSP" {
+		t.Fatalf("expected paginated provenance fields preserved, got %+v err=%v", page, err)
+	}
+	badMSPCtx := &fakeTxContext{
+		stub: hospCtx.stub,
+		id:   &fakeClientIdentity{mspID: "BadMSPName", id: "bad"},
+	}
+	if _, err := contract.QueryAuditLogs(badMSPCtx, "REC-FULL"); err == nil {
+		t.Fatalf("expected invalid MSP to be rejected by QueryAuditLogs")
+	}
+	if _, err := contract.QueryAuditLogsPaginated(badMSPCtx, "REC-FULL", 10, ""); err == nil {
+		t.Fatalf("expected invalid MSP to be rejected by QueryAuditLogsPaginated")
 	}
 }

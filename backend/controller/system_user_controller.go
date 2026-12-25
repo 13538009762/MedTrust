@@ -3,7 +3,9 @@ package controller
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,7 +14,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 	"medtrust-backend/model"
-	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/pkg/security"
 	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
@@ -33,6 +34,10 @@ func (ctrl *SystemController) ListUsers(c *gin.Context) {
 	var page, pageSize int
 	var queryErr error
 
+	roleFilter := strings.TrimSpace(c.Query("role"))
+	statusFilter := strings.TrimSpace(c.Query("status"))
+	keyword := strings.TrimSpace(c.Query("keyword"))
+
 	if hasPagination {
 		page, _ = strconv.Atoi(pageStr)
 		if page < 1 {
@@ -44,12 +49,9 @@ func (ctrl *SystemController) ListUsers(c *gin.Context) {
 		} else if pageSize > 200 {
 			pageSize = 200
 		}
-		roleFilter := strings.TrimSpace(c.Query("role"))
-		statusFilter := strings.TrimSpace(c.Query("status"))
-		keyword := strings.TrimSpace(c.Query("keyword"))
 		users, total, queryErr = repository.DefaultUserRepository.ListUsersPaged(page, pageSize, roleFilter, statusFilter, keyword)
 	} else {
-		users, queryErr = repository.DefaultUserRepository.ListAllUsers()
+		users, queryErr = repository.DefaultUserRepository.ListUsersFiltered(roleFilter, statusFilter, keyword)
 	}
 	if queryErr != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "查询用户目录失败"})
@@ -133,63 +135,107 @@ func (ctrl *SystemController) UpdateUserStatus(c *gin.Context) {
 		return
 	}
 
-	u, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(paramID)
-	if err != nil {
+	targetUser, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(paramID)
+	if err != nil || targetUser == nil {
 		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "用户不存在"})
 		return
 	}
 
 	callerID := c.GetUint64("user_id")
-	if u.ID == callerID && status != "NORMAL" {
+	if targetUser.ID == callerID && status != "NORMAL" {
 		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "安全拦截：管理员严禁限制或停用当前正在使用的自身账号"})
 		return
 	}
-	if status == "RESTRICTED" && u.Role != "doctor" {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "状态约束：仅临床执业医生 (doctor) 角色支持 RESTRICTED 跨院限制状态"})
-		return
-	}
-	if u.Role == "admin" && u.Status == "NORMAL" && status != "NORMAL" {
-		activeAdmins, cntErr := repository.DefaultUserRepository.CountActiveAdmins()
-		if cntErr != nil {
-			c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "校验活跃管理员数量失败"})
-			return
-		}
-		if activeAdmins <= 1 {
-			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "安全拦截：系统必须至少保留一名正常状态的管理员，禁止停用最后一名管理员"})
-			return
-		}
-	}
 
-	if u.DeactivatedReason == service.DeactivatedReasonResigned && status != "DISABLED" {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "安全拦截：已办理离职注销归档的账号不可直接恢复启用，如重新入职请按新工号重新建档"})
-		return
-	}
-
+	type badRequestErr struct{ msg string }
+	var (
+		u                    model.User
+		disabledPwdChangedNs int64
+		brErr                *badRequestErr
+	)
 	now := time.Now()
-	statusUpdates := map[string]interface{}{
-		"status":     status,
-		"updated_at": now,
-	}
-	if status == "DISABLED" {
-		if u.DeactivatedReason != service.DeactivatedReasonResigned {
-			statusUpdates["deactivated_reason"] = service.DeactivatedReasonAdminDisabled
+	txErr := repository.Transaction(func(tx *repository.TxRunner) error {
+		var activeAdmins []model.User
+		adminsLocked := false
+		// 固定按 id ASC 锁定全部活跃管理员行，防止两位管理员并发互禁把系统管理员归零且彻底避免交叉死锁
+		if targetUser.Role == "admin" && status != "NORMAL" {
+			if err := tx.WhereFindForUpdate(&activeAdmins, "role = ? AND status = ?", "admin", "NORMAL"); err != nil {
+				return err
+			}
+			adminsLocked = true
 		}
-		if u.DeactivatedAt == nil {
-			statusUpdates["deactivated_at"] = &now
+		if err := tx.FirstForUpdate(&u, targetUser.ID); err != nil {
+			return err
 		}
-	} else {
+		if status == "RESTRICTED" && u.Role != "doctor" {
+			brErr = &badRequestErr{msg: "状态约束：仅临床执业医生 (doctor) 角色支持 RESTRICTED 跨院限制状态"}
+			return errors.New(brErr.msg)
+		}
+		if u.Role == "admin" && u.Status == "NORMAL" && status != "NORMAL" {
+			if !adminsLocked {
+				if err := tx.WhereFindForUpdate(&activeAdmins, "role = ? AND status = ?", "admin", "NORMAL"); err != nil {
+					return err
+				}
+			}
+			if len(activeAdmins) <= 1 {
+				brErr = &badRequestErr{msg: "安全拦截：系统必须至少保留一名正常状态的管理员，禁止停用最后一名管理员"}
+				return errors.New(brErr.msg)
+			}
+		}
+		if u.DeactivatedReason == service.DeactivatedReasonResigned && status != "DISABLED" {
+			brErr = &badRequestErr{msg: "安全拦截：已办理离职注销归档的账号不可直接恢复启用，如重新入职请按新工号重新建档"}
+			return errors.New(brErr.msg)
+		}
+
+		statusUpdates := map[string]interface{}{
+			"status":     status,
+			"updated_at": now,
+		}
+		if status == "DISABLED" {
+			nowNs := now.UnixNano()
+			if u.PasswordChangedAtNs >= nowNs {
+				nowNs = u.PasswordChangedAtNs + 1
+			}
+			disabledPwdChangedNs = nowNs
+			statusUpdates["password_changed_at_ns"] = nowNs
+			if u.DeactivatedReason != service.DeactivatedReasonResigned {
+				statusUpdates["deactivated_reason"] = service.DeactivatedReasonAdminDisabled
+			}
+			if u.DeactivatedAt == nil {
+				statusUpdates["deactivated_at"] = &now
+			}
+			return tx.Model(&model.User{}).Where("id = ?", u.ID).Updates(statusUpdates)
+		}
+
 		statusUpdates["deactivated_reason"] = ""
 		statusUpdates["deactivated_at"] = nil
 		statusUpdates["deactivation_note"] = ""
-	}
-
-	if err := repository.DefaultUserRepository.UpdateUserFields(u.ID, statusUpdates); err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "更新账号状态失败: " + err.Error()})
+		rows, uErr := tx.Model(&model.User{}).
+			Where("id = ? AND (deactivated_reason != ? OR deactivated_reason IS NULL)", u.ID, service.DeactivatedReasonResigned).
+			UpdatesRows(statusUpdates)
+		if uErr != nil {
+			return uErr
+		}
+		if rows == 0 {
+			brErr = &badRequestErr{msg: "安全拦截：已办理离职注销归档的账号不可直接恢复启用，如重新入职请按新工号重新建档"}
+			return errors.New(brErr.msg)
+		}
+		return nil
+	})
+	if txErr != nil {
+		if brErr != nil {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: brErr.msg})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "更新账号状态失败: " + txErr.Error()})
 		return
 	}
 	repository.InvalidateUserStatus(u.ID)
 	u.Status = status
 	if status == "DISABLED" {
+		if disabledPwdChangedNs > 0 {
+			repository.CachePasswordChangedAtNs(u.ID, disabledPwdChangedNs, 24*time.Hour)
+		}
 		sse.Default.DisconnectUser(u.ID)
 	} else {
 		sse.Default.Publish(u.ID, sse.NotifyEvent{
@@ -222,7 +268,12 @@ type ResetPasswordReq struct {
 func (ctrl *SystemController) ResetUserPassword(c *gin.Context) {
 	paramID := c.Param("id")
 	var req ResetPasswordReq
-	_ = c.ShouldBindJSON(&req)
+	if c.Request.Body != nil && c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "请求体 JSON 格式错误: " + err.Error()})
+			return
+		}
+	}
 
 	u, err := repository.DefaultUserRepository.FindUserByIDOrNoOrUsername(paramID)
 	if err != nil {
@@ -319,11 +370,23 @@ func validateUserAffiliationAndUniqueness(role string, hospitalID, departmentID 
 			}
 		}
 	}
-	if idCard != "" && repository.DefaultUserRepository.UserExistsByIDCard(idCard, excludeID) {
-		return http.StatusConflict, "该居民身份证号已被其他账号占用"
+	if idCard != "" {
+		exists, err := repository.DefaultUserRepository.UserExistsByIDCard(idCard, excludeID)
+		if err != nil {
+			return http.StatusInternalServerError, "校验身份证号唯一性失败，请稍后重试"
+		}
+		if exists {
+			return http.StatusConflict, "该居民身份证号已被其他账号占用"
+		}
 	}
-	if phone != "" && repository.DefaultUserRepository.UserExistsByPhone(phone, excludeID) {
-		return http.StatusConflict, "该联系电话已被其他账号占用"
+	if phone != "" {
+		exists, err := repository.DefaultUserRepository.UserExistsByPhone(phone, excludeID)
+		if err != nil {
+			return http.StatusInternalServerError, "校验联系电话唯一性失败，请稍后重试"
+		}
+		if exists {
+			return http.StatusConflict, "该联系电话已被其他账号占用"
+		}
 	}
 	return 0, ""
 }
@@ -350,13 +413,33 @@ func (ctrl *SystemController) CreateUser(c *gin.Context) {
 		return
 	}
 
-	if repository.DefaultUserRepository.CountByUsername(dto.Username) > 0 || repository.DefaultUserRepository.CountByUserNo(dto.Username) > 0 {
+	nameCnt, err := repository.DefaultUserRepository.CountByUsername(dto.Username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "校验登录账号唯一性失败，请稍后重试"})
+		return
+	}
+	noCnt, err := repository.DefaultUserRepository.CountByUserNo(dto.Username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "校验业务编号唯一性失败，请稍后重试"})
+		return
+	}
+	if nameCnt > 0 || noCnt > 0 {
 		c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该登录账号名已被占用或与现有业务编号冲突，请更换其他用户名"})
 		return
 	}
 	trimmedUserNo := strings.TrimSpace(dto.UserNo)
 	if trimmedUserNo != "" {
-		if repository.DefaultUserRepository.CountByUserNo(trimmedUserNo) > 0 || repository.DefaultUserRepository.CountByUsername(trimmedUserNo) > 0 {
+		noDup, err := repository.DefaultUserRepository.CountByUserNo(trimmedUserNo)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "校验业务编号唯一性失败，请稍后重试"})
+			return
+		}
+		nameDup, err := repository.DefaultUserRepository.CountByUsername(trimmedUserNo)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "校验登录账号唯一性失败，请稍后重试"})
+			return
+		}
+		if noDup > 0 || nameDup > 0 {
 			c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该业务编号已被占用或与现有用户名冲突"})
 			return
 		}
@@ -542,7 +625,9 @@ func (ctrl *SystemController) UpdateUser(c *gin.Context) {
 		return
 	}
 
+	affiliationChanged := effectiveHospID != u.HospitalID || effectiveDeptID != u.DepartmentID
 	now := time.Now()
+	var rotatedPwdChangedNs int64
 	updates := map[string]interface{}{
 		"real_name":     effectiveRealName,
 		"hospital_id":   effectiveHospID,
@@ -552,9 +637,22 @@ func (ctrl *SystemController) UpdateUser(c *gin.Context) {
 		"id_card":       effectiveIDCard,
 		"updated_at":    now,
 	}
+	if affiliationChanged {
+		nowNs := now.UnixNano()
+		if u.PasswordChangedAtNs >= nowNs {
+			nowNs = u.PasswordChangedAtNs + 1
+		}
+		rotatedPwdChangedNs = nowNs
+		updates["password_changed_at_ns"] = nowNs
+	}
 	if err := repository.DefaultUserRepository.UpdateUserFields(u.ID, updates); err != nil {
 		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "更新用户资料失败: " + err.Error()})
 		return
+	}
+	if affiliationChanged {
+		repository.CachePasswordChangedAtNs(u.ID, rotatedPwdChangedNs, 24*time.Hour)
+		repository.InvalidateUserStatus(u.ID)
+		sse.Default.DisconnectUser(u.ID)
 	}
 
 	u.RealName = effectiveRealName
@@ -634,396 +732,4 @@ func (ctrl *SystemController) UnlockUser(c *gin.Context) {
 			"locked_until": nil,
 		},
 	})
-}
-
-func (ctrl *SystemController) ListHospitals(c *gin.Context) {
-	list, _ := repository.DefaultHospitalRepository.ListHospitals()
-	if c.GetString("role") == "patient" {
-		filtered := make([]model.Hospital, 0, len(list))
-		for _, h := range list {
-			if h.Status == 1 {
-				filtered = append(filtered, h)
-			}
-		}
-		list = filtered
-	}
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "查询成功", Data: list})
-}
-
-func (ctrl *SystemController) ListDepartments(c *gin.Context) {
-	hospID, _ := strconv.ParseUint(c.Query("hospital_id"), 10, 64)
-	list, _ := repository.DefaultHospitalRepository.ListDepartments(hospID)
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "查询成功", Data: list})
-}
-
-func (ctrl *SystemController) ListDoctors(c *gin.Context) {
-	hospID, _ := strconv.ParseUint(c.Query("hospital_id"), 10, 64)
-	doctors, _ := repository.DefaultUserRepository.ListDoctors("", hospID)
-	isPatientCaller := c.GetString("role") == "patient"
-
-	// WP-13: 批量预加载机构与科室名称 (WHERE id IN，消除逐条 FindByID 的 N+1)
-	hospIDs := make([]uint64, 0, len(doctors))
-	deptIDs := make([]uint64, 0, len(doctors))
-	for i := range doctors {
-		// WP-08: 医生目录属公开可枚举资源，身份证/手机号一律脱敏，防止任意登录用户拖库
-		doctors[i].IDCard = maskIDCard(doctors[i].IDCard)
-		doctors[i].Phone = maskPhone(doctors[i].Phone)
-		doctors[i].PasswordHash = ""
-		doctors[i].MedicalKey = ""
-		doctors[i].MedicalKeyHash = ""
-		if doctors[i].HospitalID > 0 {
-			hospIDs = append(hospIDs, doctors[i].HospitalID)
-		}
-		if doctors[i].DepartmentID > 0 {
-			deptIDs = append(deptIDs, doctors[i].DepartmentID)
-		}
-	}
-	hospMap := loadHospitalsMapBatch(hospIDs)
-	deptMap := loadDepartmentsMapBatch(deptIDs)
-	filtered := make([]model.User, 0, len(doctors))
-	for i := range doctors {
-		h, hasHosp := hospMap[doctors[i].HospitalID]
-		if hasHosp {
-			doctors[i].HospitalName = h.Name
-		}
-		if d, ok := deptMap[doctors[i].DepartmentID]; ok {
-			doctors[i].DepartmentName = d.Name
-		}
-		// PAT-06: 患者视角仅返回状态 NORMAL 且所属医院启用的医生；监管员仍保留 RESTRICTED 供复权操作
-		if isPatientCaller {
-			if doctors[i].Status != "NORMAL" {
-				continue
-			}
-			if doctors[i].HospitalID > 0 && hasHosp && h.Status == 0 {
-				continue
-			}
-		}
-		filtered = append(filtered, doctors[i])
-	}
-
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "查询成功", Data: filtered})
-}
-
-func (ctrl *SystemController) GetBlockchainStatus(c *gin.Context) {
-	status := blockchain.DefaultService.GetBlockchainStatus()
-	if _, dbMaxBlock := repository.DefaultAuditRepository.GetBlockchainTxStats(); dbMaxBlock > status.LatestBlock {
-		status.LatestBlock = dbMaxBlock
-	}
-	c.JSON(http.StatusOK, model.Response{
-		Code:    http.StatusOK,
-		Message: "success",
-		Data:    status,
-	})
-}
-
-type CreateHospitalDTO struct {
-	HospitalNo string `json:"hospital_no" binding:"required"`
-	Name       string `json:"name" binding:"required"`
-	Level      string `json:"level"`
-	Address    string `json:"address"`
-}
-
-type UpdateHospitalDTO struct {
-	Name    string `json:"name" binding:"required"`
-	Level   string `json:"level"`
-	Address string `json:"address"`
-}
-
-type UpdateHospitalStatusDTO struct {
-	Status *int8 `json:"status" binding:"required"`
-}
-
-type CreateDepartmentDTO struct {
-	DeptNo      string `json:"dept_no" binding:"required"`
-	HospitalID  uint64 `json:"hospital_id" binding:"required"`
-	Name        string `json:"name" binding:"required"`
-	Description string `json:"description"`
-}
-
-type UpdateDepartmentDTO struct {
-	Name        string `json:"name" binding:"required"`
-	Description string `json:"description"`
-}
-
-func (ctrl *SystemController) CreateHospital(c *gin.Context) {
-	var req CreateHospitalDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数错误: 机构代码和机构名称为必填项"})
-		return
-	}
-
-	hospitalNo := strings.TrimSpace(req.HospitalNo)
-	name := strings.TrimSpace(req.Name)
-	if hospitalNo == "" || name == "" {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "机构代码与机构名称不能为空"})
-		return
-	}
-
-	if _, err := repository.DefaultHospitalRepository.FindByHospitalNo(hospitalNo); err == nil {
-		c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "机构代码已存在，请勿重复添加"})
-		return
-	}
-
-	level := strings.TrimSpace(req.Level)
-	if level == "" {
-		level = "三甲"
-	}
-
-	h := model.Hospital{
-		HospitalNo: hospitalNo,
-		Name:       name,
-		Level:      level,
-		Address:    strings.TrimSpace(req.Address),
-		Status:     1,
-		CreatedAt:  time.Now(),
-	}
-
-	if err := repository.DefaultHospitalRepository.CreateHospital(&h); err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "创建医疗机构失败: " + err.Error()})
-		return
-	}
-
-	if service.DefaultAuditService != nil {
-		service.DefaultAuditService.Log(c.GetUint64("user_id"), "CREATE_HOSPITAL", "HOSPITAL", h.HospitalNo, h.ID, "SUCCESS", "LOW", c.ClientIP())
-	}
-
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "医疗机构接入成功", Data: h})
-}
-
-func (ctrl *SystemController) UpdateHospital(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil || id == 0 {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的机构ID"})
-		return
-	}
-
-	var req UpdateHospitalDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数错误: 机构名称为必填项"})
-		return
-	}
-
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "机构名称不能为空"})
-		return
-	}
-
-	h, err := repository.DefaultHospitalRepository.FindByID(id)
-	if err != nil {
-		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "医疗机构不存在"})
-		return
-	}
-
-	updates := map[string]interface{}{
-		"name": name,
-	}
-	if req.Level != "" {
-		updates["level"] = strings.TrimSpace(req.Level)
-	}
-	if req.Address != "" {
-		updates["address"] = strings.TrimSpace(req.Address)
-	}
-
-	updatedH, err := repository.DefaultHospitalRepository.UpdateHospital(id, updates)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "更新医疗机构失败: " + err.Error()})
-		return
-	}
-	h = updatedH
-
-	if service.DefaultAuditService != nil {
-		service.DefaultAuditService.Log(c.GetUint64("user_id"), "UPDATE_HOSPITAL", "HOSPITAL", h.HospitalNo, h.ID, "SUCCESS", "LOW", c.ClientIP())
-	}
-
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "机构信息更新成功", Data: h})
-}
-
-func (ctrl *SystemController) UpdateHospitalStatus(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil || id == 0 {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的机构ID"})
-		return
-	}
-
-	var req UpdateHospitalStatusDTO
-	if err := c.ShouldBindJSON(&req); err != nil || req.Status == nil || (*req.Status != 0 && *req.Status != 1) {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数错误: 状态值仅支持 0(停用) 或 1(正常)"})
-		return
-	}
-
-	h, err := repository.DefaultHospitalRepository.FindByID(id)
-	if err != nil {
-		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "医疗机构不存在"})
-		return
-	}
-
-	newStatus := *req.Status
-	if err := repository.DefaultHospitalRepository.UpdateHospitalStatus(h.ID, newStatus); err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "更新机构状态失败: " + err.Error()})
-		return
-	}
-
-	if service.DefaultAuditService != nil {
-		service.DefaultAuditService.Log(c.GetUint64("user_id"), "UPDATE_HOSPITAL_STATUS", "HOSPITAL", h.HospitalNo, h.ID, "SUCCESS", "LOW", c.ClientIP())
-	}
-
-	c.JSON(http.StatusOK, model.Response{
-		Code:    200,
-		Message: fmt.Sprintf("机构状态已成功更新为 %d", newStatus),
-		Data: gin.H{
-			"id":          h.ID,
-			"hospital_no": h.HospitalNo,
-			"status":      newStatus,
-		},
-	})
-}
-
-func (ctrl *SystemController) CreateDepartment(c *gin.Context) {
-	var req CreateDepartmentDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数错误: 科室代码、所属机构及科室名称为必填项"})
-		return
-	}
-
-	deptNo := strings.TrimSpace(req.DeptNo)
-	name := strings.TrimSpace(req.Name)
-	if deptNo == "" || name == "" || req.HospitalID == 0 {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "科室代码、所属机构与科室名称均不能为空"})
-		return
-	}
-
-	if _, err := repository.DefaultHospitalRepository.FindByID(req.HospitalID); err != nil {
-		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "指定的所属医疗机构不存在"})
-		return
-	}
-
-	if _, err := repository.DefaultHospitalRepository.FindDepartmentByHospAndNo(req.HospitalID, deptNo); err == nil {
-		c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该机构下已存在相同科室代码，请勿重复创建"})
-		return
-	}
-	if _, err := repository.DefaultHospitalRepository.FindDepartmentByHospAndName(req.HospitalID, name, 0); err == nil {
-		c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该机构下已存在同名科室，请勿重复创建"})
-		return
-	}
-
-	dept := model.Department{
-		DeptNo:      deptNo,
-		HospitalID:  req.HospitalID,
-		Name:        name,
-		Description: strings.TrimSpace(req.Description),
-		CreatedAt:   time.Now(),
-	}
-
-	if err := repository.DefaultHospitalRepository.CreateDepartment(&dept); err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "创建科室失败: " + err.Error()})
-		return
-	}
-
-	if service.DefaultAuditService != nil {
-		service.DefaultAuditService.Log(c.GetUint64("user_id"), "CREATE_DEPARTMENT", "DEPARTMENT", dept.DeptNo, dept.HospitalID, "SUCCESS", "LOW", c.ClientIP())
-	}
-
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "科室创建成功", Data: dept})
-}
-
-func (ctrl *SystemController) UpdateDepartment(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil || id == 0 {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的科室ID"})
-		return
-	}
-
-	var req UpdateDepartmentDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "参数错误: 科室名称为必填项"})
-		return
-	}
-
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "科室名称不能为空"})
-		return
-	}
-
-	dept, err := repository.DefaultHospitalRepository.FindDepartmentByID(id)
-	if err != nil {
-		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "科室不存在"})
-		return
-	}
-	if _, dupErr := repository.DefaultHospitalRepository.FindDepartmentByHospAndName(dept.HospitalID, name, dept.ID); dupErr == nil {
-		c.JSON(http.StatusConflict, model.Response{Code: 409, Message: "该机构下已存在同名科室，请更换科室名称"})
-		return
-	}
-
-	updates := map[string]interface{}{
-		"name":        name,
-		"description": strings.TrimSpace(req.Description),
-	}
-
-	updatedDept, err := repository.DefaultHospitalRepository.UpdateDepartment(id, updates)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "更新科室失败: " + err.Error()})
-		return
-	}
-	dept = updatedDept
-
-	if service.DefaultAuditService != nil {
-		service.DefaultAuditService.Log(c.GetUint64("user_id"), "UPDATE_DEPARTMENT", "DEPARTMENT", dept.DeptNo, dept.HospitalID, "SUCCESS", "LOW", c.ClientIP())
-	}
-
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "科室信息更新成功", Data: dept})
-}
-
-func (ctrl *SystemController) DeleteDepartment(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil || id == 0 {
-		c.JSON(http.StatusBadRequest, model.Response{Code: 400, Message: "无效的科室ID"})
-		return
-	}
-
-	dept, err := repository.DefaultHospitalRepository.FindDepartmentByID(id)
-	if err != nil {
-		c.JSON(http.StatusNotFound, model.Response{Code: 404, Message: "科室不存在"})
-		return
-	}
-
-	// 级联防灾校验 1: 检查是否存在关联医生/医护人员 (Fail-Closed)
-	userCount, cntUserErr := repository.DefaultHospitalRepository.CountUsersByDepartment(dept.ID)
-	if cntUserErr != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "核验科室关联人员失败，已拒绝删除"})
-		return
-	}
-	if userCount > 0 {
-		c.JSON(http.StatusConflict, model.Response{
-			Code:    409,
-			Message: fmt.Sprintf("该科室下尚有关联的 %d 位医生/医护人员，禁止删除", userCount),
-		})
-		return
-	}
-
-	// 级联防灾校验 2: 检查是否存在历史开立病历 (Fail-Closed)
-	recordCount, cntRecErr := repository.DefaultHospitalRepository.CountRecordsByDepartment(dept.ID)
-	if cntRecErr != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "核验科室关联历史病历失败，已拒绝删除"})
-		return
-	}
-	if recordCount > 0 {
-		c.JSON(http.StatusConflict, model.Response{
-			Code:    409,
-			Message: fmt.Sprintf("该科室已产生 %d 份历史诊疗病历档案，禁止直接删除", recordCount),
-		})
-		return
-	}
-
-	if err := repository.DefaultHospitalRepository.DeleteDepartment(dept.ID); err != nil {
-		c.JSON(http.StatusInternalServerError, model.Response{Code: 500, Message: "删除科室失败: " + err.Error()})
-		return
-	}
-
-	if service.DefaultAuditService != nil {
-		service.DefaultAuditService.Log(c.GetUint64("user_id"), "DELETE_DEPARTMENT", "DEPARTMENT", dept.DeptNo, dept.HospitalID, "SUCCESS", "LOW", c.ClientIP())
-	}
-
-	c.JSON(http.StatusOK, model.Response{Code: 200, Message: "科室删除成功"})
 }

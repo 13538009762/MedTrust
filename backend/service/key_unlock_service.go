@@ -86,13 +86,13 @@ func checkKeyUnlockRiskBlocked(doctor model.User, patientID uint64, isCrossHospi
 	return nil
 }
 
-// validateKeyUnlockDoctorEligibility 校验发起密钥解锁的医生账号与医疗机构是否正常执业（防 RESTRICTED/DISABLED/停用医院绕过）
+// validateKeyUnlockDoctorEligibility 校验发起密钥解锁的医生账号与医疗机构是否正常执业（防 RESTRICTED/DISABLED/停用医院/医技账号绕过）
 func validateKeyUnlockDoctorEligibility(doctorID uint64, targetRecordHospitalID uint64) (*model.User, error) {
 	docPtr, err := repository.DefaultUserRepository.FindByID(doctorID)
 	if err != nil || docPtr == nil {
 		return nil, ErrDoctorNotFound
 	}
-	if docPtr.Role != "doctor" || docPtr.Status == "DISABLED" || docPtr.Status == "RESTRICTED" {
+	if docPtr.Role != "doctor" || IsTechAccount(*docPtr) || docPtr.Status == "DISABLED" || docPtr.Status == "RESTRICTED" {
 		return nil, ErrEncounterDoctorDisabled
 	}
 	if docPtr.HospitalID > 0 {
@@ -136,12 +136,28 @@ func (s *KeyUnlockService) UnlockPatientByKey(ctx context.Context, doctorID uint
 	}
 
 	patientPtr, err := repository.DefaultUserRepository.FindByID(input.PatientID)
-	if err != nil || patientPtr == nil {
+	if err != nil || patientPtr == nil || patientPtr.Role != "patient" {
 		return nil, nil, ErrPatientNotFound
 	}
 	patient := *patientPtr
 
-	if err := checkKeyUnlockRiskBlocked(doctor, patient.ID, true, "PATIENT", patient.UserNo, clientIPFromContext(ctx)); err != nil {
+	isCrossHospital := true
+	if doctor.HospitalID > 0 {
+		if recs, rErr := repository.DefaultMedicalRepository.FindRecordsByPatient(patient.ID); rErr == nil && len(recs) > 0 {
+			allSameHosp := true
+			for _, r := range recs {
+				if r.HospitalID != doctor.HospitalID {
+					allSameHosp = false
+					break
+				}
+			}
+			if allSameHosp {
+				isCrossHospital = false
+			}
+		}
+	}
+
+	if err := checkKeyUnlockRiskBlocked(doctor, patient.ID, isCrossHospital, "PATIENT", patient.UserNo, clientIPFromContext(ctx)); err != nil {
 		return nil, nil, err
 	}
 	// DOC-16: 未设密钥患者前置拦截，绝不扣减医生防爆破计数或向患者发送误报暴力破解告警
@@ -191,6 +207,9 @@ func (s *KeyUnlockService) UnlockPatientByKey(ctx context.Context, doctorID uint
 		return nil, nil, fmt.Errorf("核准关联待处理调阅申请失败: %w", err)
 	}
 
+	if DefaultAccessEngine != nil {
+		DefaultAccessEngine.RecordSuccessfulAccess(doctorID, patient.ID)
+	}
 	DefaultAuditService.Log(doctorID, "KEY_UNLOCK_SUCCESS", "PATIENT", patient.UserNo, doctor.HospitalID, "SUCCESS", "LOW", clientIPFromContext(ctx))
 
 	docName := doctorDisplayName(doctor)
@@ -244,7 +263,7 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 	}
 
 	patientPtr, err := repository.DefaultUserRepository.FindByID(rec.PatientID)
-	if err != nil || patientPtr == nil {
+	if err != nil || patientPtr == nil || patientPtr.Role != "patient" {
 		return nil, ErrPatientNotFound
 	}
 	patient := *patientPtr
@@ -300,6 +319,9 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 		return nil, fmt.Errorf("核准关联待处理调阅申请失败: %w", err)
 	}
 
+	if DefaultAccessEngine != nil {
+		DefaultAccessEngine.RecordSuccessfulAccess(doctorID, patient.ID)
+	}
 	DefaultAuditService.Log(doctorID, "KEY_UNLOCK_SUCCESS", "RECORD", rec.RecordNo, doctor.HospitalID, "SUCCESS", "LOW", clientIPFromContext(ctx))
 
 	docName := doctorDisplayName(doctor)
@@ -331,8 +353,24 @@ func (s *KeyUnlockService) UnlockByKey(ctx context.Context, doctorID uint64, inp
 
 // --- 内部辅助 ---
 
-// commitAndCreateAuthorizationWithMethod 密钥解锁专用的"链上存证 + 授权落库"（支持 auth_method 扩展字段）
+// commitAndCreateAuthorizationWithMethod 密钥解锁专用的"DB 先行 + 提交后链上存证回填"（支持 auth_method 扩展字段）
 func commitAndCreateAuthorizationWithMethod(businessType, authNo, targetType string, targetID uint64, scopeType string, recordID, patientID uint64, startTime, endTime time.Time, authMethod string) (*model.Authorization, error) {
+	auth := model.Authorization{
+		AuthNo:         authNo,
+		PatientID:      patientID,
+		AuthTargetType: targetType,
+		AuthTargetID:   targetID,
+		ScopeType:      scopeType,
+		RecordID:       recordID,
+		StartTime:      startTime,
+		EndTime:        endTime,
+		Status:         "ACTIVE",
+		CreatedAt:      time.Now(),
+	}
+	if err := repository.DefaultAuthPolicyRepository.CreateAuthorization(&auth); err != nil {
+		return nil, fmt.Errorf("保存密钥解锁授权记录失败: %w", err)
+	}
+
 	payload := map[string]interface{}{
 		"auth_no":     authNo,
 		"patient_id":  patientID,
@@ -351,23 +389,12 @@ func commitAndCreateAuthorizationWithMethod(businessType, authNo, targetType str
 	if cErr != nil {
 		// 修复 5：密钥解锁授权存证失败时必须显式审计（授权仍在本地生效），补偿队列已接手重放
 		AuditChainAnchoringPending(patientID, "GRANT_AUTH_KEY", "AUTH", authNo, 0, cErr)
-	}
-
-	auth := model.Authorization{
-		AuthNo:         authNo,
-		PatientID:      patientID,
-		AuthTargetType: targetType,
-		AuthTargetID:   targetID,
-		ScopeType:      scopeType,
-		RecordID:       recordID,
-		StartTime:      startTime,
-		EndTime:        endTime,
-		Status:         "ACTIVE",
-		FabricTxID:     txID,
-		CreatedAt:      time.Now(),
-	}
-	if err := repository.DefaultAuthPolicyRepository.CreateAuthorization(&auth); err != nil {
-		return nil, fmt.Errorf("保存密钥解锁授权记录失败: %w", err)
+	} else if txID != "" {
+		auth.FabricTxID = txID
+		_ = repository.DefaultAuthPolicyRepository.UpdateAuthorizationFields(auth.ID, map[string]interface{}{
+			"fabric_tx_id": txID,
+			"updated_at":   time.Now(),
+		})
 	}
 	return &auth, nil
 }

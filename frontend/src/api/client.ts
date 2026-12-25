@@ -77,7 +77,10 @@ api.interceptors.response.use(
             data = parsed
           }
         } catch {
-          // 非 JSON Blob（如二进制流异常），沿用默认兜底对象
+          // 非 JSON Blob（如二进制流异常），包装为 Error 对象避免向原始 Blob 挂载动态属性
+          const blobErr = new Error('文件下载或接口返回异常') as Error & { blob?: Blob }
+          blobErr.blob = data
+          data = blobErr
         }
       }
       if (error.response.status === 401) {
@@ -177,6 +180,9 @@ api.interceptors.response.use(
         // 403 留给业务层做定制引导或权限提示
         return Promise.reject(data)
       } else {
+        if (error.response.status === 409 && data?.data?.require_handover_confirm) {
+          return Promise.reject(data)
+        }
         if (!isSilent) {
           ElMessage.error({ message: data?.message || '请求服务失败，请稍后重试', grouping: true })
           return Promise.reject(markToastShown(data))

@@ -100,6 +100,48 @@ func (c *MemoryCache) Len() int {
 	return len(c.items)
 }
 
+func (c *MemoryCache) evictLocked(now time.Time) {
+	// 1. 先清理已过期条目
+	for k, item := range c.items {
+		if now.After(item.expireAt) {
+			delete(c.items, k)
+		}
+	}
+	// 2. 仍达容量上限时，抽样淘汰最早过期的条目，严控堆内存与持锁尾延迟
+	if len(c.items) >= c.maxEntries {
+		const maxEvictSample = 256
+		type keyExpiry struct {
+			key      string
+			expireAt time.Time
+		}
+		sampleCap := len(c.items)
+		if sampleCap > maxEvictSample {
+			sampleCap = maxEvictSample
+		}
+		candidates := make([]keyExpiry, 0, sampleCap)
+		for k, item := range c.items {
+			candidates = append(candidates, keyExpiry{key: k, expireAt: item.expireAt})
+			if len(candidates) >= sampleCap {
+				break
+			}
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			return candidates[i].expireAt.Before(candidates[j].expireAt)
+		})
+		evictBatch := c.maxEntries / 10
+		if evictBatch < 1 {
+			evictBatch = 1
+		}
+		need := len(c.items) - c.maxEntries + evictBatch
+		if need > len(candidates) {
+			need = len(candidates)
+		}
+		for i := 0; i < need; i++ {
+			delete(c.items, candidates[i].key)
+		}
+	}
+}
+
 func (c *MemoryCache) Set(key string, val interface{}, ttl time.Duration) {
 	now := time.Now()
 	expireAt := now.Add(ttl)
@@ -111,37 +153,7 @@ func (c *MemoryCache) Set(key string, val interface{}, ttl time.Duration) {
 		c.items = make(map[string]memoryCacheItem)
 	}
 	if _, exists := c.items[key]; !exists && c.maxEntries > 0 && len(c.items) >= c.maxEntries {
-		// 1. 先清理已过期条目
-		for k, item := range c.items {
-			if now.After(item.expireAt) {
-				delete(c.items, k)
-			}
-		}
-		// 2. 仍达容量上限时，批量淘汰最早过期的条目，严控堆内存上限
-		if len(c.items) >= c.maxEntries {
-			type keyExpiry struct {
-				key      string
-				expireAt time.Time
-			}
-			candidates := make([]keyExpiry, 0, len(c.items))
-			for k, item := range c.items {
-				candidates = append(candidates, keyExpiry{key: k, expireAt: item.expireAt})
-			}
-			sort.Slice(candidates, func(i, j int) bool {
-				return candidates[i].expireAt.Before(candidates[j].expireAt)
-			})
-			evictBatch := c.maxEntries / 10
-			if evictBatch < 1 {
-				evictBatch = 1
-			}
-			need := len(c.items) - c.maxEntries + evictBatch
-			if need > len(candidates) {
-				need = len(candidates)
-			}
-			for i := 0; i < need; i++ {
-				delete(c.items, candidates[i].key)
-			}
-		}
+		c.evictLocked(now)
 	}
 
 	c.items[key] = memoryCacheItem{val: val, expireAt: expireAt}
@@ -186,6 +198,32 @@ func (c *MemoryCache) GetAndDelete(key string) (interface{}, bool) {
 		return nil, false
 	}
 	return item.val, true
+}
+
+// IncrFixedWindow 原子固定窗口递增：仅在首次写入或已过期时设定 expireAt=now+ttl，
+// 后续递增严格保留原过期时间，与 Redis Lua 固定窗口语义完全一致。
+func (c *MemoryCache) IncrFixedWindow(key string, ttl time.Duration) int {
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.items == nil {
+		c.items = make(map[string]memoryCacheItem)
+	}
+	if item, ok := c.items[key]; ok && now.Before(item.expireAt) {
+		cur := 0
+		if n, okInt := item.val.(int); okInt {
+			cur = n
+		}
+		cur++
+		c.items[key] = memoryCacheItem{val: cur, expireAt: item.expireAt}
+		return cur
+	}
+	if _, exists := c.items[key]; !exists && c.maxEntries > 0 && len(c.items) >= c.maxEntries {
+		c.evictLocked(now)
+	}
+	c.items[key] = memoryCacheItem{val: 1, expireAt: now.Add(ttl)}
+	return 1
 }
 
 func (c *MemoryCache) Close() {

@@ -586,7 +586,7 @@ func TestDomain_WP10_CompensationReplayAllBusinessTypes(t *testing.T) {
 		{
 			BusinessType: "EMERGENCY_AUDIT",
 			BusinessID:   fmt.Sprintf("EA-COMP-TEST-%d", time.Now().UnixNano()),
-			PayloadJSON:  `{"event_no":"EA-COMP-TEST","supervisor_id":1}`,
+			PayloadJSON:  `{"event_no":"EA-COMP-TEST","supervisor_id":1,"audit_status":"CLOSED_APPROVED"}`,
 			Status:       "PENDING_RETRY",
 		},
 	}

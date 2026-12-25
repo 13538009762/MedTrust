@@ -157,10 +157,10 @@ func (s *AuthService) LoginWithContext(username, password, clientIP, userAgent s
 		return "", nil, errors.New("用户名或密码错误")
 	}
 
-	if user.Status == "DISABLED" {
+	if user.DeactivatedReason == DeactivatedReasonResigned || user.Status == "DISABLED" {
 		blockReason := "停用账号尝试登录拦截"
 		errMsg := "该账号已被系统停用，请联系管理员"
-		if user.DeactivatedReason == "RESIGNED" {
+		if user.DeactivatedReason == DeactivatedReasonResigned {
 			blockReason = "离职注销账号尝试登录拦截"
 			errMsg = "该账号已办理离职注销，无法继续登录系统；历史医疗档案与链上存证已依法永久归档保留"
 		}
@@ -341,6 +341,21 @@ func (s *AuthService) GetProfile(userID uint64) (*model.User, error) {
 
 	u.HasMedicalKey = (u.MedicalKeyHash != "" || u.MedicalKey != "")
 	u.MedicalKey = "" // 严格屏蔽明文输出
+	if u.Role == "patient" {
+		profile, pErr := repository.DefaultEmergencyProfileRepository.FindByPatientID(u.ID)
+		if pErr != nil {
+			profile = nil
+		}
+		vitalsMap, authRecsMap := collectAuthorizedClinicalSummary([]uint64{u.ID}, u.ID, "patient")
+		existingChronic := ""
+		if profile != nil {
+			existingChronic = profile.ChronicDiseases
+		}
+		authRecs := authRecsMap[u.ID]
+		derivedChronics := ExtractDerivedChronicDiseases(authRecs, existingChronic)
+		derivedAllergyClues := ExtractDerivedAllergyClues(authRecs)
+		ApplyEmergencyProfileToUser(u, profile, vitalsMap[u.ID], derivedChronics, derivedAllergyClues, true)
+	}
 	return u, nil
 }
 
@@ -355,6 +370,8 @@ func (s *AuthService) RegisterPatientWithContext(username, password, realName, i
 	if userAgent == "" {
 		userAgent = "Unknown"
 	}
+	username = strings.TrimSpace(username)
+	realName = strings.TrimSpace(realName)
 	if len(username) < 3 {
 		return nil, errors.New("登录账号名长度至少为 3 个字符")
 	}
@@ -373,13 +390,34 @@ func (s *AuthService) RegisterPatientWithContext(username, password, realName, i
 		return nil, errors.New("身份证号格式不正确，请输入合法的 18 位居民身份证号码")
 	}
 
-	count := repository.DefaultUserRepository.CountByUsername(username)
-	if count > 0 {
-		return nil, errors.New("该登录账号名已被占用，请更换其他用户名")
+	nameCnt, err := repository.DefaultUserRepository.CountByUsername(username)
+	if err != nil {
+		return nil, fmt.Errorf("校验登录账号唯一性失败: %w", err)
+	}
+	noCnt, err := repository.DefaultUserRepository.CountByUserNo(username)
+	if err != nil {
+		return nil, fmt.Errorf("校验业务编号唯一性失败: %w", err)
+	}
+	if nameCnt > 0 || noCnt > 0 {
+		return nil, errors.New("该登录账号名已被占用或与既有业务编号冲突，请更换其他用户名")
+	}
+
+	if phone != "" {
+		exists, err := repository.DefaultUserRepository.UserExistsByPhone(phone, 0)
+		if err != nil {
+			return nil, fmt.Errorf("校验手机号唯一性失败: %w", err)
+		}
+		if exists {
+			return nil, errors.New("该手机号已在健康网络中绑定，请更换手机号或直接使用原账号登录")
+		}
 	}
 
 	if idCard != "" {
-		if repository.DefaultUserRepository.UserExistsByIDCard(idCard, 0) {
+		exists, err := repository.DefaultUserRepository.UserExistsByIDCard(idCard, 0)
+		if err != nil {
+			return nil, fmt.Errorf("校验身份证号唯一性失败: %w", err)
+		}
+		if exists {
 			return nil, errors.New("该居民身份证号已在健康网络中建档，请直接使用原账号登录")
 		}
 	}
@@ -468,8 +506,14 @@ func (s *AuthService) UpdateProfileWithContext(userID uint64, realName, phone, i
 		if !reCNPhone.MatchString(phone) {
 			return nil, errors.New("手机号格式不正确，请输入合法的 11 位中国大陆手机号")
 		}
-		if phone != u.Phone && repository.DefaultUserRepository.UserExistsByPhone(phone, userID) {
-			return nil, errors.New("该联系电话已被其他账号占用")
+		if phone != u.Phone {
+			exists, err := repository.DefaultUserRepository.UserExistsByPhone(phone, userID)
+			if err != nil {
+				return nil, fmt.Errorf("校验联系电话唯一性失败: %w", err)
+			}
+			if exists {
+				return nil, errors.New("该联系电话已被其他账号占用")
+			}
 		}
 		updates["phone"] = phone
 		u.Phone = phone
@@ -478,7 +522,11 @@ func (s *AuthService) UpdateProfileWithContext(userID uint64, realName, phone, i
 		if !reCNIDCard.MatchString(idCard) {
 			return nil, errors.New("身份证号格式不正确，请输入合法的 18 位居民身份证号码")
 		}
-		if repository.DefaultUserRepository.UserExistsByIDCard(idCard, userID) {
+		exists, err := repository.DefaultUserRepository.UserExistsByIDCard(idCard, userID)
+		if err != nil {
+			return nil, fmt.Errorf("校验身份证号唯一性失败: %w", err)
+		}
+		if exists {
 			return nil, errors.New("该居民身份证号已被其他健康档案占用")
 		}
 		updates["id_card"] = idCard
@@ -638,7 +686,7 @@ func (s *AuthService) ChangePasswordWithContext(userID uint64, oldPassword, newP
 	}
 
 	// 禁止新密码与当前密码相同（防止通过提交相同密码清空 MustChangePwd 强制改密标记）
-	if newPassword == oldPassword || strings.TrimSpace(newPassword) == strings.TrimSpace(oldPassword) ||
+	if newPassword == oldPassword ||
 		bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(newPassword)) == nil {
 		return nil, errors.New("新密码不能与原密码相同，请设置新的强密码")
 	}

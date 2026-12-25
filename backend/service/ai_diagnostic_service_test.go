@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -544,5 +547,83 @@ func TestAIDiagnostic_StructuredSOAPOptimizationAndDedup(t *testing.T) {
 	}
 	if len(base.HiddenAllergyClues) != 1 || base.HiddenAllergyClues[0].ClueType != "疑似药物过敏史" {
 		t.Fatalf("LLM 合并后未移除正常占位线索: %+v", base.HiddenAllergyClues)
+	}
+}
+
+func TestExternalLLM_DeepSeekRequestPayloadAndResponse(t *testing.T) {
+	var capturedPath string
+	var capturedAuth string
+	var capturedBody map[string]interface{}
+
+	responseMode := "ok"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedPath = r.URL.Path
+		capturedAuth = r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&capturedBody); err != nil {
+			t.Errorf("failed to decode request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if responseMode == "whitespace" {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"   "}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"analysis_summary\":\"DeepSeek 客观摘要\"}"}}]}`))
+	}))
+	defer srv.Close()
+
+	s := GetAIDiagnosticService()
+	res, err := s.callExternalLLMWithOptions(
+		context.Background(),
+		"req-ds-1",
+		srv.URL,
+		"sk-test-key",
+		"deepseek-flash",
+		"请输出 JSON 摘要",
+		externalLLMOptions{
+			Temperature:     0.2,
+			Thinking:        "enabled",
+			ReasoningEffort: "high",
+		},
+	)
+	if err != nil {
+		t.Fatalf("callExternalLLMWithOptions failed: %v", err)
+	}
+	if capturedPath != "/chat/completions" {
+		t.Fatalf("expected path /chat/completions, got %q", capturedPath)
+	}
+	if capturedAuth != "Bearer sk-test-key" {
+		t.Fatalf("unexpected Authorization header: %q", capturedAuth)
+	}
+	if capturedBody["model"] != "deepseek-flash" {
+		t.Fatalf("expected model deepseek-flash, got %v", capturedBody["model"])
+	}
+	if capturedBody["stream"] != false {
+		t.Fatalf("expected stream=false, got %v", capturedBody["stream"])
+	}
+	if maxTok, ok := capturedBody["max_tokens"].(float64); !ok || int(maxTok) != 8192 {
+		t.Fatalf("expected max_tokens=8192, got %v", capturedBody["max_tokens"])
+	}
+	thinkingMap, ok := capturedBody["thinking"].(map[string]interface{})
+	if !ok || thinkingMap["type"] != "enabled" {
+		t.Fatalf("expected thinking={type:enabled}, got %v", capturedBody["thinking"])
+	}
+	if capturedBody["reasoning_effort"] != "high" {
+		t.Fatalf("expected reasoning_effort=high, got %v", capturedBody["reasoning_effort"])
+	}
+	if _, hasTemp := capturedBody["temperature"]; hasTemp {
+		t.Fatalf("temperature should be omitted when DeepSeek thinking mode is enabled, got %v", capturedBody["temperature"])
+	}
+	rfMap, ok := capturedBody["response_format"].(map[string]interface{})
+	if !ok || rfMap["type"] != "json_object" {
+		t.Fatalf("expected response_format={type:json_object}, got %v", capturedBody["response_format"])
+	}
+	if res == nil || res.AnalysisSummary != "DeepSeek 客观摘要" {
+		t.Fatalf("unexpected parsed result: %+v", res)
+	}
+
+	// Whitespace-only JSON Output edge case should return error for clean fallback
+	responseMode = "whitespace"
+	if _, err := s.callExternalLLM(context.Background(), "", srv.URL, "sk-test-key", "deepseek-flash", "请输出 JSON"); err == nil {
+		t.Fatalf("expected error on whitespace-only content")
 	}
 }

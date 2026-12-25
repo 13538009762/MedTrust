@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/blockchain"
 	"medtrust-backend/repository"
 	"medtrust-backend/service"
 )
@@ -69,10 +70,29 @@ func TestBreakGlassFollowup_AllowedAtNightAfter30Minutes(t *testing.T) {
 		Diagnosis:      "急性ST段抬高型心肌梗死（夜间随访测试明文）",
 		TreatmentPlan:  "急诊PCI溶栓治疗",
 		Status:         "COMPLETED",
-		CreatedAt:      time.Now(),
+		SyncStatus:     service.SyncStatusCompleted,
+		CreatedAt:      time.Now().UTC().Truncate(time.Second),
 	}
 	if err := repository.DB.Create(&rec).Error; err != nil {
 		t.Fatalf("create record failed: %v", err)
+	}
+	// 决策 3 要求导出防伪 PDF 凭据前病历须完成链上锚定且 Verified==true
+	clinicalHash := service.ComputeRecordHashV2(&rec)
+	if txID, h, cErr := blockchain.DefaultService.CommitAsset("MEDICAL_RECORD", rec.RecordNo, map[string]interface{}{
+		"record_no":     rec.RecordNo,
+		"patient_id":    rec.PatientID,
+		"doctor_id":     rec.DoctorID,
+		"hospital_id":   rec.HospitalID,
+		"clinical_hash": clinicalHash,
+		"data_type":     rec.DataType,
+		"create_time":   rec.CreatedAt.Format(time.RFC3339),
+	}); cErr != nil {
+		t.Fatalf("anchor break-glass test record failed: %v", cErr)
+	} else {
+		repository.DB.Model(&rec).Updates(map[string]interface{}{
+			"fabric_tx_id": txID,
+			"block_height": h,
+		})
 	}
 
 	t.Cleanup(func() {

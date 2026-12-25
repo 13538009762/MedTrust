@@ -28,12 +28,12 @@ func ValidatePasswordStrength(password string) error {
 	if len(password) > 72 {
 		return errors.New("密码长度不能超过 72 字节（避免 Bcrypt 截断）")
 	}
-	p := strings.TrimSpace(password)
+	if password != strings.TrimSpace(password) {
+		return errors.New("密码首尾不能包含空白字符")
+	}
+	p := password
 	if utf8.RuneCountInString(p) < 8 {
 		return errors.New("密码长度不能少于 8 个字符")
-	}
-	if len(p) > 72 {
-		return errors.New("密码长度不能超过 72 字节（避免 Bcrypt 截断）")
 	}
 	if IsWeakPassword(p) {
 		return errors.New("所选密码过于简单，属于常见弱密码字典，请使用更复杂的密码组合")

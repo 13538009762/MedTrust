@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
 	"medtrust-backend/model"
 )
 
@@ -89,22 +90,6 @@ func (r *AuthPolicyRepository) UpdateAuthorizationStatus(id uint64, status, revo
 		updates["revoke_error"] = revokeError
 	}
 	return DB.Model(&model.Authorization{}).Where("id = ?", id).Updates(updates).Error
-}
-
-func (r *AuthPolicyRepository) FindActiveAuthorization(patientID uint64, targetType string, targetID uint64, recordID uint64) (*model.Authorization, bool) {
-	if DB == nil {
-		return nil, false
-	}
-	var auth model.Authorization
-	now := time.Now()
-	err := DB.Where("patient_id = ? AND status = 'ACTIVE' AND ? BETWEEN start_time AND end_time", patientID, now).
-		Where("((auth_target_type = ? AND auth_target_id = ?) OR auth_target_type = 'ALL_DOCTORS')", targetType, targetID).
-		Where("(scope_type = 'ALL' OR (scope_type = 'SINGLE' AND record_id = ?))", recordID).
-		First(&auth).Error
-	if err == nil && auth.ID > 0 {
-		return &auth, true
-	}
-	return nil, false
 }
 
 func (r *AuthPolicyRepository) CreateAccessRequest(req *model.AccessRequest) error {
@@ -229,13 +214,13 @@ func (r *AuthPolicyRepository) ListRecentProcessedRequestsByDoctor(doctorID uint
 	return reqs, err
 }
 
-// ExpireElapsedAuthorizations PAT-08: 批量将已超过 end_time 的 ACTIVE 授权标记为 EXPIRED（排除永久 PRIVATE 锁基线除外？若 end_time 已过也应过期）
+// ExpireElapsedAuthorizations PAT-08: 批量将已超过 end_time 的 ACTIVE 非 PRIVATE 授权标记为 EXPIRED（隐私锁不受过期任务影响）
 func (r *AuthPolicyRepository) ExpireElapsedAuthorizations(now time.Time) (int64, error) {
 	if DB == nil {
 		return 0, errors.New("database not initialized")
 	}
 	res := DB.Model(&model.Authorization{}).
-		Where("status = ? AND end_time > ? AND end_time <= ?", "ACTIVE", time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), now).
+		Where("status = ? AND auth_target_type != 'PRIVATE' AND end_time > ? AND end_time <= ?", "ACTIVE", time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), now).
 		Updates(map[string]interface{}{
 			"status":     "EXPIRED",
 			"updated_at": now,
@@ -307,19 +292,35 @@ func (r *AuthPolicyRepository) RevokeConflictingAuthorizations(patientID uint64,
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
-	q := DB.Where("patient_id = ? AND scope_type = ? AND status = 'ACTIVE'", patientID, scopeType)
-	if scopeType == "SINGLE" {
-		q = q.Where("record_id = ?", recordID)
-	}
-	var oldAuths []model.Authorization
-	q.Find(&oldAuths)
-
 	var supersededNos []string
-	for _, oa := range oldAuths {
-		if oa.AuthTargetType == targetType && oa.AuthTargetID == targetID {
-			DB.Model(&model.Authorization{}).Where("id = ?", oa.ID).Update("status", "REVOKED")
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		q := tx.Where("patient_id = ? AND scope_type = ? AND status = 'ACTIVE' AND auth_target_type = ? AND auth_target_id = ?",
+			patientID, scopeType, targetType, targetID)
+		if scopeType == "SINGLE" {
+			q = q.Where("record_id = ?", recordID)
+		}
+		var oldAuths []model.Authorization
+		if err := q.Find(&oldAuths).Error; err != nil {
+			return err
+		}
+		if len(oldAuths) == 0 {
+			return nil
+		}
+		ids := make([]uint64, 0, len(oldAuths))
+		supersededNos = make([]string, 0, len(oldAuths))
+		for _, oa := range oldAuths {
+			ids = append(ids, oa.ID)
 			supersededNos = append(supersededNos, oa.AuthNo)
 		}
+		return tx.Model(&model.Authorization{}).
+			Where("id IN ?", ids).
+			Updates(map[string]interface{}{
+				"status":     "REVOKED",
+				"updated_at": time.Now(),
+			}).Error
+	})
+	if err != nil {
+		return nil, err
 	}
 	return supersededNos, nil
 }
@@ -377,7 +378,7 @@ func (r *AuthPolicyRepository) FindFailedRevokeAuthorizationsByPatient(patientID
 		return nil, errors.New("database not initialized")
 	}
 	var failedAuths []model.Authorization
-	err := DB.Where("patient_id = ? AND status IN ('REVOKE_FAILED', 'REVOKE_PENDING', 'NEEDS_RECONCILIATION')", patientID).Find(&failedAuths).Error
+	err := DB.Where("patient_id = ? AND auth_target_type != 'PRIVATE' AND status IN ('REVOKE_FAILED', 'REVOKE_PENDING', 'NEEDS_RECONCILIATION')", patientID).Find(&failedAuths).Error
 	return failedAuths, err
 }
 
@@ -697,44 +698,18 @@ func (r *AuthPolicyRepository) TryClaimRevokingActive(id, patientID uint64) (int
 	return res.RowsAffected, res.Error
 }
 
-func (r *AuthPolicyRepository) TryClaimRetryRevokingFailed(id, patientID uint64) (int64, error) {
+func (r *AuthPolicyRepository) TryClaimRetryRevokingFailed(id, patientID uint64, staleBefore time.Time) (int64, error) {
 	if DB == nil {
 		return 0, errors.New("database not initialized")
 	}
 	res := DB.Model(&model.Authorization{}).
-		Where("id = ? AND patient_id = ? AND status IN ('REVOKE_FAILED', 'REVOKE_PENDING') AND auth_target_type != 'PRIVATE'", id, patientID).
+		Where("id = ? AND patient_id = ? AND auth_target_type != 'PRIVATE' AND (status = 'REVOKE_FAILED' OR (status = 'NEEDS_RECONCILIATION' AND (revoke_tx_id = '' OR revoke_tx_id IS NULL)) OR (status = 'REVOKE_PENDING' AND updated_at < ?))", id, patientID, staleBefore).
 		Updates(map[string]interface{}{
 			"status":      "REVOKE_PENDING",
 			"operator_id": patientID,
 			"updated_at":  time.Now(),
 		})
 	return res.RowsAffected, res.Error
-}
-
-// FindAuthorizationsByMultiField WP-15: 多字段查询授权记录（含 WHERE + Updates）
-func (r *AuthPolicyRepository) FindAuthorizationsByMultiField(where string, args ...interface{}) ([]model.Authorization, error) {
-	if DB == nil {
-		return nil, errors.New("database not initialized")
-	}
-	var list []model.Authorization
-	err := DB.Where(where, args...).Find(&list).Error
-	return list, err
-}
-
-// UpdateAuthorizationByMultiField 通过多条件更新授权状态
-func (r *AuthPolicyRepository) UpdateAuthorizationByMultiField(where string, updates map[string]interface{}, args ...interface{}) error {
-	if DB == nil {
-		return errors.New("database not initialized")
-	}
-	return DB.Model(&model.Authorization{}).Where(where, args...).Updates(updates).Error
-}
-
-// RevokeAuthorizationByPattern 根据 LIKE 模式撤销授权（紧急场景 revoke EMG 授权用）
-func (r *AuthPolicyRepository) RevokeAuthorizationByPattern(where string, updates map[string]interface{}, args ...interface{}) error {
-	if DB == nil {
-		return errors.New("database not initialized")
-	}
-	return DB.Model(&model.Authorization{}).Where(where, args...).Updates(updates).Error
 }
 
 // ListPrivAuthsByTime 查询指定时间窗口内活跃的 PRIVATE 范围授权（加安全上限）

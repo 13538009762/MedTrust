@@ -231,24 +231,65 @@ export interface TopologyNodeInfo {
 export function resolveTopologyNodeInfo(
   hospital: { id?: number; name: string },
   index: number,
-  status: { mode?: string; connected?: boolean },
+  status: {
+    mode?: string
+    connected?: boolean
+    peer?: string
+    gateway_msp_id?: string
+    gateway_endpoint?: string
+    gateway_tls_enabled?: boolean
+  },
 ): TopologyNodeInfo {
   const orgNum = hospital.id || index + 1
   const msp = `Org${orgNum}MSP`
-  const isIndependentPeer = orgNum === 1 || orgNum === 2
-  const peer =
-    orgNum === 1
-      ? 'peer0.org1.example.com:7051'
-      : orgNum === 2
-        ? 'peer0.org2.example.com:9051'
-        : '联盟网关共享代理（未部署独立 Peer）'
-  const name = isIndependentPeer
-    ? `${hospital.name}背书节点`
-    : `${hospital.name}（共享网关接入）`
-  const tlsVersion = isIndependentPeer ? 'TLSv1.3 (双向 mTLS)' : '网关共享 TLSv1.3'
+  const isMock = status.mode === 'mock'
+  const isGatewayNode = isMock
+    ? false
+    : status.gateway_msp_id
+      ? msp === status.gateway_msp_id
+      : orgNum === 1
+  const isIndependentPeer = isGatewayNode
+
+  let peer: string
+  if (isGatewayNode) {
+    const endpoint = (status.gateway_endpoint || '').trim()
+    const peerHost = (status.peer || '').trim()
+    if (peerHost && endpoint && peerHost !== endpoint) {
+      peer = `${peerHost} (${endpoint})`
+    } else {
+      peer = endpoint || peerHost || '已配置 Fabric 网关节点'
+    }
+  } else if (isMock) {
+    peer = '本地模拟账本（无真实 Peer 节点）'
+  } else {
+    peer = '经联盟网关共享通道接入（未配置逐节点独立探活）'
+  }
+
+  const name = isGatewayNode
+    ? `${hospital.name}（网关直连节点）`
+    : isMock
+      ? `${hospital.name}（模拟成员）`
+      : `${hospital.name}（联盟成员机构）`
+
+  let tlsVersion: string
+  if (isMock) {
+    tlsVersion = '本地模拟模式（无 TLS）'
+  } else if (isGatewayNode) {
+    tlsVersion =
+      status.gateway_tls_enabled === true
+        ? 'TLS 已启用（网关实配证书）'
+        : status.gateway_tls_enabled === false
+          ? '未启用 TLS'
+          : '以网关配置为准'
+  } else {
+    tlsVersion =
+      status.gateway_tls_enabled === true
+        ? '经联盟网关 TLS 通道代理'
+        : '以联盟网关配置为准'
+  }
 
   if (status.mode === 'fabric' && status.connected) {
-    if (isIndependentPeer) {
+    if (isGatewayNode) {
       return {
         name,
         msp,
@@ -256,7 +297,7 @@ export function resolveTopologyNodeInfo(
         tlsVersion,
         isIndependentPeer,
         dotClass: 'dot-green',
-        statusLabel: 'Fabric 网关在线（联盟通道已同步）',
+        statusLabel: 'Fabric 网关直连在线（已探活）',
         statusTextClass: 'text-emerald-700',
       }
     }
@@ -267,12 +308,12 @@ export function resolveTopologyNodeInfo(
       tlsVersion,
       isIndependentPeer,
       dotClass: 'dot-amber',
-      statusLabel: '共享网关代理 · 待独立部署',
+      statusLabel: '联盟通道成员机构（共享网关在线，未逐节点探活）',
       statusTextClass: 'text-amber-700',
     }
   }
 
-  if (status.mode === 'mock') {
+  if (isMock) {
     return {
       name,
       msp,
@@ -280,7 +321,7 @@ export function resolveTopologyNodeInfo(
       tlsVersion,
       isIndependentPeer,
       dotClass: 'dot-amber',
-      statusLabel: '模拟账本模式（非真实共识）',
+      statusLabel: '本地模拟账本模式（非真实共识）',
       statusTextClass: 'text-amber-700',
     }
   }
@@ -292,7 +333,7 @@ export function resolveTopologyNodeInfo(
     tlsVersion,
     isIndependentPeer,
     dotClass: 'dot-red',
-    statusLabel: '网关未连接（离线）',
+    statusLabel: 'Fabric 网关节点离线',
     statusTextClass: 'text-red-600',
   }
 }

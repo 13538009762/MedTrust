@@ -67,11 +67,13 @@ type Config struct {
 	} `yaml:"redis"`
 
 	AI struct {
-		Enabled     bool    `yaml:"enabled"`
-		APIURL      string  `yaml:"api_url"`
-		APIKey      string  `yaml:"api_key"`
-		Model       string  `yaml:"model"`
-		Temperature float64 `yaml:"temperature"`
+		Enabled         bool    `yaml:"enabled"`
+		APIURL          string  `yaml:"api_url"`
+		APIKey          string  `yaml:"api_key"`
+		Model           string  `yaml:"model"`
+		Temperature     float64 `yaml:"temperature"`
+		Thinking        string  `yaml:"thinking"`
+		ReasoningEffort string  `yaml:"reasoning_effort"`
 	} `yaml:"ai"`
 }
 
@@ -80,9 +82,15 @@ func (c *Config) IsProduction() bool {
 	return strings.ToLower(strings.TrimSpace(c.AppEnv)) == "production"
 }
 
-// IsFabricMode 判断当前是否处于真实 Hyperledger Fabric 联盟链模式
+// IsFabricMode 判断当前是否处于真实 Hyperledger Fabric 联盟链模式（与 InitBlockchainService 解析优先级一致）
 func (c *Config) IsFabricMode() bool {
-	return strings.EqualFold(strings.TrimSpace(c.Blockchain.Mode), "fabric")
+	if mode := strings.ToLower(strings.TrimSpace(c.Blockchain.Mode)); mode != "" {
+		return mode == "fabric"
+	}
+	if mode := strings.ToLower(strings.TrimSpace(c.Blockchain.Fabric.Mode)); mode != "" {
+		return mode == "fabric"
+	}
+	return c.Blockchain.Fabric.Enabled
 }
 
 // parseStrictAES32Key 严格解析 32 字节 AES-256 密钥（支持 base64: 前缀解码或恰好 32 字节原始串）
@@ -122,16 +130,13 @@ var (
 // 密钥来源优先级：配置/AES_MASTER_KEY 环境变量 > (demo) 进程内一次性随机密钥。
 // 生产模式不允许静默回退：Validate() 已 fail-fast；此处再兜一层直接返回 nil 由调用方拒绝。
 func (c *Config) GetAESMasterKey() []byte {
+	if b, ok := parseStrictAES32Key(c.Security.AESMasterKey); ok {
+		return b
+	}
+	if c.IsProduction() {
+		return nil
+	}
 	k := strings.TrimSpace(c.Security.AESMasterKey)
-	if strings.HasPrefix(k, "base64:") {
-		decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(k, "base64:"))
-		if err == nil && len(decoded) == 32 {
-			return decoded
-		}
-	}
-	if len(k) == 32 {
-		return []byte(k)
-	}
 	// 非 32 字节的显式配置仍按历史行为补齐（demo 容灾），但会打印警告
 	if len(k) > 0 {
 		log.Printf("[Security WARNING] AES 主密钥长度为 %d 字节，非 32 字节标准长度，已在内存中补齐/截断使用", len(k))
@@ -139,9 +144,6 @@ func (c *Config) GetAESMasterKey() []byte {
 			k += "!"
 		}
 		return []byte(k[:32])
-	}
-	if c.IsProduction() {
-		return nil
 	}
 	// demo 且未配置密钥：生成进程内一次性随机密钥（重启后旧密文不可解）
 	ephemeralKeyOnce.Do(func() {
@@ -314,7 +316,7 @@ func loadDotEnv() {
 					key := strings.TrimSpace(parts[0])
 					val := strings.TrimSpace(parts[1])
 					val = strings.Trim(val, `"'`)
-					if os.Getenv(key) == "" {
+					if _, exists := os.LookupEnv(key); !exists {
 						_ = os.Setenv(key, val)
 					}
 				}
@@ -364,15 +366,24 @@ func LoadConfig(path string) (*Config, error) {
 	if v := os.Getenv("TRUSTED_PROXIES"); v != "" {
 		AppConfig.Security.TrustedProxies = v
 	}
-	if v := os.Getenv("AI_API_KEY"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("AI_API_KEY")); v != "" {
+		AppConfig.AI.APIKey = v
+		AppConfig.AI.Enabled = true
+	} else if v := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")); v != "" {
 		AppConfig.AI.APIKey = v
 		AppConfig.AI.Enabled = true
 	}
-	if v := os.Getenv("AI_API_URL"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("AI_API_URL")); v != "" {
 		AppConfig.AI.APIURL = v
 	}
-	if v := os.Getenv("AI_MODEL"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("AI_MODEL")); v != "" {
 		AppConfig.AI.Model = v
+	}
+	if v := strings.TrimSpace(os.Getenv("AI_THINKING")); v != "" {
+		AppConfig.AI.Thinking = v
+	}
+	if v := strings.TrimSpace(os.Getenv("AI_REASONING_EFFORT")); v != "" {
+		AppConfig.AI.ReasoningEffort = v
 	}
 	if v := os.Getenv("REDIS_ADDR"); v != "" {
 		AppConfig.Redis.Addr = v

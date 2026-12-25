@@ -86,6 +86,17 @@ func TestGetAESMasterKey_ProductionWithoutKeyReturnsNil(t *testing.T) {
 	}
 }
 
+// 生产模式配置了非 32 字节或非法 base64: 主密钥时，GetAESMasterKey 必须返回 nil，不得用 "!" 补齐/截断。
+func TestGetAESMasterKey_ProductionRejectsInvalidNonEmptyKey(t *testing.T) {
+	for _, raw := range []string{"short", "base64:not-valid-base64!!!"} {
+		cfg := &Config{AppEnv: "production"}
+		cfg.Security.AESMasterKey = raw
+		if k := cfg.GetAESMasterKey(); k != nil {
+			t.Fatalf("生产模式非法主密钥 %q 应返回 nil，实际长度: %d", raw, len(k))
+		}
+	}
+}
+
 func TestConfigValidate_FabricMode_EnforcesStrongDecodedKeyAndThresholds(t *testing.T) {
 	// 1. fabric 模式下即使 app_env=demo，也必须校验强 32 字节主密钥（包括拦截 base64 编码的弱密钥）
 	cfgWeak := &Config{AppEnv: "demo"}
@@ -136,5 +147,46 @@ func TestConfigValidate_FabricMode_EnforcesStrongDecodedKeyAndThresholds(t *test
 	}
 	if prev := cfgGood.GetAESPreviousMasterKey(); string(prev) != "p9M3qT6xR2wV8yC4zB1nH5kJ7dF0gL2s" {
 		t.Fatalf("GetAESPreviousMasterKey 返回值异常: %q", string(prev))
+	}
+}
+
+func TestConfigLoad_DeepSeekDefaultsAndEnvFallback(t *testing.T) {
+	saved := AppConfig
+	t.Cleanup(func() { AppConfig = saved })
+
+	t.Setenv("AI_API_KEY", "")
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("AI_API_URL", "")
+	t.Setenv("AI_MODEL", "")
+	t.Setenv("AI_THINKING", "")
+	t.Setenv("AI_REASONING_EFFORT", "")
+
+	cfg, err := LoadConfig("config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig(config.yaml) failed: %v", err)
+	}
+	if cfg.AI.APIURL != "https://api.deepseek.com" {
+		t.Fatalf("expected api_url=https://api.deepseek.com, got %q", cfg.AI.APIURL)
+	}
+	if cfg.AI.Model != "deepseek-flash" {
+		t.Fatalf("expected model=deepseek-flash, got %q", cfg.AI.Model)
+	}
+	if cfg.AI.Thinking != "enabled" {
+		t.Fatalf("expected thinking=enabled, got %q", cfg.AI.Thinking)
+	}
+	if cfg.AI.ReasoningEffort != "high" {
+		t.Fatalf("expected reasoning_effort=high, got %q", cfg.AI.ReasoningEffort)
+	}
+	if cfg.AI.APIKey != "" {
+		t.Fatalf("config.yaml must not contain hardcoded api_key, got non-empty key")
+	}
+
+	t.Setenv("DEEPSEEK_API_KEY", "sk-test-env")
+	cfg, err = LoadConfig("config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig with DEEPSEEK_API_KEY failed: %v", err)
+	}
+	if cfg.AI.APIKey != "sk-test-env" || !cfg.AI.Enabled {
+		t.Fatalf("expected DEEPSEEK_API_KEY fallback to populate api_key and enable AI, got key=%q enabled=%v", cfg.AI.APIKey, cfg.AI.Enabled)
 	}
 }

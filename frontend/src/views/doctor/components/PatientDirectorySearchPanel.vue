@@ -43,9 +43,12 @@
           @change="emitSearch"
         >
           <el-option label="全网所有医疗机构" :value="0" />
-          <el-option label="第一人民医院 (Hosp A)" :value="1" />
-          <el-option label="省立中心医院 (Hosp B)" :value="2" />
-          <el-option label="协和医学中心 (Hosp C)" :value="3" />
+          <el-option
+            v-for="h in hospitalStore.hospitals"
+            :key="h.id"
+            :label="h.hospital_no ? `${h.name} (${h.hospital_no})` : h.name"
+            :value="h.id"
+          />
         </el-select>
 
         <!-- 检查单与档案类别精准筛选 -->
@@ -81,8 +84,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { Search, CircleCheckFilled, OfficeBuilding, Lock, Compass } from '@element-plus/icons-vue'
+import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
+
+const hospitalStore = useHospitalDirectoryStore()
+
+onMounted(() => {
+  void hospitalStore.ensureLoaded()
+})
 
 type QueryScope = 'authorized' | 'local' | 'pending' | 'all'
 

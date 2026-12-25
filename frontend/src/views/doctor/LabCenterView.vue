@@ -539,6 +539,7 @@ import { formatTime } from '@/utils/recordFormatters'
 import { formatLabTechnicianDisplay } from '@/utils/tableDisplayHelpers'
 import { useAuthStore } from '../../stores/auth'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
+import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
 
 defineOptions({ name: 'LabCenterView' })
 
@@ -550,6 +551,7 @@ const isWideScreen = computed(() => windowWidth.value >= 1024)
 
 const auth = useAuthStore()
 const workspaceTabs = useWorkspaceTabsStore()
+const hospitalStore = useHospitalDirectoryStore()
 const LAB_CENTER_ROUTE_KEY = '/doctor/lab-center'
 const isViewActive = ref(true)
 const openedProcessDrafts = new Map<string, { order: any; form: { exam_result: string; exam_conclusion: string; technician_name: string; file_title: string } }>()
@@ -600,7 +602,7 @@ const previewImageFileId = ref<number | null>(null)
 const reportForm = ref({
   exam_result: '',
   exam_conclusion: '',
-  technician_name: auth.user?.real_name || '检验科主管技师',
+  technician_name: auth.user?.real_name || '',
   file_title: ''
 })
 
@@ -609,10 +611,7 @@ const processingCount = computed(() => orders.value.filter(o => o.status === 'PR
 const completedCount = computed(() => orders.value.filter(o => o.status === 'COMPLETED').length)
 
 function formatHospName(hId?: number) {
-  if (hId === 1) return '第一人民医院'
-  if (hId === 2) return '省立中心医院'
-  if (hId === 3) return '协和医学中心'
-  return '医疗中心'
+  return hospitalStore.resolveName(hId)
 }
 
 function getHospTagType(hId?: number) {
@@ -870,11 +869,20 @@ async function openViewDialog(row: any) {
         viewDialogVisible.value = true
         viewFileUrl.value = ''
         if (snap?.file_id && isImageExt(snap.report_file_type || snap.report_file_name)) {
-          void buildMedicalFileViewUrl(snap.file_id).then((url) => {
-            if (viewOrder.value?.id === snap.id) {
-              viewFileUrl.value = url
-            }
-          })
+          void buildMedicalFileViewUrl(snap.file_id)
+            .then((url) => {
+              if (viewOrder.value?.id === snap.id) {
+                viewFileUrl.value = url
+              }
+            })
+            .catch((err: unknown) => {
+              if (viewOrder.value?.id === snap.id) {
+                viewFileUrl.value = ''
+              }
+              if (!isErrorToastShown(err)) {
+                ElMessage.error('获取检查影像预览票据失败，请稍后重试')
+              }
+            })
         }
       }
     },
@@ -888,9 +896,18 @@ async function openViewDialog(row: any) {
   })
 
   if (row?.file_id && isImageExt(row.report_file_type || row.report_file_name)) {
-    const url = await buildMedicalFileViewUrl(row.file_id)
-    if (viewOrder.value?.id === row.id) {
-      viewFileUrl.value = url
+    try {
+      const url = await buildMedicalFileViewUrl(row.file_id)
+      if (viewOrder.value?.id === row.id) {
+        viewFileUrl.value = url
+      }
+    } catch (err: unknown) {
+      if (viewOrder.value?.id === row.id) {
+        viewFileUrl.value = ''
+      }
+      if (!isErrorToastShown(err)) {
+        ElMessage.error('获取检查影像预览票据失败，请稍后重试')
+      }
     }
   }
 }
@@ -1226,6 +1243,7 @@ onMounted(() => {
     viewDialogVisible.value = false
   })
   fetchOrders()
+  void hospitalStore.ensureLoaded()
 })
 
 onActivated(() => {

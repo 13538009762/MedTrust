@@ -2,9 +2,12 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,9 +39,12 @@ func InitRedis() {
 		}
 
 		RDB = redis.NewClient(&redis.Options{
-			Addr:     addr,
-			Password: config.AppConfig.Redis.Password,
-			DB:       config.AppConfig.Redis.DB,
+			Addr:         addr,
+			Password:     config.AppConfig.Redis.Password,
+			DB:           config.AppConfig.Redis.DB,
+			DialTimeout:  2 * time.Second,
+			ReadTimeout:  2 * time.Second,
+			WriteTimeout: 2 * time.Second,
 		})
 
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -109,9 +115,23 @@ func recordRedisResult(err error) {
 	redisCircuitMu.Unlock()
 }
 
-// BlacklistToken 将注销的 JWT Token 加入黑名单 (Redis 在线时存 Redis 并本地短期热缓存，异常时全量降级本地缓存)
+// canonicalBlacklistKey 将 3 段 JWT 规范化为 header.payload 的 SHA-256 键（免疫签名段未用比特延展），
+// jti:/sigin:/raw: 前缀键与非 3 段键保持原语义。
+func canonicalBlacklistKey(tokenStr string) string {
+	if strings.HasPrefix(tokenStr, "jti:") || strings.HasPrefix(tokenStr, "sigin:") || strings.HasPrefix(tokenStr, "raw:") {
+		return "blacklist:" + tokenStr
+	}
+	parts := strings.Split(tokenStr, ".")
+	if len(parts) == 3 && parts[0] != "" && parts[1] != "" {
+		sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+		return "blacklist:sigin:" + hex.EncodeToString(sum[:])
+	}
+	return "blacklist:" + tokenStr
+}
+
+// BlacklistToken 将注销的 JWT Token 加入黑名单（Redis 在线时作为单一权威源，离线或故障时降级本地 SecurityCache）
 func BlacklistToken(tokenStr string, ttl time.Duration) error {
-	key := "blacklist:" + tokenStr
+	key := canonicalBlacklistKey(tokenStr)
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
@@ -122,11 +142,7 @@ func BlacklistToken(tokenStr string, ttl time.Duration) error {
 		cancel()
 		recordRedisResult(err)
 		if err == nil {
-			localTTL := ttl
-			if localTTL > 10*time.Minute {
-				localTTL = 10 * time.Minute
-			}
-			SecurityCache.Set(key, true, localTTL)
+			SecurityCache.Delete(key)
 			return nil
 		}
 		log.Printf("[Redis] 写入 Token 黑名单失败: %v, 使用内存缓存兜底", err)
@@ -138,24 +154,21 @@ func BlacklistToken(tokenStr string, ttl time.Duration) error {
 	return nil
 }
 
-// IsTokenBlacklisted 检查 Token 是否在黑名单中 (优先查安全域本地内存缓存，未命中再查 Redis)
+// IsTokenBlacklisted 检查 Token 是否在黑名单中（Redis 与本地 SecurityCache 双查取严，消除熔断恢复期间的吊销失忆）
 func IsTokenBlacklisted(tokenStr string) bool {
-	key := "blacklist:" + tokenStr
+	key := canonicalBlacklistKey(tokenStr)
 
-	// 1. 安全域本地内存快速命中
 	if _, ok := SecurityCache.Get(key); ok {
 		return true
 	}
 
-	// 2. 查询 Redis
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		val, err := RDB.Get(ctx, key).Result()
 		cancel()
 		recordRedisResult(err)
-		if err == nil && val != "" {
-			SecurityCache.Set(key, true, 10*time.Minute)
-			return true
+		if err == nil {
+			return val != ""
 		}
 	}
 
@@ -172,7 +185,7 @@ func CloseRedis() {
 
 const UserStatusCachePrefix = "user:status:"
 
-// CacheUserStatus 将用户状态写入多级缓存 (Redis 分布式 + MemoryCache 本地内存容灾)
+// CacheUserStatus 将用户状态写入权威缓存（Redis 在线时直写 Redis 并清理本地残留，离线/异常降级 SecurityCache）
 func CacheUserStatus(userID uint64, status string, ttl time.Duration) {
 	if userID == 0 || status == "" {
 		return
@@ -182,41 +195,42 @@ func CacheUserStatus(userID uint64, status string, ttl time.Duration) {
 	}
 	key := fmt.Sprintf("%s%d", UserStatusCachePrefix, userID)
 
-	// 1. 安全域本地内存双写容灾
-	SecurityCache.Set(key, status, ttl)
-
-	// 2. 若 Redis 可用，写入 Redis
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		err := RDB.Set(ctx, key, status, ttl).Err()
 		cancel()
 		recordRedisResult(err)
+		if err == nil {
+			SecurityCache.Delete(key)
+			return
+		}
 	}
+	SecurityCache.Set(key, status, ttl)
 }
 
-// GetUserStatus 从多级缓存获取用户账号状态 (优先安全域本地内存，次查 Redis，大幅降低高频查库压力)
+// GetUserStatus 获取用户账号状态（Redis 在线时直连单一权威源消除跨节点失效滞后，离线/异常降级 SecurityCache）
 func GetUserStatus(userID uint64) (string, bool) {
 	if userID == 0 {
 		return "", false
 	}
 	key := fmt.Sprintf("%s%d", UserStatusCachePrefix, userID)
 
-	// 1. 安全域本地内存快速命中 (微秒级)
-	if val, ok := SecurityCache.Get(key); ok {
-		if s, ok := val.(string); ok {
-			return s, true
-		}
-	}
-
-	// 2. 查询 Redis 分布式缓存
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		val, err := RDB.Get(ctx, key).Result()
 		cancel()
 		recordRedisResult(err)
 		if err == nil && val != "" {
-			SecurityCache.Set(key, val, 60*time.Second)
 			return val, true
+		}
+		if errors.Is(err, redis.Nil) {
+			return "", false
+		}
+	}
+
+	if val, ok := SecurityCache.Get(key); ok {
+		if s, ok := val.(string); ok {
+			return s, true
 		}
 	}
 
@@ -336,7 +350,7 @@ const (
 	KeyUnlockLockPrefix     = "key_unlock:lock:"
 )
 
-// CacheUserMustChangePwd 缓存用户首次登录强制改密标记
+// CacheUserMustChangePwd 缓存用户首次登录强制改密标记（Redis 在线时为单一权威源，避免 24h 本地脏缓存跨节点锁死/绕过）
 func CacheUserMustChangePwd(userID uint64, mustChange bool, ttl time.Duration) {
 	if userID == 0 {
 		return
@@ -345,7 +359,6 @@ func CacheUserMustChangePwd(userID uint64, mustChange bool, ttl time.Duration) {
 		ttl = 60 * time.Second
 	}
 	key := fmt.Sprintf("%s%d", UserMustChangePwdPrefix, userID)
-	SecurityCache.Set(key, mustChange, ttl)
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		val := "0"
@@ -355,28 +368,34 @@ func CacheUserMustChangePwd(userID uint64, mustChange bool, ttl time.Duration) {
 		err := RDB.Set(ctx, key, val, ttl).Err()
 		cancel()
 		recordRedisResult(err)
+		if err == nil {
+			SecurityCache.Delete(key)
+			return
+		}
 	}
+	SecurityCache.Set(key, mustChange, ttl)
 }
 
-// GetUserMustChangePwd 读取用户强制改密标记（缓存命中返回 (mustChange, true)）
+// GetUserMustChangePwd 读取用户强制改密标记（Redis 在线时直连权威源，离线/异常降级 SecurityCache）
 func GetUserMustChangePwd(userID uint64) (bool, bool) {
 	if userID == 0 {
 		return false, false
 	}
 	key := fmt.Sprintf("%s%d", UserMustChangePwdPrefix, userID)
-	if val, ok := SecurityCache.Get(key); ok {
-		if b, ok := val.(bool); ok {
-			return b, true
-		}
-	}
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		val, err := RDB.Get(ctx, key).Result()
 		cancel()
 		recordRedisResult(err)
 		if err == nil {
-			b := val == "1" || val == "true"
-			SecurityCache.Set(key, b, 60*time.Second)
+			return val == "1" || val == "true", true
+		}
+		if errors.Is(err, redis.Nil) {
+			return false, false
+		}
+	}
+	if val, ok := SecurityCache.Get(key); ok {
+		if b, ok := val.(bool); ok {
 			return b, true
 		}
 	}
@@ -398,7 +417,7 @@ func InvalidateUserMustChangePwd(userID uint64) {
 	}
 }
 
-// CachePasswordChangedAtNs 缓存用户最近一次改密/重置密码的纳秒时间戳（Redis + 安全域本地内存双写）
+// CachePasswordChangedAtNs 缓存用户最近一次改密/重置密码的纳秒时间戳（Redis 在线时直写 Redis 并清理本地残留，离线/异常降级 SecurityCache）
 func CachePasswordChangedAtNs(userID uint64, tsNs int64, ttl time.Duration) {
 	if userID == 0 {
 		return
@@ -407,55 +426,74 @@ func CachePasswordChangedAtNs(userID uint64, tsNs int64, ttl time.Duration) {
 		ttl = 24 * time.Hour
 	}
 	key := fmt.Sprintf("%s%d", UserPwdChangedPrefix, userID)
-	localTTL := ttl
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		err := RDB.Set(ctx, key, fmt.Sprintf("%d", tsNs), ttl).Err()
 		cancel()
 		recordRedisResult(err)
-		if err == nil && localTTL > 5*time.Minute {
-			localTTL = 5 * time.Minute
+		if err == nil {
+			SecurityCache.Delete(key)
+			return
 		}
 	}
-	SecurityCache.Set(key, tsNs, localTTL)
+	SecurityCache.Set(key, tsNs, ttl)
 }
 
-// GetPasswordChangedAtNs 读取用户最近改密时间戳（缓存命中返回 (tsNs, true)）
+// GetPasswordChangedAtNs 读取用户最近改密时间戳（Redis 与本地 SecurityCache 双查取最大值，消除熔断恢复后改密吊销失忆）
 func GetPasswordChangedAtNs(userID uint64) (int64, bool) {
 	if userID == 0 {
 		return 0, false
 	}
 	key := fmt.Sprintf("%s%d", UserPwdChangedPrefix, userID)
+	var maxTs int64
+	found := false
+
 	if val, ok := SecurityCache.Get(key); ok {
 		if ts, ok := val.(int64); ok {
-			return ts, true
+			maxTs = ts
+			found = true
 		}
 	}
+
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		val, err := RDB.Get(ctx, key).Int64()
 		cancel()
 		recordRedisResult(err)
 		if err == nil {
-			SecurityCache.Set(key, val, 5*time.Minute)
-			return val, true
+			if !found || val > maxTs {
+				maxTs = val
+				found = true
+			}
 		}
 	}
-	return 0, false
+	return maxTs, found
 }
 
-var (
-	keyUnlockIncrScript = redis.NewScript(`
+// InvalidatePasswordChangedAtNs 清理用户改密时间戳缓存（双删 Redis 与本地容灾缓存）
+func InvalidatePasswordChangedAtNs(userID uint64) {
+	if userID == 0 {
+		return
+	}
+	key := fmt.Sprintf("%s%d", UserPwdChangedPrefix, userID)
+	SecurityCache.Delete(key)
+	if canUseRedis() {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		err := RDB.Del(ctx, key).Err()
+		cancel()
+		recordRedisResult(err)
+	}
+}
+
+var keyUnlockIncrScript = redis.NewScript(`
 local c = redis.call("INCR", KEYS[1])
 if c == 1 or redis.call("PTTL", KEYS[1]) < 0 then
 	redis.call("PEXPIRE", KEYS[1], ARGV[1])
 end
 return c
 `)
-	keyUnlockLocalMu sync.Mutex
-)
 
-// IncrementKeyUnlockFailure 递增密钥解锁失败计数（Redis Lua 原子自增+TTL 写入，本地安全域容灾采用互斥锁保证并发原子性）
+// IncrementKeyUnlockFailure 递增密钥解锁失败计数（Redis Lua 固定窗口原子自增，本地容灾采用 IncrFixedWindow 保持相同固定窗口语义）
 func IncrementKeyUnlockFailure(scopeKey string, ttl time.Duration) int {
 	if ttl <= 0 {
 		ttl = 15 * time.Minute
@@ -467,48 +505,45 @@ func IncrementKeyUnlockFailure(scopeKey string, ttl time.Duration) int {
 		cancel()
 		recordRedisResult(err)
 		if err == nil {
-			SecurityCache.Set(key, int(cnt), ttl)
 			return int(cnt)
 		}
 	}
-	keyUnlockLocalMu.Lock()
-	defer keyUnlockLocalMu.Unlock()
-	cur := 0
-	if val, ok := SecurityCache.Get(key); ok {
-		if n, ok := val.(int); ok {
-			cur = n
-		}
-	}
-	cur++
-	SecurityCache.Set(key, cur, ttl)
-	return cur
+	return SecurityCache.IncrFixedWindow(key, ttl)
 }
 
-// SetKeyUnlockLock 写入密钥解锁锁定窗口（带自动 TTL 淘汰，存放于安全域缓存池）
+// SetKeyUnlockLock 写入密钥解锁锁定窗口（Redis 在线时直写 Redis 并清理本地残留，离线/异常降级 SecurityCache）
 func SetKeyUnlockLock(scopeKey string, ttl time.Duration) {
 	if ttl <= 0 {
 		ttl = 15 * time.Minute
 	}
 	key := KeyUnlockLockPrefix + scopeKey
 	until := time.Now().Add(ttl)
-	SecurityCache.Set(key, until, ttl)
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		err := RDB.Set(ctx, key, until.Unix(), ttl).Err()
 		cancel()
 		recordRedisResult(err)
+		if err == nil {
+			SecurityCache.Delete(key)
+			return
+		}
 	}
+	SecurityCache.Set(key, until, ttl)
 }
 
 // GetKeyUnlockLockRemaining 检查某维度是否处于密钥防爆破锁定窗口，返回 (locked, remainingMinutes)
+// Redis 与本地 SecurityCache 双查取最大剩余锁定时间，消除熔断恢复后的锁定失忆
 func GetKeyUnlockLockRemaining(scopeKey string) (bool, int) {
 	key := KeyUnlockLockPrefix + scopeKey
 	now := time.Now()
+	var maxUntil time.Time
+
 	if val, ok := SecurityCache.Get(key); ok {
-		if until, ok := val.(time.Time); ok && until.After(now) {
-			return true, int(until.Sub(now).Minutes()) + 1
+		if until, ok := val.(time.Time); ok && until.After(now) && until.After(maxUntil) {
+			maxUntil = until
 		}
 	}
+
 	if canUseRedis() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		ts, err := RDB.Get(ctx, key).Int64()
@@ -516,11 +551,13 @@ func GetKeyUnlockLockRemaining(scopeKey string) (bool, int) {
 		recordRedisResult(err)
 		if err == nil {
 			until := time.Unix(ts, 0)
-			if until.After(now) {
-				SecurityCache.Set(key, until, until.Sub(now))
-				return true, int(until.Sub(now).Minutes()) + 1
+			if until.After(now) && until.After(maxUntil) {
+				maxUntil = until
 			}
 		}
+	}
+	if !maxUntil.IsZero() {
+		return true, int(maxUntil.Sub(now).Minutes()) + 1
 	}
 	return false, 0
 }

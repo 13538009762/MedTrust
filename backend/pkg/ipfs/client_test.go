@@ -116,3 +116,82 @@ func TestKuboLiveClient_StrictLiveRejectsOfflineAddAndMockUsesCIDv1(t *testing.T
 		t.Fatalf("strict live client must NOT fabricate offline CID when Kubo is down, got cid=%q", cid)
 	}
 }
+
+func TestIPFSClient_StatusChecksRealConnectivityAndMockDir(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Mock adapter reports mode="mock" and truthful local directory status
+	mockClient := NewLocalMockIPFSClient(dir)
+	mode, conn, msg := mockClient.Status()
+	if mode != "mock" || !conn || !strings.Contains(msg, "本地模拟") {
+		t.Fatalf("unexpected mock status: mode=%q connected=%v msg=%q", mode, conn, msg)
+	}
+
+	// 2. Live Kubo adapter reports online with Peer ID when /api/v0/id returns 200
+	var healthy atomic.Bool
+	healthy.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v0/id" {
+			http.NotFound(w, r)
+			return
+		}
+		if !healthy.Load() {
+			http.Error(w, "node unavailable", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"ID": "12D3KooWTestPeerNode1234567890",
+		})
+	}))
+	defer srv.Close()
+
+	liveClient := NewKuboLiveClientWithStrict(srv.URL, dir, false)
+	mode, conn, msg = liveClient.Status()
+	if mode != "live" || !conn || !strings.Contains(msg, "12D3KooW...7890") {
+		t.Fatalf("unexpected online live status: mode=%q connected=%v msg=%q", mode, conn, msg)
+	}
+
+	// 3. After resetting cache, unhealthy server reports connected=false
+	healthy.Store(false)
+	liveClient.statusMu.Lock()
+	liveClient.statusCheckedAt = liveClient.statusCheckedAt.Add(-ipfsStatusCacheTTL - 1)
+	liveClient.statusMu.Unlock()
+
+	mode, conn, msg = liveClient.Status()
+	if mode != "live" || conn || !strings.Contains(msg, "离线") {
+		t.Fatalf("unexpected offline live status: mode=%q connected=%v msg=%q", mode, conn, msg)
+	}
+
+	// 4. Closed server also reports connected=false
+	srv.Close()
+	liveClient.statusMu.Lock()
+	liveClient.statusCheckedAt = liveClient.statusCheckedAt.Add(-ipfsStatusCacheTTL - 1)
+	liveClient.statusMu.Unlock()
+
+	mode, conn, msg = liveClient.Status()
+	if mode != "live" || conn || !strings.Contains(msg, "离线") {
+		t.Fatalf("unexpected closed-server live status: mode=%q connected=%v msg=%q", mode, conn, msg)
+	}
+}
+
+func TestLocalMockIPFSClient_DuplicateAddOverwriteSafe(t *testing.T) {
+	dir := t.TempDir()
+	mock := NewLocalMockIPFSClient(dir)
+	payload := []byte("REPEATED_CIPHER_PAYLOAD_WINDOWS_SAFE")
+
+	cid1, err := mock.Add(payload)
+	if err != nil {
+		t.Fatalf("first Add failed: %v", err)
+	}
+	cid2, err := mock.Add(payload)
+	if err != nil {
+		t.Fatalf("second Add with identical ciphertext failed (Windows os.Rename bug?): %v", err)
+	}
+	if cid1 != cid2 {
+		t.Fatalf("expected deterministic CID match: %s vs %s", cid1, cid2)
+	}
+	got, err := mock.Cat(cid1)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("Cat after duplicate Add mismatch: err=%v got=%q", err, string(got))
+	}
+}

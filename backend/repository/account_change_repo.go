@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
 	"medtrust-backend/model"
 )
 
@@ -133,42 +134,53 @@ func (r *AccountChangeRepository) GetOffboardingWorkloadSummary(userID uint64, r
 	if DB == nil {
 		return nil, errors.New("database not initialized")
 	}
+	return getOffboardingWorkloadSummaryWithDB(DB, userID, role)
+}
+
+func (r *AccountChangeRepository) GetOffboardingWorkloadSummaryInTx(tx *TxRunner, userID uint64, role string) (*model.OffboardingWorkloadSummary, error) {
+	if tx == nil || tx.db == nil {
+		return nil, errors.New("transaction not initialized")
+	}
+	return getOffboardingWorkloadSummaryWithDB(tx.db, userID, role)
+}
+
+func getOffboardingWorkloadSummaryWithDB(db *gorm.DB, userID uint64, role string) (*model.OffboardingWorkloadSummary, error) {
 	summary := &model.OffboardingWorkloadSummary{}
 	now := time.Now()
 
-	if err := DB.Model(&model.MedicalRecord{}).
+	if err := db.Model(&model.MedicalRecord{}).
 		Where("doctor_id = ? AND status != ?", userID, "COMPLETED").
 		Count(&summary.PendingEncounters).Error; err != nil {
 		return nil, err
 	}
 
 	if role == "technician" {
-		if err := DB.Model(&model.MedicalExamOrder{}).
+		if err := db.Model(&model.MedicalExamOrder{}).
 			Where("technician_id = ? AND status = ?", userID, "PROCESSING").
 			Count(&summary.PendingExamOrders).Error; err != nil {
 			return nil, err
 		}
 	} else {
-		if err := DB.Model(&model.MedicalExamOrder{}).
-			Where("doctor_id = ? AND status IN ?", userID, []string{"PENDING", "PROCESSING"}).
+		if err := db.Model(&model.MedicalExamOrder{}).
+			Where("(doctor_id = ? AND status IN ?) OR (technician_id = ? AND status = ?)", userID, []string{"PENDING", "PROCESSING"}, userID, "PROCESSING").
 			Count(&summary.PendingExamOrders).Error; err != nil {
 			return nil, err
 		}
 	}
 
-	if err := DB.Model(&model.Authorization{}).
+	if err := db.Model(&model.Authorization{}).
 		Where("auth_target_type = ? AND auth_target_id = ? AND status = ? AND end_time > ?", "DOCTOR", userID, "ACTIVE", now).
 		Count(&summary.ActiveAuthorizations).Error; err != nil {
 		return nil, err
 	}
 
-	if err := DB.Model(&model.AccessRequest{}).
+	if err := db.Model(&model.AccessRequest{}).
 		Where("doctor_id = ? AND status = ?", userID, "PENDING").
 		Count(&summary.PendingAccessRequests).Error; err != nil {
 		return nil, err
 	}
 
-	if err := DB.Model(&model.MedicalRecord{}).
+	if err := db.Model(&model.MedicalRecord{}).
 		Where("doctor_id = ?", userID).
 		Count(&summary.HistoricalRecords).Error; err != nil {
 		return nil, err

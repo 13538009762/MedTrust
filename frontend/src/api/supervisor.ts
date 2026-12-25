@@ -27,12 +27,13 @@ export function getAuthFunnelApi(): Promise<ApiEnvelope<any>> {
 }
 
 export function listEmergencyEventsApi(status?: string): Promise<ApiEnvelope<EmergencyAccessEvent[]>> {
-  const url = status ? `/supervisor/emergency-events?status=${status}` : '/supervisor/emergency-events'
-  return client.get(url)
+  return client.get('/supervisor/emergency-events', {
+    params: status ? { status } : undefined,
+  })
 }
 
 export function auditEmergencyEventApi(eventNo: string, data: AuditEmergencyReq): Promise<ApiEnvelope<any>> {
-  return client.post(`/supervisor/emergency-events/${eventNo}/audit`, data)
+  return client.post(`/supervisor/emergency-events/${encodeURIComponent(eventNo)}/audit`, data)
 }
 
 export function liftDoctorRestrictionApi(data: LiftDoctorRestrictionReq): Promise<ApiEnvelope<any>> {
@@ -44,7 +45,10 @@ export function listBlockchainTransactionsApi(
   pageSize = 30,
   config?: AxiosRequestConfig
 ): Promise<ApiEnvelope<any>> {
-  return client.get(`/blockchain/transactions?page=${page}&page_size=${pageSize}`, config)
+  return client.get('/blockchain/transactions', {
+    ...config,
+    params: { ...config?.params, page, page_size: pageSize },
+  })
 }
 
 export function listAuditLogsApi(

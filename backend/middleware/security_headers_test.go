@@ -4,9 +4,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"medtrust-backend/config"
 )
 
 func setupSecurityHeadersTestRouter() *gin.Engine {
@@ -66,5 +68,33 @@ func TestSecurityHeaders_EnforceMode(t *testing.T) {
 	}
 	if w.Header().Get("Content-Security-Policy-Report-Only") != "" {
 		t.Errorf("强阻断模式下不应输出 Content-Security-Policy-Report-Only")
+	}
+}
+
+func TestSecurityHeaders_ProductionStrictCSP(t *testing.T) {
+	prevEnv := config.AppConfig.AppEnv
+	config.AppConfig.AppEnv = "production"
+	t.Cleanup(func() {
+		config.AppConfig.AppEnv = prevEnv
+	})
+	_ = os.Unsetenv("CSP_ENFORCE")
+
+	router := setupSecurityHeadersTestRouter()
+	req, _ := http.NewRequest("GET", "/ping", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	csp := w.Header().Get("Content-Security-Policy")
+	if csp == "" {
+		t.Fatalf("生产模式默认应输出 Content-Security-Policy 强阻断标头")
+	}
+	if !strings.Contains(csp, "script-src 'self';") {
+		t.Errorf("生产模式 CSP 必须收紧 script-src 为 'self'，实际: %s", csp)
+	}
+	if !strings.Contains(csp, "connect-src 'self';") {
+		t.Errorf("生产模式 CSP 必须收紧 connect-src 为 'self'，实际: %s", csp)
+	}
+	if strings.Contains(csp, "'unsafe-eval'") || strings.Contains(csp, "localhost:") || strings.Contains(csp, "127.0.0.1:") {
+		t.Errorf("生产模式 CSP 不得包含 'unsafe-eval' 或本地通配地址，实际: %s", csp)
 	}
 }

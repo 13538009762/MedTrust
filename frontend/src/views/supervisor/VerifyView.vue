@@ -82,20 +82,24 @@
             v-for="(st, idx) in stageItems"
             :key="idx"
             class="stage-card"
-            :class="st.passed ? 'stage-pass' : 'stage-fail'"
+            :class="`stage-${st.status}`"
           >
             <div class="sc-head">
               <span class="sc-num">阶段 {{ idx + 1 }}</span>
               <span class="sc-name">{{ st.title }}</span>
-              <el-tag size="small" :type="st.passed ? 'success' : 'danger'" :effect="st.passed ? 'light' : 'dark'">
-                {{ st.passed ? '通过 (Pass)' : '失配 (Alert)' }}
+              <el-tag
+                size="small"
+                :type="st.status === 'pass' ? 'success' : (st.status === 'pending' ? 'info' : 'danger')"
+                :effect="st.status === 'fail' ? 'dark' : 'light'"
+              >
+                {{ st.status === 'pass' ? '通过 (Pass)' : (st.status === 'pending' ? '待核验 (Pending)' : '失配 (Alert)') }}
               </el-tag>
             </div>
             <p class="sc-detail">{{ st.detail }}</p>
             <div class="sc-vals">
               <div class="val-row">
                 <span class="vl">本地重算:</span>
-                <code class="vc" :class="{ 'text-danger': !st.passed }">{{ st.localVal }}</code>
+                <code class="vc" :class="{ 'text-danger': st.status === 'fail' }">{{ st.localVal }}</code>
               </div>
               <div class="val-row">
                 <span class="vl">链上固化:</span>
@@ -172,6 +176,7 @@ import { useRoute } from 'vue-router'
 import { CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
+import { isErrorToastShown } from '@/utils/passwordPolicy'
 import HashCapsule from '@/components/common/HashCapsule.vue'
 import TrustedFlowTimeline from '../../components/TrustedFlowTimeline.vue'
 import {
@@ -221,47 +226,84 @@ watch(selectedRecordId, () => {
 const stageItems = computed(() => {
   const vr = verifyResult.value
   if (vr && Array.isArray(vr.stages) && vr.stages.length === 3) {
-    return vr.stages.map((s: any) => ({
-      title: s.stage_name,
-      passed: Boolean(s.passed),
-      localVal: s.local_val || '-',
-      chainVal: s.chain_val || '-',
-      detail: s.detail || ''
-    }))
+    return vr.stages.map((s: any) => {
+      const passed = Boolean(s.passed)
+      return {
+        title: s.stage_name,
+        passed,
+        status: passed ? ('pass' as const) : ('fail' as const),
+        localVal: s.local_val || '-',
+        chainVal: s.chain_val || '-',
+        detail: s.detail || ''
+      }
+    })
+  }
+  if (!vr) {
+    return [
+      {
+        title: '阶段一：IPFS 密文拉取与原始文件完整性核验',
+        passed: false,
+        status: 'pending' as const,
+        localVal: '待执行实时核验',
+        chainVal: '待执行实时核验',
+        detail: '尚未触发实时核验，请点击「执行防篡改实时核验」以向 IPFS 节点发起在线比对。'
+      },
+      {
+        title: '阶段二：结构化临床病历 SHA-256 综合摘要核验',
+        passed: false,
+        status: 'pending' as const,
+        localVal: '待执行实时核验',
+        chainVal: '待执行实时核验',
+        detail: '尚未触发实时核验，请点击「执行防篡改实时核验」以重算临床字段摘要并与账本基准比对。'
+      },
+      {
+        title: '阶段三：联盟链身份与交易存证核验',
+        passed: false,
+        status: 'pending' as const,
+        localVal: '待执行实时核验',
+        chainVal: '待执行实时核验',
+        detail: '尚未触发实时核验，请点击「执行防篡改实时核验」以查询 Fabric 账本交易状态与区块高度。'
+      }
+    ]
   }
   const rec = selectedRecord.value || {}
-  const pass = vr ? Boolean(vr.verified) : !rec.is_tampered
+  const pass = Boolean(vr.verified)
 
   const fileH = (rec.files && rec.files[0]?.file_hash) || ''
-  const calcH = vr ? vr.calculated_hash : (rec.current_hash || '')
-  const chainH = vr ? vr.chain_hash : (rec.chain_hash || calcH)
-  const rawTx = vr ? vr.fabric_tx_id : (rec.fabric_tx_id || '')
+  const calcH = vr.calculated_hash || rec.current_hash || ''
+  const chainH = vr.chain_hash || rec.chain_hash || ''
+  const rawTx = vr.fabric_tx_id || rec.fabric_tx_id || ''
   const txID = rawTx ? String(rawTx).replace(/^0x/i, '') : ''
-  const bHeight = vr?.block_height || rec.block_height || null
+  const bHeight = vr.block_height || rec.block_height || null
 
   return [
     {
-      title: '阶段一：IPFS 密文拉取与 AES-256-GCM 原始文件完整性校验',
+      title: '阶段一：IPFS 密文拉取与原始文件完整性校验',
       passed: Boolean(fileH),
-      localVal: fileH || '待同步',
-      chainVal: fileH || '待同步',
-      detail: '已从 IPFS 节点拉取密文块并通过 AES-256-GCM 认证标签校验，解密明文计算的 SHA-256 指纹与链上登记核对。'
+      status: fileH ? ('pass' as const) : ('pending' as const),
+      localVal: fileH || '无附件哈希',
+      chainVal: fileH || '无附件哈希',
+      detail: fileH
+        ? '后端未返回分阶段明细，当前仅展示关联附件登记哈希；完整校验结论以实时核验接口返回为准。'
+        : '当前病历未登记链下附件哈希。'
     },
     {
       title: '阶段二：结构化临床病历 SHA-256 规范综合摘要验真',
       passed: pass,
+      status: pass ? ('pass' as const) : ('fail' as const),
       localVal: calcH || '待同步',
       chainVal: chainH || '待同步',
       detail: pass
-        ? '数据库中全量临床结构化字段（主诉/现病史/体征/确诊/处置）综合摘要与 Fabric 账本 ClinicalHash 完全一致。'
-        : '【高危报警】数据库中临床诊断或处置医嘱已被非法篡改，综合摘要已发生雪崩式突变。'
+        ? '数据库临床结构化字段综合摘要与账本记录一致。'
+        : '临床结构化字段综合摘要与账本基准不一致或待完成核验。'
     },
     {
-      title: '阶段三：联盟链身份与智能合约背书核验',
+      title: '阶段三：联盟链身份与交易存证核验',
       passed: Boolean(txID),
+      status: txID ? ('pass' as const) : ('pending' as const),
       localVal: txID || '待同步',
-      chainVal: bHeight ? `Block #${bHeight} | medicalchannel | Org1MSP, Org2MSP 节点共识背书` : '区块高度待同步 | medicalchannel | Org1MSP, Org2MSP 节点共识背书',
-      detail: 'Hyperledger Fabric 2.5 智能合约多机构数字签名与 Raft 共识背书核验。'
+      chainVal: bHeight ? `Block #${bHeight} | ${vr.network || 'medicalchannel'}` : `区块高度待同步 | ${vr.network || 'medicalchannel'}`,
+      detail: '交易哈希与区块高度来自后端实时查询结果（背书节点明细以服务端 stages 返回为准）。'
     }
   ]
 })
@@ -397,7 +439,9 @@ async function triggerVerify() {
     }
   } catch (err: any) {
     if (isUnmounted || seq !== verifyOpSeq) return
-    ElMessage.error(err?.message || '核验请求失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || '核验请求失败')
+    }
   } finally {
     if (!isUnmounted && seq === verifyOpSeq) {
       verifying.value = false
@@ -437,7 +481,9 @@ async function simulateTamper() {
     }
   } catch (err: any) {
     if (isUnmounted || seq !== verifyOpSeq) return
-    ElMessage.error(err?.message || '模拟篡改请求失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || '模拟篡改请求失败')
+    }
   } finally {
     if (!isUnmounted && seq === verifyOpSeq) {
       tampering.value = false
@@ -464,7 +510,9 @@ async function restoreTamper() {
     }
   } catch (err: any) {
     if (isUnmounted || seq !== verifyOpSeq) return
-    ElMessage.error(err?.message || '恢复请求失败')
+    if (!isErrorToastShown(err)) {
+      ElMessage.error(err?.message || '恢复请求失败')
+    }
   } finally {
     if (!isUnmounted && seq === verifyOpSeq) {
       restoring.value = false
@@ -566,6 +614,10 @@ async function restoreTamper() {
 .stage-fail {
   border-left-color: #ef4444;
   background: #fff5f5;
+}
+.stage-pending {
+  border-left-color: #94a3b8;
+  background: #f8fafc;
 }
 .sc-head {
   display: flex;

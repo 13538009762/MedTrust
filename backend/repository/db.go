@@ -47,6 +47,11 @@ func (t *TxRunner) WhereFind(dest interface{}, query interface{}, args ...interf
 	return t.db.Where(query, args...).Order("id ASC").Find(dest).Error
 }
 
+// WhereFindForUpdate 在事务内按条件查询并施加排他行锁（按主键升序加锁避免交叉死锁）
+func (t *TxRunner) WhereFindForUpdate(dest interface{}, query interface{}, args ...interface{}) error {
+	return t.db.Clauses(clause.Locking{Strength: "UPDATE"}).Where(query, args...).Order("id ASC").Find(dest).Error
+}
+
 // Model 在事务内指定目标表模型（批量更新场景）
 func (t *TxRunner) Model(value interface{}) *TxRunnerQuery {
 	return &TxRunnerQuery{db: t.db.Model(value)}
@@ -190,9 +195,10 @@ func InitDB() (*gorm.DB, error) {
 		&model.BlockchainTransaction{},
 		&model.ConsistencyTask{},
 		&model.AccountChangeRequest{},
+		&model.PatientEmergencyProfile{},
 	)
 	if err != nil {
-		log.Printf("[DB] AutoMigrate warning: %v", err)
+		return nil, fmt.Errorf("failed to auto-migrate database schema: %w", err)
 	}
 
 	// 非生产环境下自动注入幂等标准测试种子数据

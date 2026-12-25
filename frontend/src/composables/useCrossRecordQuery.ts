@@ -35,10 +35,10 @@ interface ScopeRecordsCacheEntry {
 }
 
 // 4 个范围菜单切换时采用 Stale-While-Revalidate 策略：
-// 短期内免重复全量统计请求，5 分钟内切换始终同步直出目标目录行并在后台静默校验，彻底杜绝过期后触发白幕遮罩闪烁
+// 短期内免重复全量统计请求，同一会话内（60 分钟，登出/切号或手动刷新立即失效）静置后切换始终同步直出目标目录行并在后台静默校验，彻底杜绝过期后触发白幕遮罩闪烁
 const STATS_CACHE_TTL_MS = 5_000
 const ALL_RECORDS_CACHE_TTL_MS = 8_000
-const STALE_DISPLAY_TTL_MS = 5 * 60_000
+const STALE_DISPLAY_TTL_MS = 60 * 60_000
 const LOADING_DELAY_MS = 180
 let statsSummaryCache: StatsCacheEntry | null = null
 let allRecordsCache: AllRecordsCacheEntry | null = null
@@ -101,6 +101,14 @@ function computeStatsCounts(
   currentHospId: number,
   currentDocId: number
 ): StatsCounts {
+  if (currentHospId <= 0) {
+    return {
+      all: allList.length,
+      local: 0,
+      authorized: allList.filter((r) => r.has_access || r.access_type === 'BREAK_GLASS').length,
+      pending: allList.filter((r) => !r.has_access && r.access_type !== 'BREAK_GLASS' && r.doctor_id !== currentDocId).length,
+    }
+  }
   return {
     all: allList.length,
     local: allList.filter((r) => r.hospital_id === currentHospId).length,
@@ -116,13 +124,13 @@ function filterRowsByScope(
   currentDocId: number
 ): MedicalRecordRow[] {
   if (scope === 'authorized') {
-    return rows.filter((row) => row.hospital_id !== currentHospId && (row.has_access || row.access_type === 'BREAK_GLASS'))
+    return rows.filter((row) => (currentHospId <= 0 || row.hospital_id !== currentHospId) && (row.has_access || row.access_type === 'BREAK_GLASS'))
   }
   if (scope === 'pending') {
-    return rows.filter((row) => row.hospital_id !== currentHospId && !row.has_access && row.access_type !== 'BREAK_GLASS' && row.doctor_id !== currentDocId)
+    return rows.filter((row) => (currentHospId <= 0 || row.hospital_id !== currentHospId) && !row.has_access && row.access_type !== 'BREAK_GLASS' && row.doctor_id !== currentDocId)
   }
   if (scope === 'local') {
-    return rows.filter((row) => row.hospital_id === currentHospId)
+    return currentHospId > 0 ? rows.filter((row) => row.hospital_id === currentHospId) : []
   }
   return rows
 }
@@ -144,7 +152,7 @@ export function useCrossRecordQuery(
 
   const auth = useAuthStore()
   const mountedPath = route.path
-  const initialHospId = auth.user?.hospital_id || 1
+  const initialHospId = auth.user?.hospital_id ?? 0
   const initialDocId = auth.user?.id || 0
   const cacheKey = `${initialDocId}_${initialHospId}`
   const nowAtSetup = Date.now()
@@ -265,7 +273,7 @@ export function useCrossRecordQuery(
 
   function writeStatsCache(counts: StatsCounts, refreshTtl = true) {
     statsCount.value = counts
-    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id || 1}`
+    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id ?? 0}`
     const now = Date.now()
     if (!refreshTtl && statsSummaryCache && statsSummaryCache.key === key) {
       // 局部范围返回后仅同步界面计数，绝不顺延全量统计刷新期限，防止长期切页饿死 allRecordsCache 刷新
@@ -286,7 +294,7 @@ export function useCrossRecordQuery(
   }
 
   function writeAllRecordsCache(rows: MedicalRecordRow[]) {
-    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id || 1}`
+    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id ?? 0}`
     const now = Date.now()
     allRecordsCache = {
       key,
@@ -297,7 +305,7 @@ export function useCrossRecordQuery(
   }
 
   function writeScopeRecordsCache(scope: CrossQueryScope, rows: MedicalRecordRow[]) {
-    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id || 1}`
+    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id ?? 0}`
     scopeRecordsCache.set(`${key}:${scope}`, {
       rows,
       staleExpiresAt: Date.now() + STALE_DISPLAY_TTL_MS,
@@ -306,13 +314,13 @@ export function useCrossRecordQuery(
 
   async function fetchStatsSummary(force = false) {
     if (isUnmounted) return
-    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id || 1}`
+    const key = `${auth.user?.id || 0}_${auth.user?.hospital_id ?? 0}`
     if (!force && statsSummaryCache && statsSummaryCache.key === key && Date.now() < statsSummaryCache.expiresAt) {
       statsCount.value = { ...statsSummaryCache.counts }
       return
     }
     try {
-      const currentHospId = auth.user?.hospital_id || 1
+      const currentHospId = auth.user?.hospital_id ?? 0
       const currentDocId = auth.user?.id || 0
       const res = await listRecordsApi()
       if (isUnmounted) return
@@ -335,7 +343,7 @@ export function useCrossRecordQuery(
     const scope = currentScope.value
     const requestedKeyword = searchKeyword.value.trim()
     lastRequestedKeyword = requestedKeyword
-    const currentHospId = auth.user?.hospital_id || 1
+    const currentHospId = auth.user?.hospital_id ?? 0
     const currentDocId = auth.user?.id || 0
     const key = `${currentDocId}_${currentHospId}`
     const isUnfiltered =
@@ -389,12 +397,12 @@ export function useCrossRecordQuery(
       }
 
       if (scope === 'authorized') {
-        params.exclude_hospital_id = currentHospId
+        if (currentHospId > 0) params.exclude_hospital_id = currentHospId
         params.only_cross_accessed = true
       } else if (scope === 'local') {
-        params.hospital_id = currentHospId
+        if (currentHospId > 0) params.hospital_id = currentHospId
       } else if (scope === 'pending') {
-        params.exclude_hospital_id = currentHospId
+        if (currentHospId > 0) params.exclude_hospital_id = currentHospId
       } else if (scope === 'all' && selectedHospital.value > 0) {
         params.hospital_id = selectedHospital.value
       }
@@ -450,8 +458,16 @@ export function useCrossRecordQuery(
   function refreshData() {
     clearCrossQueryCaches()
     parsedExamCache.clear()
-    fetchStatsSummary(true)
-    searchCrossRecords()
+    const isUnfilteredAll =
+      currentScope.value === 'all' &&
+      !routePatientId.value &&
+      selectedHospital.value === 0 &&
+      selectedDataType.value === 'ALL' &&
+      !searchKeyword.value.trim()
+    if (!isUnfilteredAll) {
+      void fetchStatsSummary(true)
+    }
+    void searchCrossRecords()
   }
 
   function isActiveRoute(): boolean {

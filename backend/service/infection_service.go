@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -287,27 +288,56 @@ func earliestSubstringIndex(s string, needles []string) int {
 }
 
 // truncateSuffixAtMorphemeBoundary 截断关键词右侧邻近窗口至当前检验项/词素边界，
-// 防止 "HIV(-) HBsAg(+)" 中右侧 HBsAg 的 (+) 污染左侧 HIV 的阴性判定。
+// 支持多空格结果续词（如 "HIV抗体 阴性 HBsAg(+)" -> "抗体 阴性"），防止右侧其他检验项的 (+) 污染左侧关键词。
 func truncateSuffixAtMorphemeBoundary(suf string) string {
-	const maxSuffixRunes = 18
+	const maxSuffixRunes = 24
 	runes := []rune(suf)
 	if len(runes) > maxSuffixRunes {
 		runes = runes[:maxSuffixRunes]
 	}
 	s := string(runes)
-	// 若首部含空格后接的是下一检验项目而非紧随的结果标记，则在空格处截断
+	isContinuationToken := func(tok string) bool {
+		t := strings.ToLower(strings.Trim(tok, ":,，；;。."))
+		if t == "" {
+			return false
+		}
+		for _, prefix := range []string{
+			"抗体", "抗原", "表面抗原", "阴性", "阳性",
+			"(-)", "(+)", "(阴性)", "(阳性)", "(-", "(+",
+			"negative", "non-reactive", "nonreactive", "未检出", "未见", "排除",
+		} {
+			if strings.HasPrefix(t, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 按空格切分并仅保留紧跟在关键词后的检验结果续词，遇到首个非续词（如 HBsAg(+)）立即截断
 	trimmedLeft := strings.TrimLeft(s, " \t")
 	if spaceIdx := strings.IndexAny(trimmedLeft, " \t"); spaceIdx > 0 {
-		afterSpace := strings.TrimSpace(trimmedLeft[spaceIdx:])
-		isResultContinuation := strings.HasPrefix(afterSpace, "阴性") || strings.HasPrefix(afterSpace, "阳性") ||
-			strings.HasPrefix(afterSpace, "(-)") || strings.HasPrefix(afterSpace, "(+)") ||
-			strings.HasPrefix(afterSpace, "(阴性)") || strings.HasPrefix(afterSpace, "(阳性)") ||
-			strings.HasPrefix(afterSpace, "negative") || strings.HasPrefix(afterSpace, "non-reactive") ||
-			strings.HasPrefix(afterSpace, "nonreactive") || strings.HasPrefix(afterSpace, "未检出") ||
-			strings.HasPrefix(afterSpace, "未见") || strings.HasPrefix(afterSpace, "排除")
-		if !isResultContinuation {
-			s = trimmedLeft[:spaceIdx]
+		keepEnd := spaceIdx
+		cursor := spaceIdx
+		for cursor < len(trimmedLeft) {
+			wsStart := cursor
+			for wsStart < len(trimmedLeft) && (trimmedLeft[wsStart] == ' ' || trimmedLeft[wsStart] == '\t') {
+				wsStart++
+			}
+			if wsStart >= len(trimmedLeft) {
+				break
+			}
+			tokEnd := wsStart
+			for tokEnd < len(trimmedLeft) && trimmedLeft[tokEnd] != ' ' && trimmedLeft[tokEnd] != '\t' {
+				tokEnd++
+			}
+			tok := trimmedLeft[wsStart:tokEnd]
+			if !isContinuationToken(tok) {
+				break
+			}
+			keepEnd = tokEnd
+			cursor = tokEnd
 		}
+		s = trimmedLeft[:keepEnd]
 	}
 	return s
 }
@@ -462,7 +492,7 @@ func (s *InfectionService) AnalyzePatientRisksWithScope(patientID uint64, author
 	// 2. 查询患者名下所有检验单
 	examOrders, err := repository.DefaultExamOrderRepository.FindExamOrdersByPatientID(patientID)
 	if err != nil {
-		examOrders = nil
+		return nil, fmt.Errorf("查询患者检验单失败: %w", err)
 	}
 
 	return s.evaluateRisksWithScope(records, examOrders, authorizedRecordIDs)
@@ -490,6 +520,7 @@ func (s *InfectionService) AnalyzePatientsRisksBatchWithScope(patientAuthSets ma
 	}
 	examOrders, err := repository.DefaultExamOrderRepository.FindExamOrdersByPatientIDs(patientIDs)
 	if err != nil {
+		log.Printf("[InfectionService] ⚠️ 批量查询患者检验单失败，本批次仅基于病历文本评估: %v", err)
 		examOrders = nil
 	}
 
@@ -568,6 +599,34 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 		}
 	}
 
+	// 预加载关联医院真实名称，消除硬编码 hospital_id=1/2/3 映射
+	hospNameMap := make(map[uint64]string)
+	if repository.DefaultUserRepository != nil {
+		hospIDSet := make([]uint64, 0)
+		hospSeen := make(map[uint64]bool)
+		for _, rec := range orderedRecords {
+			if rec.HospitalName == "" && rec.HospitalID > 0 && !hospSeen[rec.HospitalID] {
+				hospSeen[rec.HospitalID] = true
+				hospIDSet = append(hospIDSet, rec.HospitalID)
+			}
+		}
+		for _, ord := range examOrders {
+			if ord.HospitalID > 0 && !hospSeen[ord.HospitalID] {
+				hospSeen[ord.HospitalID] = true
+				hospIDSet = append(hospIDSet, ord.HospitalID)
+			}
+		}
+		if len(hospIDSet) > 0 {
+			if hosps, hErr := repository.DefaultUserRepository.FindHospitalsByIDs(hospIDSet); hErr == nil {
+				for _, h := range hosps {
+					if strings.TrimSpace(h.Name) != "" {
+						hospNameMap[h.ID] = strings.TrimSpace(h.Name)
+					}
+				}
+			}
+		}
+	}
+
 	for _, rec := range orderedRecords {
 		// Task 7 / DD-03 + DOC-09: 停扫待检项目 ExamItems 与 ExamReason，逐字段独立过滤防止"家族史"跨字段吞阳性
 		matches := s.matchFields(
@@ -591,8 +650,8 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 				seenRule[m.Name] = true
 				m.RecordNo = rec.RecordNo
 				m.HospitalName = rec.HospitalName
-				if rec.HospitalName == "" {
-					m.HospitalName = formatHospName(rec.HospitalID)
+				if m.HospitalName == "" {
+					m.HospitalName = resolveHospitalName(rec.HospitalID, hospNameMap)
 				}
 				m.RecordDate = rec.CreatedAt.Format("2006-01-02 15:04")
 				sourceDesc := fmt.Sprintf("就诊编号 %s (%s, %s): 命中关键词【%s】",
@@ -620,7 +679,7 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 			if !seenRule[m.Name] {
 				seenRule[m.Name] = true
 				m.RecordNo = ord.OrderNo
-				m.HospitalName = formatHospName(ord.HospitalID)
+				m.HospitalName = resolveHospitalName(ord.HospitalID, hospNameMap)
 				m.RecordDate = ord.CreatedAt.Format("2006-01-02 15:04")
 				sourceDesc := fmt.Sprintf("检验单号 %s (%s): 命中关键词【%s】",
 					ord.OrderNo, m.HospitalName, m.MatchedKeyword)
@@ -656,7 +715,13 @@ func (s *InfectionService) evaluateRisksWithScope(records []model.MedicalRecord,
 		detectedSources = append(detectedSources, "另存在受隐私锁保护的未授权关联档案提示（已按隐私策略隐去具体病原学病名与单号）")
 	}
 
-	return s.buildAlertFromMatched(allMatched, detectedSources), nil
+	alert := s.buildAlertFromMatched(allMatched, detectedSources)
+	if hasUnauthorizedRisk {
+		// 即使已授权病历已命中较低等级风险，只要存在未授权锁定的高危病原体，仍须统一升级至 DD-03 LEVEL_3 规范防护提示（不泄露隐藏病名）
+		alert.PrecautionLevel = DeidentifiedPrecautionLevel
+		alert.BannerText = DeidentifiedPrecautionBanner
+	}
+	return alert, nil
 }
 
 // buildAlertFromMatched 聚合命中项构建医护预警体
@@ -664,9 +729,12 @@ func (s *InfectionService) buildAlertFromMatched(matched []model.InfectionDiseas
 	highestLevel := "MEDIUM_HIGH"
 	var names []string
 
-	precautionsMap := make(map[string]bool)
-	gearMap := make(map[string]bool)
-	emergencyMap := make(map[string]bool)
+	seenPrecautions := make(map[string]bool)
+	seenGear := make(map[string]bool)
+	seenEmergency := make(map[string]bool)
+	var precautions []string
+	var gear []string
+	var emergency []string
 
 	for _, m := range matched {
 		names = append(names, m.Name)
@@ -676,34 +744,30 @@ func (s *InfectionService) buildAlertFromMatched(matched []model.InfectionDiseas
 			highestLevel = "HIGH"
 		}
 
-		// 关联规则获取细则
+		// 关联规则获取细则（按规则声明顺序去重追加，保证前端操作步骤顺序稳定）
 		for _, rule := range s.rules {
 			if rule.Name == m.Name {
 				for _, p := range rule.Precautions {
-					precautionsMap[p] = true
+					if !seenPrecautions[p] {
+						seenPrecautions[p] = true
+						precautions = append(precautions, p)
+					}
 				}
 				for _, g := range rule.ProtectionGear {
-					gearMap[g] = true
+					if !seenGear[g] {
+						seenGear[g] = true
+						gear = append(gear, g)
+					}
 				}
 				for _, e := range rule.EmergencySteps {
-					emergencyMap[e] = true
+					if !seenEmergency[e] {
+						seenEmergency[e] = true
+						emergency = append(emergency, e)
+					}
 				}
 				break
 			}
 		}
-	}
-
-	var precautions []string
-	for p := range precautionsMap {
-		precautions = append(precautions, p)
-	}
-	var gear []string
-	for g := range gearMap {
-		gear = append(gear, g)
-	}
-	var emergency []string
-	for e := range emergencyMap {
-		emergency = append(emergency, e)
 	}
 
 	summaryText := fmt.Sprintf("检测到患者有【%s】既往/长期携带病史，接诊查体请务必落实职业暴露严格防护！",
@@ -721,15 +785,14 @@ func (s *InfectionService) buildAlertFromMatched(matched []model.InfectionDiseas
 	}
 }
 
-func formatHospName(hId uint64) string {
-	switch hId {
-	case 1:
-		return "第一人民医院"
-	case 2:
-		return "省立中心医院"
-	case 3:
-		return "协和医学中心"
-	default:
-		return "医疗中心"
+func resolveHospitalName(hId uint64, hospMap map[uint64]string) string {
+	if hId == 0 {
+		return "未知医疗机构"
 	}
+	if hospMap != nil {
+		if name := strings.TrimSpace(hospMap[hId]); name != "" {
+			return name
+		}
+	}
+	return fmt.Sprintf("医疗机构 #%d", hId)
 }

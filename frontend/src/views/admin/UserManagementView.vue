@@ -783,10 +783,12 @@ import axios from 'axios'
 import { listUsersApi, updateUserStatusApi, createUserApi, updateUserApi, unlockUserApi, resetUserPasswordApi, listHospitalsApi, listDepartmentsApi, getUserOffboardingSummaryApi, resignUserApi } from '../../api'
 import type { OffboardingWorkloadSummary } from '@/types'
 import { useAuthStore } from '../../stores/auth'
+import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
 import { validatePasswordStrength, isErrorToastShown, extractApiErrorMessage } from '@/utils/passwordPolicy'
 import { copyTextToClipboard } from '@/utils/hashFormatters'
 
 const auth = useAuthStore()
+const hospitalStore = useHospitalDirectoryStore()
 const users = ref<any[]>([])
 const hospitalsList = ref<any[]>([])
 const departmentsList = ref<any[]>([])
@@ -995,10 +997,7 @@ function formatHospName(hId?: number) {
   if (!hId) return '-'
   const matched = hospitalsList.value.find(h => h.id === hId)
   if (matched?.name) return matched.name
-  if (hId === 1) return '第一人民医院'
-  if (hId === 2) return '省立中心医院'
-  if (hId === 3) return '协和医学中心'
-  return `机构 #${hId}`
+  return hospitalStore.resolveName(hId)
 }
 
 function formatRoleLabel(role: string) {
@@ -1174,13 +1173,13 @@ async function submitAdminResign() {
       ElMessage.error(res.message || '办理离职注销失败')
     }
   } catch (err: unknown) {
-    if (axios.isAxiosError(err) && err.response?.status === 409) {
-      const payload = err.response.data as { data?: { require_handover_confirm?: boolean; summary?: OffboardingWorkloadSummary }; message?: string }
-      if (payload?.data?.require_handover_confirm && payload.data.summary) {
-        offboardingSummary.value = payload.data.summary
-        ElMessage.warning(payload.message || '存在未完结工作量，请勾选确认交接后再继续')
-        return
-      }
+    const payload = (axios.isAxiosError(err) ? err.response?.data : err) as
+      | { code?: number; data?: { require_handover_confirm?: boolean; summary?: OffboardingWorkloadSummary }; message?: string }
+      | undefined
+    if (payload?.data?.require_handover_confirm && payload.data.summary) {
+      offboardingSummary.value = payload.data.summary
+      ElMessage.warning(payload.message || '存在未完结工作量，请勾选确认交接后再继续')
+      return
     }
     if (!isErrorToastShown(err)) {
       ElMessage.error(extractApiErrorMessage(err, '办理离职注销失败'))

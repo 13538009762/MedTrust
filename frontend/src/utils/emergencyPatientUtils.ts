@@ -254,3 +254,34 @@ export function resolveEmergencyInfectionViewModel(
     diseaseNames: []
   }
 }
+
+export interface EmergencyProfileEditorLike {
+  user_id?: number
+  name?: string
+  role?: string
+  role_label?: string
+  title?: string
+  hospital?: string
+  department?: string
+  updated_at?: string
+}
+
+/** 格式化急救健康档案最新编辑人身份标签（区分执业医生完整院科职称与患者本人） */
+export function formatEmergencyEditorLabel(editor?: EmergencyProfileEditorLike | null): string {
+  if (!editor) return ''
+  const name = String(editor.name || '').trim()
+  if (!name) return ''
+  if (editor.role === 'doctor') {
+    const title = String(editor.title || '').trim()
+    const hosp = String(editor.hospital || '').trim()
+    const dept = String(editor.department || '').trim()
+    const head = title ? `${name} · ${title}` : name
+    const affil = [hosp, dept].filter(Boolean).join(' · ')
+    return affil ? `${head}（${affil}）` : `${head}（执业医生）`
+  }
+  if (editor.role === 'patient') {
+    return `${name}（患者本人）`
+  }
+  const roleLabel = String(editor.role_label || '').trim()
+  return roleLabel ? `${name}（${roleLabel}）` : name
+}
