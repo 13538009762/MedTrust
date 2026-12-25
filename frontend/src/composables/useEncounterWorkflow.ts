@@ -10,6 +10,7 @@ import { createInitialEncounterApi, completeEncounterFinalApi, getPatientInfecti
 import { usePatientTimeline } from './usePatientTimeline'
 import { formatEncounterType } from '../utils/recordFormatters'
 import { useAuthStore } from '../stores/auth'
+import { getApiErrorMessage } from '../utils/apiError'
 import {
   ENCOUNTER_DRAFT_PREFIX,
   getEncounterDraftStorageKey,
@@ -317,7 +318,7 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
   // ── 患者选择与传染病预警 ──
   async function fetchPatients() {
     try {
-      const res: any = await listPatientsApi()
+      const res = await listPatientsApi()
       if (res.code === 200) {
         patientList.value = res.data || []
       }
@@ -377,7 +378,7 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
     if (pid) {
       const seq = ++patientRiskSeq
       try {
-        const res: any = await getPatientInfectionRisksApi(pid)
+        const res = await getPatientInfectionRisksApi(pid)
         if (seq !== patientRiskSeq || initForm.value.patient_id !== pid) return
         if (res.code === 200 && res.data) {
           selectedPatientInfectionAlert.value = res.data
@@ -419,8 +420,8 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
   }
 
   function formatVitalSignsText() {
-    const parts = []
-    const v = vitals.value as any
+    const parts: string[] = []
+    const v = vitals.value as VitalSigns & { sbp?: string; dbp?: string; hr?: string; temp?: string }
     if (v?.sbp && v?.dbp) parts.push(`血压 ${v.sbp}/${v.dbp} mmHg`)
     else if (v?.blood_pressure) parts.push(`血压 ${v.blood_pressure}`)
     if (v?.hr || v?.heart_rate) parts.push(`心率 ${v.hr || v.heart_rate} bpm`)
@@ -649,7 +650,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
         soap_content: directForm.value.soap_content
       }
 
-      const res: any = await createInitialEncounterApi(payload)
+      const res = await createInitialEncounterApi(payload)
       if (res.code === 200) {
         ElMessageBox.alert(
           `<div style="line-height: 1.6; font-size: 14px;">
@@ -676,8 +677,8 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
       } else {
         ElMessage.error(res.message || '归档就诊失败')
       }
-    } catch (err: any) {
-      ElMessage.error('就诊归档异常: ' + (err.message || '网络错误'))
+    } catch (err: unknown) {
+      ElMessage.error(`就诊归档异常: ${getApiErrorMessage(err, '网络错误')}`)
     } finally {
       submitting.value = false
     }
@@ -705,7 +706,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
         exam_reason: initForm.value.exam_reason
       }
 
-      const res: any = await createInitialEncounterApi(payload)
+      const res = await createInitialEncounterApi(payload)
       if (res.code === 200) {
         if (selectedExamList.value.length > 0) {
           ElMessageBox.alert(
@@ -735,8 +736,8 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
       } else {
         ElMessage.error(res.message || '创建初诊失败')
       }
-    } catch (err: any) {
-      ElMessage.error('创建初诊异常: ' + (err.message || '网络错误'))
+    } catch (err: unknown) {
+      ElMessage.error(`创建初诊异常: ${getApiErrorMessage(err, '网络错误')}`)
     } finally {
       submitting.value = false
     }
@@ -752,7 +753,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
     activeRecordForFinal.value = clonedRow
     if (!clonedRow.infection_alert && clonedRow.patient_id) {
       try {
-        const riskRes: any = await getPatientInfectionRisksApi(clonedRow.patient_id)
+        const riskRes = await getPatientInfectionRisksApi(clonedRow.patient_id)
         if (seq !== finalRiskSeq) return
         if (riskRes.code === 200 && riskRes.data?.has_risk) {
           clonedRow.infection_alert = riskRes.data
@@ -784,7 +785,7 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
         treatment_plan: finalForm.value.treatment_plan,
         soap_content: finalForm.value.soap_content
       }
-      const res: any = await completeEncounterFinalApi(submittedRecordId, p)
+      const res = await completeEncounterFinalApi(submittedRecordId, p)
       if (res.code === 200) {
         ElMessage.success('最终确诊已签署下达，全量临床 SOAP 病历已成功完成 Hyperledger Fabric 区块链存证！')
         clearFinalDraft(submittedRecordId)
@@ -794,8 +795,8 @@ ${finalForm.value.treatment_plan || rec.treatment_plan || '遵临床常规医嘱
       } else {
         ElMessage.error(res.message || '确认确诊失败')
       }
-    } catch (err: any) {
-      ElMessage.error('确认确诊异常: ' + (err.message || '网络错误'))
+    } catch (err: unknown) {
+      ElMessage.error(`确认确诊异常: ${getApiErrorMessage(err, '网络错误')}`)
     } finally {
       submittingFinal.value = false
     }

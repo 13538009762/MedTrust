@@ -127,11 +127,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import HashCapsule from '@/components/common/HashCapsule.vue'
 import { listEmergencyEventsApi, submitBreakGlassFeedbackApi } from '../../api'
 import { useSSE } from '@/composables/useSSE'
+import { getApiErrorMessage, isToastAlreadyShown } from '@/utils/apiError'
+import type { EmergencyAccessEvent } from '@/types'
 
 const { addEventListener: addSSEListener } = useSSE()
 let removeSSEListener: (() => void) | null = null
 
-const events = ref<any[]>([])
+const events = ref<EmergencyAccessEvent[]>([])
 const loadingEvents = ref(false)
 const loadError = ref('')
 const dialogVisible = ref(false)
@@ -161,20 +163,20 @@ async function loadEvents() {
   loadingEvents.value = true
   loadError.value = ''
   try {
-    const res: any = await listEmergencyEventsApi()
+    const res = await listEmergencyEventsApi()
     if (res.code === 200) {
       events.value = Array.isArray(res.data) ? res.data : []
     } else {
       loadError.value = res?.message || '获取紧急访问记录失败，请稍后重试'
     }
-  } catch (err: any) {
-    loadError.value = err?.message || '网络连接异常，无法获取紧急访问通知'
+  } catch (err: unknown) {
+    loadError.value = getApiErrorMessage(err, '网络连接异常，无法获取紧急访问通知')
   } finally {
     loadingEvents.value = false
   }
 }
 
-async function confirmNormalRescue(ev: any) {
+async function confirmNormalRescue(ev: EmergencyAccessEvent) {
   try {
     await ElMessageBox.confirm(
       `确认 ${ev.doctor_name || '该医生'} 于 ${formatEventTime(ev.created_at)} 对病历 ${ev.record_no} 的紧急调阅属于正常抢救且无异议吗？提交后不可撤销。`,
@@ -194,7 +196,7 @@ async function confirmNormalRescue(ev: any) {
 async function handleFeedback(eventNo: string, feedback: string, cmt: string = ''): Promise<boolean> {
   submittingEventNo.value = eventNo
   try {
-    const res: any = await submitBreakGlassFeedbackApi({
+    const res = await submitBreakGlassFeedbackApi({
       event_no: eventNo,
       feedback: feedback,
       comment: cmt,
@@ -208,9 +210,9 @@ async function handleFeedback(eventNo: string, feedback: string, cmt: string = '
       ElMessage.error(res?.message || '反馈提交失败')
       return false
     }
-  } catch (err: any) {
-    if (!err?.__toastShown) {
-      ElMessage.error(err?.message || '反馈提交失败')
+  } catch (err: unknown) {
+    if (!isToastAlreadyShown(err)) {
+      ElMessage.error(getApiErrorMessage(err, '反馈提交失败'))
     }
     return false
   } finally {
@@ -223,7 +225,7 @@ function getBatchCount(batchNo?: string): number {
   return events.value.filter(item => item.batch_no === batchNo).length || 1
 }
 
-function openObjectionModal(ev: any) {
+function openObjectionModal(ev: EmergencyAccessEvent) {
   targetEventNo.value = ev.event_no
   targetBatchCount.value = ev.batch_no
     ? events.value.filter(item => item.batch_no === ev.batch_no && (!item.patient_feedback || item.patient_feedback === 'PENDING')).length || 1
@@ -237,7 +239,7 @@ function getCleanDoctorDesc(desc?: string): string {
   return desc.split(/\|\s*\[(?:患者反馈|患者异议|患者陈述)[:：]?/)[0].trim() || '（医生未填写补充说明）'
 }
 
-function getExtractedObjection(ev: any): string {
+function getExtractedObjection(ev: EmergencyAccessEvent): string {
   if (ev.patient_comment && ev.patient_comment.trim()) {
     return ev.patient_comment.trim()
   }

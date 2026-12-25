@@ -46,7 +46,9 @@ export type AllergyCardState = 'danger' | 'unrecorded' | 'safe'
  * - 'unrecorded': 档案为"未登记"/空值/不详（琥珀警示，用药前须当面核实，严禁展示绿色安全）
  * - 'safe': 档案明确记录“否认过敏/无已知过敏”
  */
-export function resolveAllergyState(candOrAllergies?: any): AllergyCardState {
+export function resolveAllergyState(
+  candOrAllergies?: string | null | { allergies?: string | null; has_allergies?: boolean },
+): AllergyCardState {
   if (hasRealAllergy(candOrAllergies)) {
     return 'danger'
   }
@@ -67,7 +69,17 @@ export interface RecordDisplayMeta {
 }
 
 /** 对齐后端 MedicalRecord 真实字段：status / block_height / files[0].ipfs_cid */
-export function resolveRecordDisplayMeta(record?: any): RecordDisplayMeta {
+export function resolveRecordDisplayMeta(
+  record?: {
+    status?: string
+    exam_status?: string
+    exam_result?: string
+    block_height?: number
+    fabric_block_height?: number
+    ipfs_cid?: string
+    files?: Array<{ id?: number; ipfs_cid?: string }>
+  } | null,
+): RecordDisplayMeta {
   const st = String(record?.status || '').toUpperCase()
   let examStatusLabel = record?.exam_status || ''
   if (!examStatusLabel) {
@@ -101,7 +113,10 @@ export function resolveRecordDisplayMeta(record?: any): RecordDisplayMeta {
   }
 }
 
-export function hasRealAllergy(candOrAllergies?: any, depth = 0): boolean {
+export function hasRealAllergy(
+  candOrAllergies?: string | null | { allergies?: string | null; has_allergies?: boolean },
+  depth = 0,
+): boolean {
   if (!candOrAllergies || depth > 5) return false
   if (typeof candOrAllergies === 'object') {
     if (typeof candOrAllergies.has_allergies === 'boolean') {
@@ -126,7 +141,7 @@ export function hasRealAllergy(candOrAllergies?: any, depth = 0): boolean {
   })
 }
 
-export function formatProtectionLevel(alert?: any): string {
+export function formatProtectionLevel(alert?: EmergencyInfectionAlertLike | null): string {
   if (!alert) return '二级防护'
   if (
     alert.risk_level === 'DEIDENTIFIED' ||

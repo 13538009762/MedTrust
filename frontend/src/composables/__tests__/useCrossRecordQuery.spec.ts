@@ -285,8 +285,8 @@ describe('useCrossRecordQuery transition & lifecycle optimization', () => {
     expect(scopedCalls).toHaveLength(1)
 
     // Exam cache key must incorporate symptoms when exam_result and diagnosis are empty
-    const parsedA = q.getParsedExam({ id: 99, symptoms: '胸痛伴大汗' } as any)
-    const parsedB = q.getParsedExam({ id: 99, symptoms: '头晕伴恶心' } as any)
+    const parsedA = q.getParsedExam({ id: 99, symptoms: '胸痛伴大汗' } as Parameters<typeof q.getParsedExam>[0])
+    const parsedB = q.getParsedExam({ id: 99, symptoms: '头晕伴恶心' } as Parameters<typeof q.getParsedExam>[0])
     expect(parsedA.pureSummary).toBe('胸痛伴大汗')
     expect(parsedB.pureSummary).toBe('头晕伴恶心')
 

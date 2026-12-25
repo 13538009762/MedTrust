@@ -158,7 +158,7 @@
               style="width: 100%;"
               class="rx-autocomplete"
               popper-class="rx-suggestion-popper"
-              @select="(item: any) => handleDrugSelect(index, item)"
+              @select="(item: Record<string, unknown>) => handleDrugSelect(index, item as unknown as DrugEntry)"
               @input="handleUpdate"
             >
               <template #default="{ item }">

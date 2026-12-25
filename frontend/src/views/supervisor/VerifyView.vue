@@ -177,6 +177,7 @@ import { CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { copyTextToClipboard } from '@/utils/clipboardToast'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
+import { getApiErrorMessage } from '@/utils/apiError'
 import HashCapsule from '@/components/common/HashCapsule.vue'
 import TrustedFlowTimeline from '../../components/TrustedFlowTimeline.vue'
 import {
@@ -186,16 +187,17 @@ import {
   simulateTamperRecordApi,
   restoreRecordApi
 } from '../../api'
+import type { MedicalRecord, VerificationResult } from '@/types'
 
 const route = useRoute()
-const records = ref<any[]>([])
+const records = ref<MedicalRecord[]>([])
 const searchingRecords = ref(false)
 const selectedRecordId = ref<number | null>(null)
 const verifying = ref(false)
 const tampering = ref(false)
 const restoring = ref(false)
 const hasTampered = ref(false)
-const verifyResult = ref<any>(null)
+const verifyResult = ref<(VerificationResult & { network?: string }) | null>(null)
 const showRawAssetModal = ref(false)
 
 let verifyOpSeq = 0
@@ -226,7 +228,7 @@ watch(selectedRecordId, () => {
 const stageItems = computed(() => {
   const vr = verifyResult.value
   if (vr && Array.isArray(vr.stages) && vr.stages.length === 3) {
-    return vr.stages.map((s: any) => {
+    return vr.stages.map((s) => {
       const passed = Boolean(s.passed)
       return {
         title: s.stage_name,
@@ -266,7 +268,7 @@ const stageItems = computed(() => {
       }
     ]
   }
-  const rec = selectedRecord.value || {}
+  const rec: Partial<MedicalRecord> = selectedRecord.value || {}
   const pass = Boolean(vr.verified)
 
   const fileH = (rec.files && rec.files[0]?.file_hash) || ''
@@ -309,7 +311,7 @@ const stageItems = computed(() => {
 })
 
 const formattedRawAsset = computed(() => {
-  const rec = selectedRecord.value || {}
+  const rec: Partial<MedicalRecord> = selectedRecord.value || {}
   const vr = verifyResult.value
   const raw = (vr && vr.raw_asset) || {
     record_id: rec.record_no || '—',
@@ -340,7 +342,7 @@ async function searchRecordsRemote(query: string) {
   const seq = ++remoteSearchSeq
   searchingRecords.value = true
   try {
-    const res: any = await listRecordsApi({ keyword: query.trim(), page: 1, page_size: 50 })
+    const res = await listRecordsApi({ keyword: query.trim(), page: 1, page_size: 50 })
     if (isUnmounted || seq !== remoteSearchSeq) return
     if (res.code === 200 && Array.isArray(res.data)) {
       const current = selectedRecord.value
@@ -365,7 +367,7 @@ onMounted(async () => {
   const queryRecordId = Number(route.query.record_id || 0)
   const queryRecordNo = typeof route.query.record_no === 'string' ? route.query.record_no.trim() : ''
   try {
-    const res: any = await listRecordsApi({ page: 1, page_size: 50 })
+    const res = await listRecordsApi({ page: 1, page_size: 50 })
     if (isUnmounted) return
     if (res.code === 200 && Array.isArray(res.data)) {
       records.value = res.data
@@ -375,7 +377,7 @@ onMounted(async () => {
       let matched = records.value.find(r => r.id === queryRecordId)
       if (!matched) {
         try {
-          const detailRes: any = await getRecordDetailApi(queryRecordId)
+          const detailRes = await getRecordDetailApi(queryRecordId)
           if (detailRes?.code === 200 && detailRes.data) {
             matched = detailRes.data
             records.value = [matched, ...records.value]
@@ -390,10 +392,10 @@ onMounted(async () => {
     } else if (queryRecordNo) {
       let matched = records.value.find(r => r.record_no === queryRecordNo)
       if (!matched) {
-        const searchRes: any = await listRecordsApi({ keyword: queryRecordNo, page: 1, page_size: 20 })
+        const searchRes = await listRecordsApi({ keyword: queryRecordNo, page: 1, page_size: 20 })
         if (searchRes?.code === 200 && Array.isArray(searchRes.data) && searchRes.data.length) {
-          matched = searchRes.data.find((r: any) => r.record_no === queryRecordNo) || searchRes.data[0]
-          if (!records.value.some(r => r.id === matched.id)) {
+          matched = searchRes.data.find((r) => r.record_no === queryRecordNo) || searchRes.data[0]
+          if (matched && !records.value.some(r => r.id === matched?.id)) {
             records.value = [matched, ...records.value]
           }
         }
@@ -424,9 +426,9 @@ async function triggerVerify() {
   const seq = ++verifyOpSeq
   verifying.value = true
   try {
-    const res: any = await verifyRecordApi(targetId)
+    const res = await verifyRecordApi(targetId)
     if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
-    if (res.code === 200) {
+    if (res.code === 200 && res.data) {
       verifyResult.value = res.data
       hasTampered.value = Boolean(res.data.is_tampered)
       if (res.data.verified) {
@@ -437,10 +439,10 @@ async function triggerVerify() {
         ElMessage.warning(res.data.message || '该病历暂未完成链上最终验真')
       }
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (isUnmounted || seq !== verifyOpSeq) return
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.message || '核验请求失败')
+      ElMessage.error(getApiErrorMessage(err, '核验请求失败'))
     }
   } finally {
     if (!isUnmounted && seq === verifyOpSeq) {
@@ -472,17 +474,17 @@ async function simulateTamper() {
   if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
   tampering.value = true
   try {
-    const res: any = await simulateTamperRecordApi(targetId)
+    const res = await simulateTamperRecordApi(targetId)
     if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
-    if (res.code === 200) {
+    if (res.code === 200 && res.data) {
       verifyResult.value = res.data
       hasTampered.value = true
       ElMessage.error('【演示攻击成功】已向数据库注入非法篡改数据，动态验真系统已识别异常并触发高危警报！')
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (isUnmounted || seq !== verifyOpSeq) return
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.message || '模拟篡改请求失败')
+      ElMessage.error(getApiErrorMessage(err, '模拟篡改请求失败'))
     }
   } finally {
     if (!isUnmounted && seq === verifyOpSeq) {
@@ -497,9 +499,9 @@ async function restoreTamper() {
   const seq = ++verifyOpSeq
   restoring.value = true
   try {
-    const res: any = await restoreRecordApi(targetId)
+    const res = await restoreRecordApi(targetId)
     if (isUnmounted || seq !== verifyOpSeq || selectedRecordId.value !== targetId) return
-    if (res.code === 200) {
+    if (res.code === 200 && res.data) {
       verifyResult.value = res.data
       hasTampered.value = Boolean(res.data?.is_tampered)
       if (res.data?.verified) {
@@ -508,10 +510,10 @@ async function restoreTamper() {
         ElMessage.warning(res.message || '已尝试恢复基准字段，但复验仍未通过，请核查详情')
       }
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (isUnmounted || seq !== verifyOpSeq) return
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.message || '恢复请求失败')
+      ElMessage.error(getApiErrorMessage(err, '恢复请求失败'))
     }
   } finally {
     if (!isUnmounted && seq === verifyOpSeq) {

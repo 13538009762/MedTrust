@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import axios from 'axios'
+import axios, { type InternalAxiosRequestConfig } from 'axios'
 
 const mockRouter = vi.hoisted(() => ({
   currentRoute: { value: { name: 'doctor-records' } },
@@ -59,7 +59,7 @@ describe('API client 401 handler', () => {
         status: 401,
         statusText: 'Unauthorized',
         headers: {},
-        config: {} as any,
+        config: {} as InternalAxiosRequestConfig,
         data: { code: 401, message: '登录已过期' },
       })
     }

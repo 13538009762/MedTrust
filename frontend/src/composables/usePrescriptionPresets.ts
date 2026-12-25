@@ -3,11 +3,11 @@
  */
 import { ElMessage } from 'element-plus'
 import type { Ref } from 'vue'
-import type { PrescriptionPreset } from '@/types/clinical'
+import type { DiagnosisFormState, PrescriptionPreset } from '@/types/clinical'
 
 export function usePrescriptionPresets(
-  directForm: Ref<any>,
-  finalForm: Ref<any>,
+  directForm: Ref<DiagnosisFormState>,
+  finalForm: Ref<DiagnosisFormState>,
   generateDirectSOAP: () => void,
   generateSOAPRecord: () => void,
 ) {

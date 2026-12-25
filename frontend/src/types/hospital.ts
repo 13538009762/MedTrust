@@ -8,6 +8,7 @@ export interface Hospital {
   code?: string
   name: string
   level: string
+  city?: string
   address: string
   status: number // 1-正常, 0-停用
   created_at?: string

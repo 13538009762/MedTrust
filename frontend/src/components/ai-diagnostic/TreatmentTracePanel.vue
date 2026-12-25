@@ -9,7 +9,7 @@
           plain
           size="small"
           :icon="Select"
-          @click="$emit('adopt-treatment', result.recommended_treatment)"
+          @click="result.recommended_treatment && $emit('adopt-treatment', result.recommended_treatment)"
         >
           引用既往处置摘要至病史备注
         </el-button>
@@ -56,13 +56,14 @@
 
 <script setup lang="ts">
 import { Select } from '@element-plus/icons-vue'
+import type { DiagnosticAssistResult, RecommendedTreatmentPlan } from '@/types/clinical'
 
 defineProps<{
-  result: any
+  result: DiagnosticAssistResult
 }>()
 
 defineEmits<{
-  (e: 'adopt-treatment', treatment: any): void
+  (e: 'adopt-treatment', treatment: RecommendedTreatmentPlan): void
 }>()
 </script>
 

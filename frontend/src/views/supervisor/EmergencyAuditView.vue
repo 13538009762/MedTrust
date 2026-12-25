@@ -232,8 +232,10 @@ import {
   listDoctorsApi,
   liftDoctorRestrictionApi
 } from '../../api'
+import { getApiErrorMessage, isToastAlreadyShown } from '@/utils/apiError'
+import type { EmergencyAccessEvent, User } from '@/types'
 
-const events = ref<any[]>([])
+const events = ref<EmergencyAccessEvent[]>([])
 const statusFilter = ref<'ALL' | 'PENDING' | 'OBJECTED' | 'CLOSED'>('ALL')
 const loading = ref(false)
 
@@ -259,7 +261,7 @@ const filteredEvents = computed(() => {
   return events.value
 })
 const dialogVisible = ref(false)
-const currentEvent = ref<any>(null)
+const currentEvent = ref<EmergencyAccessEvent | null>(null)
 const submitting = ref(false)
 
 const form = ref({
@@ -276,7 +278,7 @@ onMounted(() => {
 async function loadEvents() {
   loading.value = true
   try {
-    const res: any = await listEmergencyEventsApi()
+    const res = await listEmergencyEventsApi()
     if (res.code === 200) {
       events.value = Array.isArray(res.data) ? res.data : []
     }
@@ -290,7 +292,7 @@ function getCleanDoctorDesc(desc?: string): string {
   return desc.split(/\|\s*\[(?:患者反馈|患者异议|患者陈述)[:：]?/)[0].trim() || '（医生未填写补充说明）'
 }
 
-function getExtractedPatientObjection(ev?: any): string {
+function getExtractedPatientObjection(ev?: EmergencyAccessEvent | null): string {
   if (!ev) return ''
   if (ev.patient_comment && ev.patient_comment.trim()) {
     return ev.patient_comment.trim()
@@ -304,7 +306,7 @@ function getExtractedPatientObjection(ev?: any): string {
   return '（患者未提交文字说明）'
 }
 
-function openAuditModal(row: any) {
+function openAuditModal(row: EmergencyAccessEvent) {
   currentEvent.value = row
   // 每次打开审查弹窗均强制重置表单，严禁上一条工单的违规判定与评语残留导致误惩
   form.value = {
@@ -341,7 +343,7 @@ async function submitAudit() {
 
   submitting.value = true
   try {
-    const res: any = await auditEmergencyEventApi(currentEvent.value.event_no, {
+    const res = await auditEmergencyEventApi(currentEvent.value.event_no, {
       audit_status: form.value.audit_status,
       audit_comment: form.value.audit_comment.trim(),
       punishment: form.value.audit_status === 'CLOSED_VIOLATION' ? form.value.punishment : 'NORMAL',
@@ -357,9 +359,9 @@ async function submitAudit() {
     } else {
       ElMessage.error(res?.message || '审核提交失败')
     }
-  } catch (err: any) {
-    if (!err?.__toastShown) {
-      ElMessage.error(err?.message || '审核提交失败')
+  } catch (err: unknown) {
+    if (!isToastAlreadyShown(err)) {
+      ElMessage.error(getApiErrorMessage(err, '审核提交失败'))
     }
   } finally {
     submitting.value = false
@@ -370,7 +372,7 @@ const liftDialogVisible = ref(false)
 const selectedFromRow = ref(false)
 const liftDoctorDisplay = ref('')
 const lifting = ref(false)
-const doctorList = ref<any[]>([])
+const doctorList = ref<User[]>([])
 
 const liftForm = ref({
   doctor_id: undefined as number | undefined,
@@ -379,7 +381,7 @@ const liftForm = ref({
 
 async function loadDoctorList() {
   try {
-    const res: any = await listDoctorsApi()
+    const res = await listDoctorsApi()
     if (res.code === 200) {
       doctorList.value = res.data || []
     }
@@ -388,7 +390,7 @@ async function loadDoctorList() {
   }
 }
 
-function openLiftModal(row: any) {
+function openLiftModal(row: EmergencyAccessEvent) {
   selectedFromRow.value = true
   liftForm.value.doctor_id = row.doctor_id
   liftDoctorDisplay.value = `${row.doctor_name} (工号/ID: ${row.doctor_id} · ${row.source_hospital_name})`
@@ -427,8 +429,8 @@ async function submitLiftRestriction() {
   }
   lifting.value = true
   try {
-    const res: any = await liftDoctorRestrictionApi({
-      doctor_id: liftForm.value.doctor_id!,
+    const res = await liftDoctorRestrictionApi({
+      doctor_id: liftForm.value.doctor_id,
       comment: liftForm.value.comment || '经监管部门审查准予解除惩戒限制。'
     })
     if (res.code === 200) {
@@ -437,16 +439,16 @@ async function submitLiftRestriction() {
       loadEvents()
       loadDoctorList()
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.message || '解除限制失败')
+      ElMessage.error(getApiErrorMessage(err, '解除限制失败'))
     }
   } finally {
     lifting.value = false
   }
 }
 
-function tableRowClassName({ row }: { row: any }) {
+function tableRowClassName({ row }: { row: EmergencyAccessEvent }) {
   if (row.patient_feedback === 'OBJECTED') {
     return 'objected-row'
   }

@@ -7,6 +7,7 @@
 import { ref, computed, watch, type Ref } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
 import { isErrorToastShown } from '../utils/passwordPolicy'
+import { asApiError, getApiErrorMessage } from '../utils/apiError'
 import {
   createAccessRequestApi,
   getCaptchaApi,
@@ -18,11 +19,26 @@ import {
 import type {
   MedicalRecordRow,
   RiskEvaluation,
+  RiskFactor,
   RiskDecisionState,
   AccessChannel,
   ConsentFormState,
   BreakGlassFormState,
 } from '../types/clinical'
+
+interface AccessDecisionPayload {
+  allowed?: boolean
+  decision?: string
+  reason?: string
+  request_no?: string
+  is_emergency?: boolean
+  risk_evaluation?: RiskEvaluation
+}
+
+interface UnlockResultPayload {
+  record?: MedicalRecordRow
+  event?: { event_no?: string }
+}
 
 export interface BreakGlassFlowOptions {
   /** 调阅成功（密钥解锁/破窗放行）后释放病历详情的回调 */
@@ -49,7 +65,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
   const displayRiskScore = computed(() => {
     if (!interceptRiskEval.value) return 45
     if (interceptRiskEval.value.factors && interceptRiskEval.value.factors.length > 0) {
-      const sum = interceptRiskEval.value.factors.reduce((acc: number, cur: any) => acc + (cur.score || 0), 0)
+      const sum = interceptRiskEval.value.factors.reduce((acc: number, cur: RiskFactor) => acc + (cur.score || 0), 0)
       if (sum > 0) return sum
     }
     return interceptRiskEval.value.total_score ?? 45
@@ -77,10 +93,10 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
 
   async function fetchUnlockCaptcha() {
     try {
-      const res: any = await getCaptchaApi()
+      const res = await getCaptchaApi()
       if (res.code === 200 && res.data) {
-        unlockCaptchaImg.value = res.data.captcha_img
-        unlockCaptchaToken.value = res.data.captcha_token
+        unlockCaptchaImg.value = res.data.captcha_img || res.data.captcha_image || ''
+        unlockCaptchaToken.value = res.data.captcha_token || ''
         unlockCaptchaAnswer.value = ''
       }
     } catch (err) {
@@ -157,7 +173,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
     interceptRiskEval.value = null
 
     try {
-      const res: any = await createAccessRequestApi({
+      const res = await createAccessRequestApi({
         patient_id: row.patient_id,
         record_id: row.id,
         purpose: accessPurpose,
@@ -165,13 +181,15 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
       })
 
       if (res.code === 200) {
-        const d = res.data || {}
+        const d = (res.data || {}) as AccessDecisionPayload
         if (d.allowed) {
           riskDecisionState.value = 'ALLOWED'
           riskDecisionReason.value = d.reason || '【零信任风控核准直接放行】规则评估分值合格，已自动授权并存证上链'
           ElMessage.success(riskDecisionReason.value)
-          const recRes: any = await getRecordDetailApi(row.id)
-          options.onAllowedDirect(recRes.data, d.is_emergency || row.access_type === 'BREAK_GLASS')
+          const recRes = await getRecordDetailApi(row.id)
+          if (recRes.data) {
+            options.onAllowedDirect(recRes.data as MedicalRecordRow, Boolean(d.is_emergency) || row.access_type === 'BREAK_GLASS')
+          }
           options.onRefresh?.()
           return
         }
@@ -192,18 +210,24 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
           d.risk_evaluation ||
           buildFallbackRiskEval(riskDecisionState.value === 'REJECTED' ? 'HIGH' : 'MEDIUM')
         if (resEval.factors && resEval.factors.length > 0) {
-          const sumScore = resEval.factors.reduce((acc: number, cur: any) => acc + (cur.score || 0), 0)
+          const sumScore = resEval.factors.reduce((acc: number, cur: RiskFactor) => acc + (cur.score || 0), 0)
           if (sumScore > 0) resEval.total_score = sumScore
         }
         interceptRiskEval.value = resEval
         patientKey.value = ''
         breakGlassVisible.value = true
       }
-    } catch (err: any) {
-      const isForbidden = err?.response?.status === 403 || err?.code === 403 || err?.status === 403
+    } catch (err: unknown) {
+      const apiErr = asApiError(err) as {
+        code?: number
+        status?: number
+        message?: string
+        data?: AccessDecisionPayload
+        response?: { status?: number; data?: { message?: string; data?: AccessDecisionPayload } }
+      }
+      const isForbidden = apiErr?.response?.status === 403 || apiErr?.code === 403 || apiErr?.status === 403
       if (isForbidden) {
-        // 兼容 axios 拦截器已提取 data 或未提取原生 response 的双重格式
-        const errData = err?.data || err?.response?.data?.data || {}
+        const errData = (apiErr?.data || apiErr?.response?.data?.data || {}) as AccessDecisionPayload
         const decisionStr = String(errData.decision || '').toUpperCase()
         const isPendingConfirm =
           decisionStr === 'PENDING_CONFIRM' || decisionStr === 'REQUIRE_AUTHORIZATION'
@@ -211,13 +235,13 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
         if (isPendingConfirm) {
           riskDecisionState.value = 'PENDING_CONFIRM'
           riskDecisionReason.value =
-            err?.message || err?.response?.data?.message || '中风险调阅：需要患者在移动端确认知情同意或在现场输入专属密钥'
+            apiErr?.message || apiErr?.response?.data?.message || '中风险调阅：需要患者在移动端确认知情同意或在现场输入专属密钥'
           riskDecisionReqNo.value = errData.request_no || ''
           accessChannel.value = 'PATIENT_KEY'
         } else {
           riskDecisionState.value = 'REJECTED'
           riskDecisionReason.value =
-            err?.message || err?.response?.data?.message || '高风险拦截：已被风控安全网关阻断 (HTTP 403 Forbidden)'
+            apiErr?.message || apiErr?.response?.data?.message || '高风险拦截：已被风控安全网关阻断 (HTTP 403 Forbidden)'
           riskDecisionReqNo.value = errData.request_no || ''
           accessChannel.value = 'BREAK_GLASS'
         }
@@ -226,14 +250,14 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
           errData.risk_evaluation ||
           buildFallbackRiskEval(isPendingConfirm ? 'MEDIUM' : 'HIGH')
         if (catchEval.factors && catchEval.factors.length > 0) {
-          const sumScore = catchEval.factors.reduce((acc: number, cur: any) => acc + (cur.score || 0), 0)
+          const sumScore = catchEval.factors.reduce((acc: number, cur: RiskFactor) => acc + (cur.score || 0), 0)
           if (sumScore > 0) catchEval.total_score = sumScore
         }
         interceptRiskEval.value = catchEval
         patientKey.value = ''
         breakGlassVisible.value = true
       } else if (!isErrorToastShown(err)) {
-        ElMessage.error(err?.message || '访问控制请求失败')
+        ElMessage.error(getApiErrorMessage(err, '访问控制请求失败'))
       }
     } finally {
       submittingAccess.value = false
@@ -255,7 +279,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
 
     unlockingByKey.value = true
     try {
-      const res: any = await unlockByKeyApi({
+      const res = await unlockByKeyApi({
         record_id: target.value.id,
         medical_key: key,
         captcha_answer: unlockCaptchaAnswer.value.trim(),
@@ -274,13 +298,16 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
 
         breakGlassVisible.value = false
         patientKey.value = ''
-        options.onReleased(res.data.record, 'KEY')
+        const unlocked = res.data as UnlockResultPayload | null
+        if (unlocked?.record) {
+          options.onReleased(unlocked.record, 'KEY')
+        }
         options.onRefresh?.()
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       fetchUnlockCaptcha()
       if (!isErrorToastShown(err)) {
-        ElMessage.error(err?.response?.data?.message || err?.message || '患者授权密钥或验证码校验失败')
+        ElMessage.error(getApiErrorMessage(err, '患者授权密钥或验证码校验失败'))
       }
     } finally {
       unlockingByKey.value = false
@@ -294,7 +321,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
 
     try {
       const isAllScope = consentForm.value.scope_type === 'ALL'
-      const res: any = await applyConsentRequestApi({
+      const res = await applyConsentRequestApi({
         patient_id: target.value.patient_id,
         record_id: isAllScope ? 0 : target.value.id,
         purpose: consentForm.value.purpose,
@@ -303,18 +330,19 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
       })
 
       if (res.code === 200) {
+        const reqData = res.data as { request_no?: string } | null
         ElNotification({
           title: '跨院知情同意申请已发起',
-          message: `已向患者 ${target.value.patient_name || '患者'} 发送调阅申请（单号：${res.data?.request_no}）！系统已实时通知患者，等待患者在个人端点击同意后，将自动释放权限。`,
+          message: `已向患者 ${target.value.patient_name || '患者'} 发送调阅申请（单号：${reqData?.request_no}）！系统已实时通知患者，等待患者在个人端点击同意后，将自动释放权限。`,
           type: 'success',
           duration: 7000
         })
 
         breakGlassVisible.value = false
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!isErrorToastShown(err)) {
-        ElMessage.error(err?.message || '发起知情授权申请失败')
+        ElMessage.error(getApiErrorMessage(err, '发起知情授权申请失败'))
       }
     } finally {
       submittingConsent.value = false
@@ -335,7 +363,7 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
     submittingBG.value = true
 
     try {
-      const res: any = await breakGlassAccessApi({
+      const res = await breakGlassAccessApi({
         record_id: target.value.id,
         emergency_reason: bgForm.value.emergency_reason,
         description: bgForm.value.description,
@@ -343,22 +371,23 @@ export function useBreakGlassFlow(target: Ref<MedicalRecordRow | null>, options:
       })
 
       if (res.code === 200) {
+        const bgData = res.data as UnlockResultPayload | null
         ElNotification({
           title: 'Break-Glass 紧急访问已放行',
-          message: `生成紧急事件单 ${res.data.event?.event_no}，已固化上链并通知卫健监管与患者！系统已签发24小时紧急调阅授权，重启或刷新免重复申请。`,
+          message: `生成紧急事件单 ${bgData?.event?.event_no}，已固化上链并通知卫健监管与患者！系统已签发24小时紧急调阅授权，重启或刷新免重复申请。`,
           type: 'warning',
           duration: 6000
         })
 
         breakGlassVisible.value = false
-        if (res.data?.record) {
-          options.onReleased(res.data.record, 'BREAK_GLASS')
+        if (bgData?.record) {
+          options.onReleased(bgData.record, 'BREAK_GLASS')
         }
         options.onRefresh?.()
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!isErrorToastShown(err)) {
-        ElMessage.error(err?.message || '紧急放行申请失败')
+        ElMessage.error(getApiErrorMessage(err, '紧急放行申请失败'))
       }
     } finally {
       submittingBG.value = false

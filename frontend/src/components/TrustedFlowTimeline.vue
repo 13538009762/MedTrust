@@ -63,9 +63,10 @@ import {
   isMaskedClinicalValue,
   formatTimelineAad,
 } from '@/utils/clinicalSafetyHelpers'
+import type { MedicalRecord, MedicalRecordRow } from '@/types'
 
 const props = defineProps<{
-  record?: any
+  record?: Partial<MedicalRecord & MedicalRecordRow> | null
   tampered?: boolean
   verified?: boolean
 }>()

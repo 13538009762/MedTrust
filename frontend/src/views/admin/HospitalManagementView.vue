@@ -284,24 +284,7 @@ import {
   deleteDepartmentApi
 } from '../../api'
 
-interface Hospital {
-  id: number
-  hospital_no: string
-  name: string
-  level: string
-  address: string
-  status: number
-  created_at?: string
-}
-
-interface Department {
-  id: number
-  dept_no: string
-  hospital_id: number
-  name: string
-  description: string
-  created_at?: string
-}
+import type { Hospital, Department } from '@/types'
 
 const hospitals = ref<Hospital[]>([])
 const departments = ref<Department[]>([])
@@ -359,7 +342,7 @@ const blockchainStatus = ref<{
 
 async function fetchBlockchainStatus() {
   try {
-    const res: any = await getBlockchainStatusApi()
+    const res = await getBlockchainStatusApi()
     if (res.code === 200 && res.data) {
       blockchainStatus.value = res.data
     }
@@ -389,17 +372,19 @@ function getHospitalNameById(id: number): string {
   return h ? h.name : `机构 #${id}`
 }
 
+import { getApiErrorMessage } from '@/utils/apiError'
+
 async function fetchHospitals() {
   hospitalsLoading.value = true
   try {
-    const res: any = await listHospitalsApi()
+    const res = await listHospitalsApi()
     if (res.code === 200) {
       hospitals.value = Array.isArray(res.data) ? res.data : []
       hospitalStore.setFromList(hospitals.value)
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.response?.data?.message || err?.message || '获取医疗机构列表失败')
+      ElMessage.error(getApiErrorMessage(err, '获取医疗机构列表失败'))
     }
   } finally {
     hospitalsLoading.value = false
@@ -409,13 +394,13 @@ async function fetchHospitals() {
 async function fetchDepartments() {
   departmentsLoading.value = true
   try {
-    const res: any = await listDepartmentsApi(selectedHospitalId.value || undefined)
+    const res = await listDepartmentsApi(selectedHospitalId.value || undefined)
     if (res.code === 200) {
       departments.value = Array.isArray(res.data) ? res.data : []
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.response?.data?.message || err?.message || '获取科室字典列表失败')
+      ElMessage.error(getApiErrorMessage(err, '获取科室字典列表失败'))
     }
   } finally {
     departmentsLoading.value = false
@@ -459,7 +444,7 @@ async function submitHospitalForm() {
   hospitalSubmitting.value = true
   try {
     if (isEditingHospital.value && currentHospitalId.value) {
-      const res: any = await updateHospitalApi(currentHospitalId.value!, {
+      const res = await updateHospitalApi(currentHospitalId.value, {
         name: hospitalForm.value.name,
         level: hospitalForm.value.level,
         address: hospitalForm.value.address
@@ -470,16 +455,16 @@ async function submitHospitalForm() {
         await fetchHospitals()
       }
     } else {
-      const res: any = await createHospitalApi(hospitalForm.value)
+      const res = await createHospitalApi(hospitalForm.value)
       if (res.code === 200) {
         ElMessage.success('医疗机构接入成功')
         hospitalDialogVisible.value = false
         await fetchHospitals()
       }
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.response?.data?.message || err?.message || '保存医疗机构失败')
+      ElMessage.error(getApiErrorMessage(err, '保存医疗机构失败'))
     }
   } finally {
     hospitalSubmitting.value = false
@@ -505,7 +490,7 @@ async function toggleHospitalStatus(row: Hospital) {
     }
   }
   try {
-    const res: any = await updateHospitalStatusApi(row.id, targetStatus)
+    const res = await updateHospitalStatusApi(row.id, targetStatus)
     if (res.code === 200) {
       ElMessage.success(`机构已成功${actionText}接入服务`)
       row.status = targetStatus
@@ -513,9 +498,9 @@ async function toggleHospitalStatus(row: Hospital) {
     } else {
       ElMessage.error(res?.message || `${actionText}机构状态失败`)
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.message || `${actionText}机构状态失败`)
+      ElMessage.error(getApiErrorMessage(err, `${actionText}机构状态失败`))
     }
   }
 }
@@ -561,7 +546,7 @@ async function submitDeptForm() {
   deptSubmitting.value = true
   try {
     if (isEditingDept.value && currentDeptId.value) {
-      const res: any = await updateDepartmentApi(currentDeptId.value!, {
+      const res = await updateDepartmentApi(currentDeptId.value, {
         name: deptForm.value.name,
         description: deptForm.value.description
       })
@@ -571,16 +556,16 @@ async function submitDeptForm() {
         await fetchDepartments()
       }
     } else {
-      const res: any = await createDepartmentApi(deptForm.value)
+      const res = await createDepartmentApi(deptForm.value)
       if (res.code === 200) {
         ElMessage.success('科室字典创建成功')
         deptDialogVisible.value = false
         await fetchDepartments()
       }
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.response?.data?.message || err?.message || '保存科室字典失败')
+      ElMessage.error(getApiErrorMessage(err, '保存科室字典失败'))
     }
   } finally {
     deptSubmitting.value = false
@@ -589,14 +574,14 @@ async function submitDeptForm() {
 
 async function handleDeleteDepartment(row: Department) {
   try {
-    const res: any = await deleteDepartmentApi(row.id)
+    const res = await deleteDepartmentApi(row.id)
     if (res.code === 200) {
       ElMessage.success('科室删除成功')
       await fetchDepartments()
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.response?.data?.message || err?.message || '删除科室失败')
+      ElMessage.error(getApiErrorMessage(err, '删除科室失败'))
     }
   }
 }

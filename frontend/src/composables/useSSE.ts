@@ -8,7 +8,7 @@ export interface SSENotifyEvent {
   type: 'access_request' | 'request_approved' | 'request_rejected' | 'break_glass' | string
   title: string
   message: string
-  payload?: any
+  payload?: Record<string, unknown>
 }
 
 type EventCallback = (event: SSENotifyEvent) => void
@@ -127,8 +127,9 @@ export function useSSE() {
         } else if (res && (res.code === 401 || res.code === 403)) {
           fatalAuthDenied = true
         }
-      } catch (err: any) {
-        const status = err?.code ?? err?.response?.status
+      } catch (err: unknown) {
+        const errObj = err as { code?: number; response?: { status?: number } } | null
+        const status = errObj?.code ?? errObj?.response?.status
         if (status === 401 || status === 403) {
           fatalAuthDenied = true
         }

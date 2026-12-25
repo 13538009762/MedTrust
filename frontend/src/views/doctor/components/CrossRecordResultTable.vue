@@ -474,10 +474,10 @@ const props = defineProps<{
   visibleColumnsCount: number
   currentPage: number
   pageSize: number
-  formatPatientName: (rec?: any) => string
+  formatPatientName: (rec?: MedicalRecordRow) => string
   maskIDCard: (idCard?: string) => string
-  getParsedExam: (exam: any) => ParsedMedicalReport
-  getExamTableSummary: (row: any) => string
+  getParsedExam: (exam: MedicalRecordRow) => ParsedMedicalReport
+  getExamTableSummary: (row: MedicalRecordRow) => string
   isColumnVisible: (key: string) => boolean
 }>()
 

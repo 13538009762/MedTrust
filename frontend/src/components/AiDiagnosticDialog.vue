@@ -367,7 +367,7 @@ async function runDiagnosticAnalysis() {
   }, 1200)
 
   try {
-    const res: any = await diagnosticAssistApi(
+    const res = await diagnosticAssistApi(
       {
         patient_id: props.patient.id,
         current_symptoms: props.currentSymptoms || '',
@@ -391,8 +391,9 @@ async function runDiagnosticAnalysis() {
       errorMessage.value = res?.message || '临床摘要检索返回格式异常，请重试'
       ElMessage.warning(errorMessage.value)
     }
-  } catch (err: any) {
-    if (axios.isCancel(err) || err?.code === 'ERR_CANCELED') {
+  } catch (err: unknown) {
+    const cancelErr = err as { code?: string } | null
+    if (axios.isCancel(err) || cancelErr?.code === 'ERR_CANCELED') {
       return
     }
     if (stepTimer) {

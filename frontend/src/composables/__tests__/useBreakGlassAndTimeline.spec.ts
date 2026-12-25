@@ -67,9 +67,9 @@ describe('useBreakGlassFlow safety & re-entrancy tests', () => {
   })
 
   it('guards unlockByKey, submitConsentRequest, and submitBreakGlass against concurrent double submit', async () => {
-    let resolveUnlock!: (v: any) => void
-    let resolveConsent!: (v: any) => void
-    let resolveBG!: (v: any) => void
+    let resolveUnlock!: (v: { code: number; data: { record: { id: number } } }) => void
+    let resolveConsent!: (v: { code: number; data: { request_no: string } }) => void
+    let resolveBG!: (v: { code: number; data: { event: { event_no: string }; record: { id: number } } }) => void
     unlockByKeyApiMock.mockImplementationOnce(() => new Promise((r) => { resolveUnlock = r }))
     applyConsentRequestApiMock.mockImplementationOnce(() => new Promise((r) => { resolveConsent = r }))
     breakGlassAccessApiMock.mockImplementationOnce(() => new Promise((r) => { resolveBG = r }))

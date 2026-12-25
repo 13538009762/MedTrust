@@ -62,6 +62,7 @@ vi.mock('../../stores/auth', () => ({
 }))
 
 import { useEncounterWorkflow } from '../useEncounterWorkflow'
+import type { InfectionAlert, MedicalRecordRow } from '@/types/clinical'
 
 describe('useEncounterWorkflow patient selection regression tests', () => {
   beforeEach(() => {
@@ -193,7 +194,7 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
       department_name: '心内科',
       encounter_type: 'OUTPATIENT',
       initial_diagnosis: '胸痛待查',
-      infection_alert: { has_risk: false } as any,
+      infection_alert: { has_risk: false } as unknown as InfectionAlert,
     })
 
     // Doctor updates final diagnosis & treatment plan after modal opened without manually editing SOAP
@@ -216,7 +217,7 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
       department_name: '心内科',
       encounter_type: 'OUTPATIENT',
       initial_diagnosis: '高血压',
-      infection_alert: { has_risk: false } as any,
+      infection_alert: { has_risk: false } as unknown as InfectionAlert,
     })
     wf.finalForm.value.soap_content = '医生手动审定完整自定义SOAP病历正文'
     wf.finalForm.value.diagnosis = '原发性高血压2级'
@@ -234,7 +235,7 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
       has_risk: true,
       risk_level: 'CRITICAL',
       summary: '艾滋病 (HIV)',
-    } as any
+    } as unknown as InfectionAlert
     wf.patientList.value = [
       { id: 26, user_no: 'PAT_0009', real_name: '周华强', username: 'pat_zhouhq', infection_alert: criticalAlert },
     ]
@@ -244,7 +245,7 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
   })
 
   it('clears previous vitals on startNewBlankEncounter, enforces submit re-entrancy guard, and expires drafts after 30 minutes', async () => {
-    let resolveSubmit!: (v: any) => void
+    let resolveSubmit!: (v: { code: number; data: Record<string, never> }) => void
     createInitialEncounterApiMock.mockImplementationOnce(
       () => new Promise((resolve) => { resolveSubmit = resolve })
     )
@@ -296,7 +297,7 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
       onFinalSubmitted,
     })
 
-    const recA: any = {
+    const recA: MedicalRecordRow = {
       id: 201,
       record_no: 'REC-201',
       patient_id: 11,
@@ -304,9 +305,9 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
       department_name: '心内科',
       encounter_type: 'OUTPATIENT',
       initial_diagnosis: '甲初诊',
-      infection_alert: { has_risk: false },
+      infection_alert: { has_risk: false, risk_level: 'SAFE', summary: '' },
     }
-    const recB: any = {
+    const recB: MedicalRecordRow = {
       id: 202,
       record_no: 'REC-202',
       patient_id: 12,
@@ -314,7 +315,7 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
       department_name: '呼吸科',
       encounter_type: 'OUTPATIENT',
       initial_diagnosis: '乙初诊',
-      infection_alert: { has_risk: false },
+      infection_alert: { has_risk: false, risk_level: 'SAFE', summary: '' },
     }
 
     // 1. Open Patient A final dialog and edit diagnosis & custom SOAP
@@ -373,7 +374,7 @@ describe('useEncounterWorkflow patient selection regression tests', () => {
       encounter_type: 'OUTPATIENT',
       initial_diagnosis: '胸痛待查',
       vital_signs: '',
-      infection_alert: { has_risk: false } as any,
+      infection_alert: { has_risk: false } as unknown as InfectionAlert,
     })
 
     wf.generateSOAPRecord()

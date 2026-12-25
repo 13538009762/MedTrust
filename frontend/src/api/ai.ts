@@ -1,6 +1,6 @@
 import axios from 'axios'
 import client from './client'
-import type { ApiEnvelope } from '@/types'
+import type { ApiEnvelope, DiagnosticAssistResult } from '@/types'
 
 function generateAiRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -64,7 +64,7 @@ export interface AiChatResponse {
 export function diagnosticAssistApi(
   data: Record<string, unknown>,
   options?: { signal?: AbortSignal }
-): Promise<ApiEnvelope<unknown>> {
+): Promise<ApiEnvelope<DiagnosticAssistResult>> {
   return client.post('/ai/diagnostic-assist', data, {
     timeout: 60000,
     signal: options?.signal,

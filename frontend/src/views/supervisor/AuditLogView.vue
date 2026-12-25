@@ -130,9 +130,10 @@ import { useRouter } from 'vue-router'
 import HashCapsule from '@/components/common/HashCapsule.vue'
 import { formatSupervisorAuditOp, formatSupervisorAuditResult } from '@/utils/tableDisplayHelpers'
 import { listAuditLogsApi } from '../../api'
+import type { AuditLog } from '@/types'
 
 const router = useRouter()
-const logs = ref<any[]>([])
+const logs = ref<AuditLog[]>([])
 const totalCount = ref(0)
 const loading = ref(false)
 const searchKeyword = ref('')
@@ -176,13 +177,13 @@ function handleSearchNow() {
   loadLogs()
 }
 
-function canJumpVerify(row: any): boolean {
+function canJumpVerify(row: AuditLog): boolean {
   if (!row || row.target_type !== 'RECORD') return false
   const tid = String(row.target_id || '').trim()
   return Boolean(tid && tid !== 'ALL' && !tid.startsWith('PAT_'))
 }
 
-function jumpToVerify(row: any) {
+function jumpToVerify(row: AuditLog) {
   const tid = String(row.target_id || '').trim()
   if (/^\d+$/.test(tid)) {
     router.push({ path: '/supervisor/verify', query: { record_id: tid } })
@@ -228,7 +229,7 @@ async function loadLogs() {
   const seq = ++loadSeq
   loading.value = true
   try {
-    const res: any = await listAuditLogsApi({
+    const res = await listAuditLogsApi({
       operation_type: filterOp.value,
       risk_level: filterRisk.value,
       keyword: searchKeyword.value.trim(),
@@ -237,12 +238,13 @@ async function loadLogs() {
     })
     if (seq !== loadSeq) return
     if (res.code === 200) {
-      if (res.data && Array.isArray(res.data.list)) {
-        logs.value = res.data.list
-        totalCount.value = Number(res.data.total ?? res.data.list.length)
-      } else if (Array.isArray(res.data)) {
-        logs.value = res.data
-        totalCount.value = res.data.length
+      const data = res.data as AuditLog[] | { list?: AuditLog[]; total?: number } | null
+      if (data && !Array.isArray(data) && Array.isArray(data.list)) {
+        logs.value = data.list
+        totalCount.value = Number(data.total ?? data.list.length)
+      } else if (Array.isArray(data)) {
+        logs.value = data
+        totalCount.value = data.length
       } else {
         logs.value = []
         totalCount.value = 0

@@ -459,7 +459,7 @@
                     class="px-2 py-1.5 rounded border border-slate-200 bg-slate-50 text-xs"
                   >
                     <div class="flex items-center justify-between gap-2">
-                      <strong>{{ ord.exam_items || ord.order_no }}</strong>
+                      <strong>{{ ord.exam_item || ord.order_no }}</strong>
                       <el-tag size="small" :type="ord.status === 'COMPLETED' ? 'success' : 'warning'">
                         {{ ord.status === 'COMPLETED' ? '已完成回传' : (ord.status || '待检查') }}
                       </el-tag>
@@ -908,8 +908,12 @@ import {
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
 import { copyTextToClipboard } from '@/utils/clipboardToast'
 import { formatEncounterType, formatTxIdShort } from '@/utils/recordFormatters'
+import { getApiErrorMessage, isToastAlreadyShown } from '@/utils/apiError'
+import type { Hospital, MedicalExamOrder, MedicalFile, MedicalRecord, User as UserProfile } from '@/types'
 
-const records = ref<any[]>([])
+type PatientRecordItem = MedicalRecord & { icd_code?: string }
+
+const records = ref<PatientRecordItem[]>([])
 const loadingRecords = ref(false)
 const loadError = ref('')
 const searchKeyword = ref('')
@@ -918,7 +922,7 @@ const hospitalFilter = ref('')
 const dateFilter = ref('')
 const downloadingPdf = ref(false)
 const detailVisible = ref(false)
-const selectedRec = ref<any>(null)
+const selectedRec = ref<PatientRecordItem | null>(null)
 
 function extractRecordDateKey(raw?: string): string {
   if (!raw || typeof raw !== 'string') return ''
@@ -929,8 +933,8 @@ function extractRecordDateKey(raw?: string): string {
 const recordsMatchingOtherFilters = computed(() => {
   return records.value.filter(rec => {
     if (scopeFilter.value === 'PUBLIC' && rec.sharing_scope !== 'ALL_DOCTORS') return false
-    if (scopeFilter.value === 'TARGETED' && !['HOSPITAL', 'DOCTOR', 'AUTHORIZED'].includes(rec.sharing_scope)) return false
-    if (scopeFilter.value === 'PRIVATE' && ['ALL_DOCTORS', 'HOSPITAL', 'DOCTOR', 'AUTHORIZED'].includes(rec.sharing_scope)) return false
+    if (scopeFilter.value === 'TARGETED' && !['HOSPITAL', 'DOCTOR', 'AUTHORIZED'].includes(rec.sharing_scope || '')) return false
+    if (scopeFilter.value === 'PRIVATE' && ['ALL_DOCTORS', 'HOSPITAL', 'DOCTOR', 'AUTHORIZED'].includes(rec.sharing_scope || '')) return false
     if (hospitalFilter.value && rec.hospital_name !== hospitalFilter.value) return false
     if (searchKeyword.value.trim()) {
       const kw = searchKeyword.value.trim().toLowerCase()
@@ -987,11 +991,11 @@ function formatDataTypeLabel(dt?: string): string {
   return '门诊病历'
 }
 
-async function downloadPatientRecordPdf(rec: any) {
+async function downloadPatientRecordPdf(rec: PatientRecordItem) {
   if (!rec?.id) return
   downloadingPdf.value = true
   try {
-    const res: any = await downloadRecordApi(rec.id)
+    const res = await downloadRecordApi(rec.id)
     const blob = new Blob([res], { type: 'application/pdf;charset=utf-8' })
     const link = document.createElement('a')
     const objectUrl = window.URL.createObjectURL(blob)
@@ -1002,9 +1006,9 @@ async function downloadPatientRecordPdf(rec: any) {
     document.body.removeChild(link)
     window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1000)
     ElMessage.success('电子病历 PDF 下载成功')
-  } catch (err: any) {
-    if (!err?.__toastShown) {
-      ElMessage.error(err?.message || '病历 PDF 下载失败，请稍后重试')
+  } catch (err: unknown) {
+    if (!isToastAlreadyShown(err)) {
+      ElMessage.error(getApiErrorMessage(err, '病历 PDF 下载失败，请稍后重试'))
     }
   } finally {
     downloadingPdf.value = false
@@ -1020,8 +1024,8 @@ const targetedRecordCount = computed(() => {
 })
 
 // 合作医院与医生列表（供灵活筛选和定向授权）
-const hospitalsList = ref<any[]>([])
-const doctorsList = ref<any[]>([])
+const hospitalsList = ref<Hospital[]>([])
+const doctorsList = ref<UserProfile[]>([])
 const doctorHospFilter = ref<number | undefined>(undefined)
 const batchHospFilter = ref<number | undefined>(undefined)
 
@@ -1059,7 +1063,7 @@ const batchFilteredDoctors = computed(() => {
 
 // 单病历访问策略控制
 const policyDialogVisible = ref(false)
-const policyTargetRec = ref<any>(null)
+const policyTargetRec = ref<PatientRecordItem | null>(null)
 const policyForm = ref({
   policy_type: 'PRIVATE',
   hospital_id: undefined as number | undefined,
@@ -1078,20 +1082,20 @@ const batchForm = ref({
   unlock_private_records: false,
 })
 const batchSubmitting = ref(false)
-const detailExamOrders = ref<any[]>([])
+const detailExamOrders = ref<MedicalExamOrder[]>([])
 const verifyingRecord = ref(false)
 const singleVerifyResult = ref<{ ok: boolean; message: string } | null>(null)
 
 const lockedRecordCount = computed(() =>
-  records.value.filter((r: any) =>
-    r.active_auth_id > 0 &&
+  records.value.filter((r) =>
+    Number(r.active_auth_id || 0) > 0 &&
     (r.sharing_scope === 'PRIVATE' || (!String(r.sharing_summary || '').includes('(全局)') && !String(r.sharing_summary || '').includes('(全网公开)')))
   ).length
 )
 
 async function loadHospitals() {
   try {
-    const res: any = await listHospitalsApi()
+    const res = await listHospitalsApi()
     if (res.code === 200) {
       hospitalsList.value = Array.isArray(res.data) ? res.data : []
     }
@@ -1102,7 +1106,7 @@ async function loadHospitals() {
 
 async function loadDoctors() {
   try {
-    const res: any = await listDoctorsApi()
+    const res = await listDoctorsApi()
     if (res.code === 200) {
       doctorsList.value = Array.isArray(res.data) ? res.data : []
     }
@@ -1115,19 +1119,19 @@ async function fetchRecords() {
   loadingRecords.value = true
   loadError.value = ''
   try {
-    const res: any = await listRecordsApi()
+    const res = await listRecordsApi()
     if (res.code === 200) {
-      const rawList = Array.isArray(res.data) ? res.data : (res.data?.list || [])
-      // 如实呈现后端返回的每条就诊记录，禁止使用前端假模板覆盖真实复诊病历内容
-      records.value = rawList.map((rec: any) => ({
+      const data = res.data as PatientRecordItem[] | { list?: PatientRecordItem[] } | null
+      const rawList = Array.isArray(data) ? data : (data?.list || [])
+      records.value = rawList.map((rec) => ({
         ...rec,
         icd_code: rec.icd_code || getIcdCode(rec.diagnosis),
       }))
     } else {
       loadError.value = res?.message || '无法获取就诊记录，请稍后重试'
     }
-  } catch (err: any) {
-    loadError.value = err?.message || '网络连接异常，暂时无法拉取电子健康档案'
+  } catch (err: unknown) {
+    loadError.value = getApiErrorMessage(err, '网络连接异常，暂时无法拉取电子健康档案')
   } finally {
     loadingRecords.value = false
   }
@@ -1139,12 +1143,12 @@ onMounted(() => {
   loadDoctors()
 })
 
-async function viewFullDetail(rec: any) {
+async function viewFullDetail(rec: PatientRecordItem) {
   detailExamOrders.value = []
   singleVerifyResult.value = null
   try {
-    const res: any = await getRecordDetailApi(rec.id)
-    if (res.code === 200) {
+    const res = await getRecordDetailApi(rec.id)
+    if (res.code === 200 && res.data) {
       selectedRec.value = res.data
     } else {
       selectedRec.value = rec
@@ -1154,7 +1158,7 @@ async function viewFullDetail(rec: any) {
   }
   detailVisible.value = true
   try {
-    const ordRes: any = await listExamOrdersApi({ record_id: rec.id })
+    const ordRes = await listExamOrdersApi({ record_id: rec.id })
     if (ordRes?.code === 200 && Array.isArray(ordRes.data)) {
       detailExamOrders.value = ordRes.data
     }
@@ -1175,14 +1179,14 @@ async function runSingleRecordVerify(recordId: number) {
   verifyingRecord.value = true
   singleVerifyResult.value = null
   try {
-    const res: any = await verifyRecordApi(recordId)
+    const res = await verifyRecordApi(recordId)
     const data = res?.data
-    const ok = res?.code === 200 && data && data.is_tampered === false
+    const ok = res?.code === 200 && Boolean(data && data.is_tampered === false)
     if (selectedRec.value && selectedRec.value.id === recordId && data) {
       selectedRec.value.is_tampered = Boolean(data.is_tampered)
       selectedRec.value.verified = !data.is_tampered
       if (data.chain_hash) selectedRec.value.chain_hash = data.chain_hash
-      if (data.current_hash) selectedRec.value.current_hash = data.current_hash
+      if (data.calculated_hash) selectedRec.value.current_hash = data.calculated_hash
     }
     singleVerifyResult.value = {
       ok,
@@ -1190,23 +1194,23 @@ async function runSingleRecordVerify(recordId: number) {
     }
     if (ok) ElMessage.success('链上防篡改核验通过')
     else ElMessage.error(singleVerifyResult.value.message)
-  } catch (err: any) {
-    singleVerifyResult.value = { ok: false, message: err?.message || '核验请求失败' }
+  } catch (err: unknown) {
+    singleVerifyResult.value = { ok: false, message: getApiErrorMessage(err, '核验请求失败') }
   } finally {
     verifyingRecord.value = false
   }
 }
 
-async function openPatientFile(file: any) {
+async function openPatientFile(file: MedicalFile) {
   try {
     const url = await buildMedicalFileViewUrl(file.id)
     window.open(url, '_blank', 'noopener,noreferrer')
-  } catch (err: any) {
-    ElMessage.error(err?.message || '无法打开附件预览')
+  } catch (err: unknown) {
+    ElMessage.error(getApiErrorMessage(err, '无法打开附件预览'))
   }
 }
 
-async function downloadPatientFile(file: any) {
+async function downloadPatientFile(file: MedicalFile) {
   try {
     const url = await buildMedicalFileDownloadUrl(file.id)
     const a = document.createElement('a')
@@ -1216,12 +1220,12 @@ async function downloadPatientFile(file: any) {
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
-  } catch (err: any) {
-    ElMessage.error(err?.message || '无法下载附件')
+  } catch (err: unknown) {
+    ElMessage.error(getApiErrorMessage(err, '无法下载附件'))
   }
 }
 
-function openAccessPolicyDialog(rec: any) {
+function openAccessPolicyDialog(rec: PatientRecordItem) {
   policyTargetRec.value = rec
   doctorHospFilter.value = undefined
 
@@ -1235,7 +1239,7 @@ function openAccessPolicyDialog(rec: any) {
   } else if (rec.active_auth_target_type === 'DOCTOR' && rec.active_auth_target_id) {
     pType = 'DOCTOR'
     docId = rec.active_auth_target_id
-    const d = doctorsList.value.find((item: any) => item.id === docId)
+    const d = doctorsList.value.find((item) => item.id === docId)
     if (d && d.hospital_id) {
       doctorHospFilter.value = d.hospital_id
     }
@@ -1256,6 +1260,7 @@ function openAccessPolicyDialog(rec: any) {
 
 async function submitAccessPolicy() {
   if (!policyTargetRec.value) return
+  const targetId = policyTargetRec.value.id
 
   let authTargetId = 0
   if (policyForm.value.policy_type === 'HOSPITAL') {
@@ -1274,7 +1279,7 @@ async function submitAccessPolicy() {
 
   policySubmitting.value = true
   try {
-    const res: any = await setRecordAccessPolicyApi(policyTargetRec.value.id, {
+    const res = await setRecordAccessPolicyApi(targetId, {
       policy_type: policyForm.value.policy_type,
       auth_target_id: authTargetId,
       days: policyForm.value.days,
@@ -1283,8 +1288,8 @@ async function submitAccessPolicy() {
       ElMessage.success(res.message || '访问权限设置成功，区块链存证已生效！')
       policyDialogVisible.value = false
       await fetchRecords()
-      if (selectedRec.value && selectedRec.value.id === policyTargetRec.value.id) {
-        const refreshed = records.value.find(r => r.id === policyTargetRec.value.id)
+      if (selectedRec.value && selectedRec.value.id === targetId) {
+        const refreshed = records.value.find(r => r.id === targetId)
         if (refreshed) {
           selectedRec.value = { ...selectedRec.value, ...refreshed }
         } else {
@@ -1295,9 +1300,9 @@ async function submitAccessPolicy() {
     } else {
       ElMessage.error(res.message || '设置失败')
     }
-  } catch (err: any) {
-    if (!err?.__toastShown) {
-      ElMessage.error(err?.message || '网络请求异常，请稍后重试')
+  } catch (err: unknown) {
+    if (!isToastAlreadyShown(err)) {
+      ElMessage.error(getApiErrorMessage(err, '网络请求异常，请稍后重试'))
     }
   } finally {
     policySubmitting.value = false
@@ -1364,15 +1369,16 @@ async function submitBatchPolicy() {
 
   batchSubmitting.value = true
   try {
-    const res: any = await setBatchAccessPolicyApi({
+    const res = await setBatchAccessPolicyApi({
       policy_type: batchForm.value.policy_type,
       auth_target_id: authTargetId,
       days: batchForm.value.days,
       unlock_private_records: batchForm.value.policy_type !== 'PRIVATE' ? batchForm.value.unlock_private_records : false,
     })
     if (res.code === 200) {
-      const skipped = Number(res.data?.skipped_private_count || 0)
-      const unlocked = Number(res.data?.unlocked_private_count || 0)
+      const payload = res.data as { skipped_private_count?: number; unlocked_private_count?: number } | null
+      const skipped = Number(payload?.skipped_private_count || 0)
+      const unlocked = Number(payload?.unlocked_private_count || 0)
       if (unlocked > 0) {
         ElMessage.success(`批量策略已生效，并同步解除 ${unlocked} 份单独锁定病历`)
       } else if (skipped > 0) {
@@ -1385,9 +1391,9 @@ async function submitBatchPolicy() {
     } else {
       ElMessage.error(res.message || '操作失败')
     }
-  } catch (err: any) {
-    if (!err?.__toastShown) {
-      ElMessage.error(err?.message || '网络请求异常')
+  } catch (err: unknown) {
+    if (!isToastAlreadyShown(err)) {
+      ElMessage.error(getApiErrorMessage(err, '网络请求异常'))
     }
   } finally {
     batchSubmitting.value = false

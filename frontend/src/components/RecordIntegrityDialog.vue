@@ -94,10 +94,11 @@ import { CircleCheckFilled, WarningFilled, Download } from '@element-plus/icons-
 import { ElMessageBox } from 'element-plus'
 import HashCapsule from '@/components/common/HashCapsule.vue'
 import { formatTxId } from '@/utils/recordFormatters'
+import type { VerificationResult } from '@/types'
 
 const props = defineProps<{
   modelValue: boolean
-  result: any
+  result: (Partial<VerificationResult> & { ipfs_cid?: string }) | null
   loading?: boolean
 }>()
 

@@ -443,18 +443,20 @@ import {
 } from '../../utils/echartsTheme'
 import { escapeHtml as escapeHtmlStr } from '@/utils/medicalReportParser'
 import { formatTxIdShort } from '@/utils/recordFormatters'
+import type {
+  AuditLog,
+  AuthFunnelStats,
+  BlockchainStatus as BlockchainStatusDto,
+  BlockchainTransaction,
+  DashboardOverview,
+  HospitalFlowItem,
+} from '@/types'
 
 function escapeHtml(val: unknown): string {
   return escapeHtmlStr(String(val ?? ''))
 }
 
-interface BlockchainStatus {
-  mode: string
-  connected: boolean
-  network: string
-  chaincode: string
-  peer: string
-  latest_block: number
+interface BlockchainStatus extends BlockchainStatusDto {
   message: string
 }
 
@@ -476,11 +478,11 @@ async function fetchBlockchainStatus(silentArg: boolean | Event = false) {
   isFetchingChainStatus = true
   if (!silent) refreshingStatus.value = true
   try {
-    const res: any = await getBlockchainStatusApi(silent ? { silent: true } : undefined)
+    const res = await getBlockchainStatusApi(silent ? { silent: true } : undefined)
     if (isUnmounted) return
-    const st = (res && res.data !== undefined) ? res.data : res
+    const st = res?.data
     if (st && st.mode) {
-      chainStatus.value = st
+      chainStatus.value = { ...st, message: st.message || '' }
       if (st.latest_block !== undefined && st.latest_block > 0) {
         stats.value.block_height = st.latest_block
       }
@@ -502,7 +504,7 @@ async function fetchBlockchainStatus(silentArg: boolean | Event = false) {
   }
 }
 
-const stats = ref<any>({
+const stats = ref<DashboardOverview>({
   total_records: 0,
   total_tx: 0,
   block_height: 0,
@@ -513,6 +515,9 @@ const stats = ref<any>({
   verified_count: 0,
   tampered_count: 0,
   total_intercepted: 0,
+  hosp_stats: [],
+  risk_stats: [],
+  throughput_trend: [],
 })
 
 const trendChartRef = ref<HTMLDivElement | null>(null)
@@ -542,7 +547,7 @@ function getOrInitChart(el: HTMLElement): echarts.ECharts {
   return created
 }
 
-const securityEvents = ref<any[]>([])
+const securityEvents = ref<AuditLog[]>([])
 const loadingEvents = ref(false)
 const eventFilter = ref('ALL')
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -575,7 +580,7 @@ async function fetchSecurityEvents(silent = false) {
   isFetchingSecurityEvents = true
   if (!silent) loadingEvents.value = true
   try {
-    const res: any = await listAuditLogsApi(undefined, silent ? { silent: true } : undefined)
+    const res = await listAuditLogsApi(undefined, silent ? { silent: true } : undefined)
     if (isUnmounted) return
     if (res.code === 200 && Array.isArray(res.data)) {
       securityEvents.value = res.data
@@ -650,7 +655,7 @@ function formatOpType(op?: string) {
   return map[op || ''] || op || '系统安全审计'
 }
 
-const blockchainTransactions = ref<any[]>([])
+const blockchainTransactions = ref<BlockchainTransaction[]>([])
 const loadingTx = ref(false)
 let isFetchingChainTx = false
 
@@ -659,10 +664,11 @@ async function fetchBlockchainTransactions(silent = false) {
   isFetchingChainTx = true
   if (!silent) loadingTx.value = true
   try {
-    const res: any = await listBlockchainTransactionsApi(1, 30, silent ? { silent: true } : undefined)
+    const res = await listBlockchainTransactionsApi(1, 30, silent ? { silent: true } : undefined)
     if (isUnmounted) return
     if (res.code === 200 && res.data) {
-      blockchainTransactions.value = Array.isArray(res.data) ? res.data : (res.data.items || res.data.list || [])
+      const data = res.data as BlockchainTransaction[] | { items?: BlockchainTransaction[]; list?: BlockchainTransaction[] }
+      blockchainTransactions.value = Array.isArray(data) ? data : (data.items || data.list || [])
     }
   } catch (err) {
     if (isUnmounted) return
@@ -719,9 +725,9 @@ onMounted(async () => {
   }, 10000)
 
   try {
-    const res: any = await getSupervisorOverviewApi()
+    const res = await getSupervisorOverviewApi()
     if (isUnmounted) return
-    if (res.code === 200) {
+    if (res.code === 200 && res.data) {
       stats.value = res.data
       if (chainStatus.value.latest_block > 0) {
         stats.value.block_height = chainStatus.value.latest_block
@@ -759,14 +765,14 @@ onUnmounted(() => {
   chartInstances.length = 0
 })
 
-function renderCharts(data: any) {
+function renderCharts(data: DashboardOverview) {
   // 1. 流转趋势与风险拦截 (折线柱状组合图，严格展示后端真实统计)
   if (trendChartRef.value) {
     const cTrend = getOrInitChart(trendChartRef.value)
     const trend = Array.isArray(data?.throughput_trend) ? data.throughput_trend : []
-    const dates = trend.map((t: any) => t.date)
-    const flows = trend.map((t: any) => t.flow_count)
-    const intercepts = trend.map((t: any) => t.intercept_count)
+    const dates = trend.map((t) => t.date)
+    const flows = trend.map((t) => t.flow_count)
+    const intercepts = trend.map((t) => t.intercept_count)
 
     cTrend.setOption({
       tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, ...CLINICAL_TOOLTIP_STYLE },
@@ -850,7 +856,7 @@ function renderCharts(data: any) {
   // 3. 医院分布 (环形饼图)
   if (hospChartRef.value) {
     const c1 = getOrInitChart(hospChartRef.value)
-    const hospData = (Array.isArray(data?.hosp_stats) ? data.hosp_stats : []).map((item: any) => ({
+    const hospData = (Array.isArray(data?.hosp_stats) ? data.hosp_stats : []).map((item) => ({
       name: item.name,
       value: item.count,
     }))
@@ -884,8 +890,8 @@ function renderCharts(data: any) {
     }
     const riskStatsRaw = Array.isArray(data?.risk_stats) ? data.risk_stats : []
     const riskData = riskStatsRaw
-      .filter((item: any) => item && item.count > 0)
-      .map((item: any) => ({
+      .filter((item) => item && item.count > 0)
+      .map((item) => ({
         name: riskLabelMap[String(item.risk_level || '').toUpperCase()] || item.risk_level || '未知',
         value: item.count,
       }))
@@ -914,10 +920,10 @@ function renderCharts(data: any) {
 // ── 专项三：高级可视化图表加载与渲染 ───────────────────────
 async function loadAdvancedCharts() {
   try {
-    const [heatRes, flowRes, funnelRes]: any = await Promise.all([
-      getAccessHeatmapApi().catch(() => ({ code: 200, data: [] as any })),
-      getHospitalFlowApi().catch(() => ({ code: 200, data: [] as any })),
-      getAuthFunnelApi().catch(() => ({ code: 200, data: null as any })),
+    const [heatRes, flowRes, funnelRes] = await Promise.all([
+      getAccessHeatmapApi().catch(() => ({ code: 200, message: '', data: [] as [number, number, number][] })),
+      getHospitalFlowApi().catch(() => ({ code: 200, message: '', data: [] as HospitalFlowItem[] })),
+      getAuthFunnelApi().catch(() => ({ code: 200, message: '', data: null as AuthFunnelStats | null })),
     ])
     if (isUnmounted) return
 
@@ -958,14 +964,14 @@ function renderHeatmapChart(data: [number, number, number][]) {
   const hours = Array.from({ length: 24 }, (_, i) => `${i}:00`)
   const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
   const validData = Array.isArray(data) ? data : []
-  const maxVal = validData.length > 0 ? Math.max(...validData.map((d: any) => d[2] || 0), 1) : 1
+  const maxVal = validData.length > 0 ? Math.max(...validData.map((d) => d[2] || 0), 1) : 1
 
   chart.setOption({
     tooltip: {
       position: 'top',
       ...CLINICAL_TOOLTIP_STYLE,
-      formatter: (params: any) => {
-        const d = params.data
+      formatter: (params: { data?: [number, number, number] }) => {
+        const d = params.data || [0, 0, 0]
         return `${escapeHtml(days[d[1]])} ${escapeHtml(hours[d[0]])}<br/>跨院调阅频次: <b>${escapeHtml(d[2])} 次</b>`
       }
     },
@@ -999,15 +1005,15 @@ function renderHeatmapChart(data: [number, number, number][]) {
 }
 
 // 2. 跨机构医疗数据流向拓扑 (Sankey 桑基图：拆分为严格二分 DAG，彻底规避双向流转环路异常)
-function renderSankeyChart(flowList: any[]) {
+function renderSankeyChart(flowList: HospitalFlowItem[]) {
   if (!sankeyChartRef.value) return
   const chart = getOrInitChart(sankeyChartRef.value)
-  const flows = Array.isArray(flowList) ? flowList.filter((f: any) => f && f.source && f.target && f.source !== f.target && f.value > 0) : []
+  const flows = Array.isArray(flowList) ? flowList.filter((f) => f && f.source && f.target && f.source !== f.target && f.value > 0) : []
 
   const SOURCE_SUFFIX = '（调阅方）'
   const TARGET_SUFFIX = '（归属方）'
   const nodeSet = new Set<string>()
-  const bipartiteLinks = flows.map((f: any) => {
+  const bipartiteLinks = flows.map((f) => {
     const src = `${f.source}${SOURCE_SUFFIX}`
     const tgt = `${f.target}${TARGET_SUFFIX}`
     nodeSet.add(src)
@@ -1028,7 +1034,7 @@ function renderSankeyChart(flowList: any[]) {
       trigger: 'item',
       triggerOn: 'mousemove',
       ...CLINICAL_TOOLTIP_STYLE,
-      formatter: (params: any) => {
+      formatter: (params: { dataType?: string; name?: string; data?: { rawSource?: string; rawTarget?: string; source?: string; target?: string; value?: number } }) => {
         if (params.dataType === 'edge') {
           const srcLabel = params.data?.rawSource || params.data?.source
           const tgtLabel = params.data?.rawTarget || params.data?.target
@@ -1058,7 +1064,7 @@ function renderSankeyChart(flowList: any[]) {
 }
 
 // 3. 患者自主知情授权闭环漏斗 (Funnel 漏斗图，严格反映后端真实数据)
-function renderFunnelChart(funnelData: any) {
+function renderFunnelChart(funnelData: AuthFunnelStats) {
   if (!funnelChartRef.value) return
   const chart = getOrInitChart(funnelChartRef.value)
   const f = {

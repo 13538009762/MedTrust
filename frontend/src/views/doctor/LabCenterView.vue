@@ -244,7 +244,7 @@
             <div class="requisition-title-group">
               <span class="requisition-badge">检验/影像执行单</span>
               <span class="requisition-exam-name">{{ currentOrder.exam_item }}</span>
-              <el-tag :type="getExamTagType(currentOrder.exam_item)" size="small" effect="plain" class="ml-2">
+              <el-tag :type="getExamTagType(currentOrder.exam_item || '')" size="small" effect="plain" class="ml-2">
                 {{ isImageItem(currentOrder.exam_item) ? '影像/心电类' : '检验生化/血常规类' }}
               </el-tag>
             </div>
@@ -306,7 +306,7 @@
           </div>
           <div class="template-buttons">
             <el-button
-              v-for="(tpl, idx) in getQuickTemplates(currentOrder.exam_item)"
+              v-for="(tpl, idx) in getQuickTemplates(currentOrder.exam_item || '')"
               :key="idx"
               size="small"
               :type="tpl.btnType"
@@ -440,7 +440,7 @@
             <div><strong>开单医生：</strong>{{ viewOrder.doctor_name }} ({{ viewOrder.department_name }})</div>
             <div><strong>检查项目：</strong>{{ viewOrder.exam_item }}</div>
             <div><strong>就诊类型：</strong>{{ formatEncounterType(viewOrder.encounter_type) }}</div>
-            <div><strong>报告时间：</strong>{{ formatTime(viewOrder.executed_at) }}</div>
+            <div><strong>报告时间：</strong>{{ formatTime(viewOrder.executed_at || undefined) }}</div>
           </div>
           <div v-if="viewOrder.exam_reason" class="sheet-clinical-reason mt-2">
             <strong>送检临床指征：</strong>{{ viewOrder.exam_reason }}
@@ -541,6 +541,13 @@ import { formatLabTechnicianDisplay } from '@/utils/tableDisplayHelpers'
 import { useAuthStore } from '../../stores/auth'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
+import { getApiErrorMessage, isToastAlreadyShown } from '@/utils/apiError'
+import type { MedicalExamOrder } from '@/types'
+
+interface ExamOrderRow extends MedicalExamOrder {
+  patientName?: string
+  patientId?: number
+}
 
 defineOptions({ name: 'LabCenterView' })
 
@@ -551,14 +558,14 @@ const workspaceTabs = useWorkspaceTabsStore()
 const hospitalStore = useHospitalDirectoryStore()
 const LAB_CENTER_ROUTE_KEY = '/doctor/lab-center'
 const isViewActive = ref(true)
-const openedProcessDrafts = new Map<string, { order: any; form: { exam_result: string; exam_conclusion: string; technician_name: string; file_title: string } }>()
-const openedViewSnapshots = new Map<string, any>()
+const openedProcessDrafts = new Map<string, { order: ExamOrderRow; form: { exam_result: string; exam_conclusion: string; technician_name: string; file_title: string } }>()
+const openedViewSnapshots = new Map<string, ExamOrderRow>()
 const justSubmittedOrderId = ref<number | null>(null)
 let unregisterBaseHandler: (() => void) | null = null
 
 const loading = ref(false)
 const initialized = ref(false)
-const orders = ref<any[]>([])
+const orders = ref<ExamOrderRow[]>([])
 const isTechnicianRole = computed(() => auth.user?.role === 'technician')
 const labRoleAlertText = computed(() => {
   const hosp = auth.user?.hospital_name || '本院机构'
@@ -575,7 +582,7 @@ const currentPage = ref(1)
 const pageSize = ref(10)
 
 const processDialogVisible = ref(false)
-const currentOrder = ref<any>(null)
+const currentOrder = ref<ExamOrderRow | null>(null)
 const claimingOrderId = ref<number | null>(null)
 const submitting = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -583,7 +590,7 @@ const selectedFile = ref<File | null>(null)
 const filePreviewUrl = ref('')
 
 const viewDialogVisible = ref(false)
-const viewOrder = ref<any>(null)
+const viewOrder = ref<ExamOrderRow | null>(null)
 const viewTechnicianMeta = computed(() =>
   formatLabTechnicianDisplay(viewOrder.value?.technician_name, viewOrder.value?.technician_hospital_name),
 )
@@ -651,7 +658,7 @@ watch([activeTab, searchKeyword], () => {
   currentPage.value = 1
 })
 
-function formatPatientName(rec?: any): string {
+function formatPatientName(rec?: Partial<ExamOrderRow> | null): string {
   if (!rec) return '未登记患者'
   const name = rec.patient_name || rec.patientName
   if (name && name !== '患者' && !name.startsWith('患者#')) {
@@ -669,19 +676,19 @@ function formatDoctorDisplay(docName?: string): string {
 async function fetchOrders() {
   loading.value = true
   try {
-    const res: any = await listExamOrdersApi()
+    const res = await listExamOrdersApi()
     if (res.code === 200) {
-      const list = res.data || []
-      list.forEach((o: any) => {
+      const list = (res.data || []) as ExamOrderRow[]
+      list.forEach((o) => {
         if (!o.patient_name || o.patient_name === '患者') {
           o.patient_name = formatPatientName(o)
         }
       })
       orders.value = list
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!isErrorToastShown(err)) {
-      ElMessage.error('获取医技检查列表失败: ' + (err.message || '网络错误'))
+      ElMessage.error(`获取医技检查列表失败: ${getApiErrorMessage(err, '网络错误')}`)
     }
   } finally {
     loading.value = false
@@ -738,15 +745,15 @@ function clearSelectedFile() {
   }
 }
 
-async function claimAndOpenOrder(row: any) {
+async function claimAndOpenOrder(row: ExamOrderRow) {
   if (!row?.id || claimingOrderId.value !== null) return
   claimingOrderId.value = row.id
   try {
-    const res: any = await processExamOrderApi(row.id)
+    const res = await processExamOrderApi(row.id)
     if (res?.code === 200) {
       ElMessage.success('已接单并独占锁定检查单，请录入检查结果与报告')
       await fetchOrders()
-      const updated = orders.value.find((o: any) => o.id === row.id) || {
+      const updated = orders.value.find((o) => o.id === row.id) || {
         ...row,
         status: 'PROCESSING',
         technician_id: auth.user?.id,
@@ -757,15 +764,16 @@ async function claimAndOpenOrder(row: any) {
       ElMessage.error(res?.message || '接单失败，请刷新后重试')
       await fetchOrders()
     }
-  } catch (err: any) {
-    const status = err?.response?.status ?? err?.status ?? err?.code
+  } catch (err: unknown) {
+    const errObj = err as { response?: { status?: number }; status?: number; code?: number } | null
+    const status = errObj?.response?.status ?? errObj?.status ?? errObj?.code
     if (status === 409) {
       if (!isErrorToastShown(err)) {
-        ElMessage.warning(err?.response?.data?.message || err?.message || '该检查申请单已被其他医技人员接单处理或已完成，请刷新核查')
+        ElMessage.warning(getApiErrorMessage(err, '该检查申请单已被其他医技人员接单处理或已完成，请刷新核查'))
       }
       await fetchOrders()
     } else if (!isErrorToastShown(err)) {
-      ElMessage.error(err?.response?.data?.message || err?.message || '接单失败，请稍后重试')
+      ElMessage.error(getApiErrorMessage(err, '接单失败，请稍后重试'))
     }
   } finally {
     claimingOrderId.value = null
@@ -781,7 +789,7 @@ function saveCurrentProcessDraft() {
   })
 }
 
-function openProcessDialog(row: any) {
+function openProcessDialog(row: ExamOrderRow) {
   if (currentOrder.value?.id && currentOrder.value.id !== row.id && processDialogVisible.value) {
     saveCurrentProcessDraft()
   }
@@ -837,7 +845,7 @@ function openProcessDialog(row: any) {
   })
 }
 
-async function openViewDialog(row: any) {
+async function openViewDialog(row: ExamOrderRow) {
   const tabId = `lab_view_${row.id}`
   openedViewSnapshots.set(tabId, row)
   if (processDialogVisible.value && currentOrder.value) {
@@ -920,8 +928,9 @@ const ALLOWED_LAB_MIME_TYPES = new Set([
   'application/octet-stream',
 ])
 
-function onFileChange(e: any) {
-  const f: File | undefined = e.target.files?.[0]
+function onFileChange(e: Event) {
+  const input = e.target as HTMLInputElement | null
+  const f: File | undefined = input?.files?.[0]
   revokePreviewUrl()
   if (f) {
     const lowerName = (f.name || '').toLowerCase()
@@ -1122,7 +1131,7 @@ function openImagePreview(url: string, title?: string) {
   imagePreviewVisible.value = true
 }
 
-async function openAttachmentPreview(order: any) {
+async function openAttachmentPreview(order: ExamOrderRow) {
   if (!order?.file_id) return
   if (isImageExt(order.report_file_type || order.report_file_name)) {
     await openImagePreviewFromFile(order.file_id, order.report_file_name || order.exam_item)
@@ -1193,7 +1202,7 @@ async function submitReport() {
       formData.append('file_title', reportForm.value.file_title || '')
     }
 
-    const res: any = await completeExamOrderApi(currentOrder.value.id, formData)
+    const res = await completeExamOrderApi(currentOrder.value.id, formData)
     if (res.code === 200) {
       const submittedId = currentOrder.value.id
       const tabId = `lab_process_${submittedId}`
@@ -1207,9 +1216,9 @@ async function submitReport() {
     } else {
       ElMessage.error(res.message || '提交失败')
     }
-  } catch (err: any) {
-    if (!err?.__toastShown) {
-      ElMessage.error('提交报告异常: ' + (err.message || '网络错误'))
+  } catch (err: unknown) {
+    if (!isToastAlreadyShown(err)) {
+      ElMessage.error(`提交报告异常: ${getApiErrorMessage(err, '网络错误')}`)
     }
   } finally {
     submitting.value = false

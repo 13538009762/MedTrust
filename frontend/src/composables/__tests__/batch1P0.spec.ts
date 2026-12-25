@@ -58,7 +58,9 @@ import { useDoctorRecordList } from '../useDoctorRecordList'
 import { useAuthStore } from '../../stores/auth'
 import { registerEncounterDraftCleanup } from '@/utils/encounterDraftStorage'
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
-import type { MedicalRecordRow } from '@/types/clinical'
+import type { InfectionAlert, MedicalRecordRow } from '@/types/clinical'
+import type { User } from '@/types'
+import type { RouteLocationNormalizedLoaded } from 'vue-router'
 
 describe('Batch 1C Frontend P0 regressions', () => {
   beforeEach(() => {
@@ -79,8 +81,8 @@ describe('Batch 1C Frontend P0 regressions', () => {
   })
 
   it('fillQuickDirectPreset selects cardio preset instead of falling back to infection preset', () => {
-    const directForm = ref({ diagnosis: '', etiology: '', treatment_plan: '' })
-    const finalForm = ref({ diagnosis: '', etiology: '', treatment_plan: '' })
+    const directForm = ref({ diagnosis: '', etiology: '', treatment_plan: '', soap_content: '' })
+    const finalForm = ref({ diagnosis: '', etiology: '', treatment_plan: '', soap_content: '' })
     const genDirect = vi.fn()
     const genFinal = vi.fn()
 
@@ -92,7 +94,7 @@ describe('Batch 1C Frontend P0 regressions', () => {
   })
 
   it('useCrossAIDiagnostic refuses opening when no patient is selected and uses no hardcoded defaults', () => {
-    const route = { query: {} } as any
+    const route = { query: {} } as unknown as RouteLocationNormalizedLoaded
     const results = ref<MedicalRecordRow[]>([])
 
     const { crossAIDiagnosticVisible, crossTargetPatient, openCrossAIDiagnostic } = useCrossAIDiagnostic(route, results)
@@ -111,13 +113,13 @@ describe('Batch 1C Frontend P0 regressions', () => {
     ])
 
     // Without route patient_id and with multiple distinct patients, refuse guessing results[0]
-    const ambiguous = useCrossAIDiagnostic({ query: {} } as any, multiResults)
+    const ambiguous = useCrossAIDiagnostic({ query: {} } as unknown as RouteLocationNormalizedLoaded, multiResults)
     ambiguous.openCrossAIDiagnostic()
     expect(ambiguous.crossAIDiagnosticVisible.value).toBe(false)
     expect(elMessageWarningMock).toHaveBeenCalled()
 
     // With explicit patient_id=20, must match patient 20's gender & age (NOT results[0] patient 10)
-    const exact = useCrossAIDiagnostic({ query: { patient_id: '20' } } as any, multiResults)
+    const exact = useCrossAIDiagnostic({ query: { patient_id: '20' } } as unknown as RouteLocationNormalizedLoaded, multiResults)
     exact.openCrossAIDiagnostic()
     expect(exact.crossAIDiagnosticVisible.value).toBe(true)
     expect(exact.crossTargetPatient.value.id).toBe(20)
@@ -149,15 +151,15 @@ describe('Batch 1C Frontend P0 regressions', () => {
     await p1
 
     expect(previewingRecord.value?.id).toBe(102)
-    expect((previewingRecord.value?.infection_alert as any)?.summary).toBe('PATIENT_B_RISK')
+    expect((previewingRecord.value?.infection_alert as InfectionAlert | undefined)?.summary).toBe('PATIENT_B_RISK')
     expect(recA.infection_alert).toBeUndefined()
     expect(recB.infection_alert).toBeUndefined()
   })
 
   it('auth store strips plaintext medical_key on setUser and clears scoped drafts on clearAuth', () => {
     const auth = useAuthStore()
-    auth.setUser({ id: 7, username: 'pat', role: 'patient', real_name: '患者', has_medical_key: true, medical_key: '123456' } as any)
-    expect((auth.user as any).medical_key).toBeUndefined()
+    auth.setUser({ id: 7, username: 'pat', role: 'patient', real_name: '患者', has_medical_key: true, medical_key: '123456' } as unknown as User)
+    expect((auth.user as Partial<User> | null)?.medical_key).toBeUndefined()
     expect(sessionStorage.getItem('medtrust_user')).not.toContain('123456')
 
     sessionStorage.setItem('medtrust_encounter_draft', '{"a":1}')
@@ -211,7 +213,7 @@ describe('Batch 1C Frontend P0 regressions', () => {
 
   it('DOC-13: useDoctorRecordList scopes queries to auth hospital_id and paginates until exhausted', async () => {
     const auth = useAuthStore()
-    auth.setUser({ id: 2, username: 'doc_wang', role: 'doctor', real_name: '王医生', hospital_id: 2 } as any)
+    auth.setUser({ id: 2, username: 'doc_wang', role: 'doctor', real_name: '王医生', hospital_id: 2 } as unknown as User)
 
     const page1 = Array.from({ length: 100 }, (_, i) => ({
       id: i + 1,

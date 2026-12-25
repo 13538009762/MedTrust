@@ -29,8 +29,10 @@
 </template>
 
 <script setup lang="ts">
+import type { DiagnosticAssistResult } from '@/types/clinical'
+
 defineProps<{
-  result: any
+  result: DiagnosticAssistResult
 }>()
 </script>
 

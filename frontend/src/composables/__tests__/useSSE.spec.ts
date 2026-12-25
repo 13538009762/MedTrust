@@ -26,21 +26,21 @@ class MockEventSource {
   url: string
   readyState = MockEventSource.CONNECTING
   closeCalled = 0
-  listeners = new Map<string, Array<(e?: any) => void>>()
-  onerror: ((e?: any) => void) | null = null
+  listeners = new Map<string, Array<(e?: { data?: string }) => void>>()
+  onerror: ((e?: Event) => void) | null = null
 
   constructor(url: string) {
     this.url = url
     MockEventSource.instances.push(this)
   }
 
-  addEventListener(type: string, cb: (e?: any) => void) {
+  addEventListener(type: string, cb: (e?: { data?: string }) => void) {
     const arr = this.listeners.get(type) ?? []
     arr.push(cb)
     this.listeners.set(type, arr)
   }
 
-  emit(type: string, payload?: any) {
+  emit(type: string, payload?: { data?: string }) {
     if (type === 'connected') {
       this.readyState = MockEventSource.OPEN
     }
@@ -130,8 +130,8 @@ describe('useSSE singleton lifecycle across child route disposal', () => {
       sse = useSSE()
     })
 
-    let resolveTicket1!: (v: any) => void
-    let resolveTicket2!: (v: any) => void
+    let resolveTicket1!: (v: { code: number; data: { ticket: string } }) => void
+    let resolveTicket2!: (v: { code: number; data: { ticket: string } }) => void
     createSSETicketApiMock
       .mockImplementationOnce(() => new Promise((r) => { resolveTicket1 = r }))
       .mockImplementationOnce(() => new Promise((r) => { resolveTicket2 = r }))

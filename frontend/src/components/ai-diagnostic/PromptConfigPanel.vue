@@ -48,9 +48,10 @@ ai:
 
 <script setup lang="ts">
 import { CopyDocument } from '@element-plus/icons-vue'
+import type { DiagnosticAssistResult } from '@/types/clinical'
 
 defineProps<{
-  result: any
+  result: DiagnosticAssistResult
 }>()
 
 defineEmits<{
