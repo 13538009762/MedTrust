@@ -1,0 +1,250 @@
+[
+  {
+    "name": "html_escaping_crlf_chinese_and_unsorted_files",
+    "record": {
+      "record_no": " REC-GOLDEN-01 ",
+      "patient_id": 10,
+      "doctor_id": 2,
+      "hospital_id": 1,
+      "data_type": "EMR",
+      "title": "测试\r\n标题<A&B>",
+      "encounter_type": "OUTPATIENT",
+      "department_name": "心内科",
+      "onset_time": "2025-05-01",
+      "duration": "1周",
+      "symptoms": "胸闷\r\n气促",
+      "etiology": "劳累 & 熬夜",
+      "treatment_plan": "每日<5g & 监测>正常",
+      "diagnosis": "待查",
+      "chief_complaint": "主诉",
+      "present_illness": "现病史\r\n持续加重",
+      "vital_signs": "BP 120/80",
+      "initial_diagnosis": "初诊",
+      "diagnostic_basis": "依据",
+      "need_exam": true,
+      "exam_items": "ECG",
+      "exam_reason": "排查",
+      "exam_result": "正常",
+      "exam_doctor": "王技师",
+      "exam_time": "2025-05-01 10:00",
+      "created_at": "2025-05-01T09:00:00Z"
+    },
+    "primary_file_hash": " fh_main_01 ",
+    "files": [
+      {
+        "file_hash": " h2 ",
+        "ipfs_cid": "Qm2",
+        "file_name": "b.pdf"
+      },
+      {
+        "file_hash": "h1",
+        "ipfs_cid": " Qm1 ",
+        "file_name": "a.pdf"
+      }
+    ],
+    "expected_hash": "8b242198c4ed75aede40d40cbe4c5f1c2f763fb0b85a2f765480cb787514543f"
+  },
+  {
+    "name": "timezone_offset_plus_0800_to_utc",
+    "record": {
+      "record_no": "ENC20260501TZ08",
+      "patient_id": 42,
+      "doctor_id": 7,
+      "hospital_id": 3,
+      "data_type": "LAB",
+      "title": "血常规检验单",
+      "encounter_type": "EMERGENCY",
+      "department_name": "急诊科",
+      "onset_time": "2026-05-01 16:00",
+      "duration": "2小时",
+      "symptoms": "高热寒战",
+      "etiology": "疑似感染",
+      "treatment_plan": "留观复查",
+      "diagnosis": "发热待查",
+      "chief_complaint": "发热2小时",
+      "present_illness": "体温39.2℃",
+      "vital_signs": "T 39.2C | HR 108",
+      "initial_diagnosis": "发热待查",
+      "diagnostic_basis": "血象升高",
+      "need_exam": true,
+      "exam_items": "CBC",
+      "exam_reason": "感染筛查",
+      "exam_result": "WBC 14.2",
+      "exam_doctor": "林技师",
+      "exam_time": "2026-05-01 17:10",
+      "created_at": "2026-05-01T17:30:45+08:00"
+    },
+    "primary_file_hash": "abc123def456",
+    "files": [
+      {
+        "file_hash": "abc123def456",
+        "ipfs_cid": "QmLab01",
+        "file_name": "cbc.pdf"
+      }
+    ],
+    "expected_hash": "e2c140bf882328db90ede26a63b676c7d84d4fd771487ac88576c5f154e7b563"
+  },
+  {
+    "name": "timezone_offset_minus_0400_with_subseconds",
+    "record": {
+      "record_no": "REC20261015NEG04",
+      "patient_id": 99,
+      "doctor_id": 12,
+      "hospital_id": 5,
+      "data_type": "IMAGING",
+      "title": "胸部CT报告",
+      "encounter_type": "INPATIENT",
+      "department_name": "呼吸科",
+      "onset_time": "2026-10-14",
+      "duration": "3天",
+      "symptoms": "咳嗽咳痰",
+      "etiology": "受凉",
+      "treatment_plan": "随访观察",
+      "diagnosis": "肺部结节待排",
+      "chief_complaint": "咳嗽3天",
+      "present_illness": "偶有低热",
+      "vital_signs": "SpO2 98%",
+      "initial_diagnosis": "呼吸道感染",
+      "diagnostic_basis": "CT影像",
+      "need_exam": false,
+      "exam_items": "",
+      "exam_reason": "",
+      "exam_result": "",
+      "exam_doctor": "",
+      "exam_time": "",
+      "created_at": "2026-10-15T04:15:20.987654-04:00"
+    },
+    "primary_file_hash": "img_hash_789",
+    "files": [],
+    "expected_hash": "9f004a9ba7ec26d675d11e99180aa30cd36a7944fe30eb4faaaa71a90f5832a9"
+  },
+  {
+    "name": "empty_attachments_and_empty_created_at",
+    "record": {
+      "record_no": "REC-MIN-00",
+      "patient_id": 0,
+      "doctor_id": 0,
+      "hospital_id": 0,
+      "data_type": "",
+      "title": "",
+      "encounter_type": "",
+      "department_name": "",
+      "onset_time": "",
+      "duration": "",
+      "symptoms": "",
+      "etiology": "",
+      "treatment_plan": "",
+      "diagnosis": "",
+      "chief_complaint": "",
+      "present_illness": "",
+      "vital_signs": "",
+      "initial_diagnosis": "",
+      "diagnostic_basis": "",
+      "need_exam": false,
+      "exam_items": "",
+      "exam_reason": "",
+      "exam_result": "",
+      "exam_doctor": "",
+      "exam_time": "",
+      "created_at": ""
+    },
+    "primary_file_hash": "",
+    "files": [],
+    "expected_hash": "11cc6ac8023dd84cfacfac37817cb09955bdfaa046b16edb8e135fa54ae16fce"
+  },
+  {
+    "name": "unicode_line_separators_and_quotes",
+    "record": {
+      "record_no": "REC-UNI-05",
+      "patient_id": 1,
+      "doctor_id": 2,
+      "hospital_id": 3,
+      "data_type": "EMR",
+      "title": "特殊字符\"引号\"与\\反斜杠",
+      "encounter_type": "OUTPATIENT",
+      "department_name": "神经内科",
+      "onset_time": "2026-01-01",
+      "duration": "1天",
+      "symptoms": "线分隔 段落分隔 换行\r\n结束\n再行",
+      "etiology": "<script>&\"test\"</script>",
+      "treatment_plan": "观察指标 >= 5 && <= 10",
+      "diagnosis": "待核验",
+      "chief_complaint": "主诉含\"引号\"",
+      "present_illness": "无",
+      "vital_signs": "正常",
+      "initial_diagnosis": "无",
+      "diagnostic_basis": "无",
+      "need_exam": false,
+      "exam_items": "",
+      "exam_reason": "",
+      "exam_result": "",
+      "exam_doctor": "",
+      "exam_time": "",
+      "created_at": "2026-01-01T00:00:00Z"
+    },
+    "primary_file_hash": "uni_hash",
+    "files": [
+      {
+        "file_hash": "fh_uni",
+        "ipfs_cid": "QmUni",
+        "file_name": "a<b&c>.pdf"
+      }
+    ],
+    "expected_hash": "2e95350a6877a523a71938b87d175a799dc4d80104ea8d79d594d24e27bd2159"
+  },
+  {
+    "name": "multi_attachment_lexicographic_tie_break",
+    "record": {
+      "record_no": "REC-SORT-06",
+      "patient_id": 88,
+      "doctor_id": 11,
+      "hospital_id": 2,
+      "data_type": "EMR",
+      "title": "多附件排序一致性",
+      "encounter_type": "OUTPATIENT",
+      "department_name": "骨科",
+      "onset_time": "2026-08-08",
+      "duration": "5天",
+      "symptoms": "关节痛",
+      "etiology": "运动损伤",
+      "treatment_plan": "制动休息",
+      "diagnosis": "软组织挫伤",
+      "chief_complaint": "右膝疼痛",
+      "present_illness": "活动受限",
+      "vital_signs": "T 36.5C",
+      "initial_diagnosis": "挫伤",
+      "diagnostic_basis": "查体",
+      "need_exam": true,
+      "exam_items": "MRI",
+      "exam_reason": "排除韧带损伤",
+      "exam_result": "未见断裂",
+      "exam_doctor": "赵技师",
+      "exam_time": "2026-08-08 14:00",
+      "created_at": "2026-08-08T06:00:00Z"
+    },
+    "primary_file_hash": "same_hash",
+    "files": [
+      {
+        "file_hash": "same_hash",
+        "ipfs_cid": "QmB",
+        "file_name": "z.pdf"
+      },
+      {
+        "file_hash": "same_hash",
+        "ipfs_cid": "QmA",
+        "file_name": "b.jpg"
+      },
+      {
+        "file_hash": "same_hash",
+        "ipfs_cid": "QmA",
+        "file_name": "a.jpg"
+      },
+      {
+        "file_hash": "aaa_hash",
+        "ipfs_cid": "QmZ",
+        "file_name": "first.pdf"
+      }
+    ],
+    "expected_hash": "251a95c58e2357e60ec15de88ff465a4f6679c5df56229d8a4495e608b98ab5f"
+  }
+]

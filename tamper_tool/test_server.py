@@ -349,6 +349,29 @@ class TestTamperServerSecurity(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 tamper_cli.do_rollback(8)
 
+    def test_compute_hash_v2_matches_cross_language_golden_vectors(self):
+        import datetime as dt
+        from pathlib import Path
+
+        vec_path = Path(__file__).resolve().parent.parent / "tests" / "golden" / "record_hash_v2_vectors.json"
+        vectors = json.loads(vec_path.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(vectors), 5)
+
+        for vec in vectors:
+            with self.subTest(vector=vec["name"]):
+                got = server.compute_hash_v2(vec["record"], vec["primary_file_hash"], vec["files"])
+                self.assertEqual(got, vec["expected_hash"])
+
+                created_raw = vec["record"].get("created_at") or ""
+                if created_raw:
+                    rec_dt = dict(vec["record"])
+                    iso = created_raw[:-1] + "+00:00" if created_raw.endswith("Z") else created_raw
+                    rec_dt["created_at"] = dt.datetime.fromisoformat(iso)
+                    self.assertEqual(
+                        server.compute_hash_v2(rec_dt, vec["primary_file_hash"], vec["files"]),
+                        vec["expected_hash"],
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
