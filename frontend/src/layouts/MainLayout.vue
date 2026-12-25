@@ -592,7 +592,7 @@ import { Expand, Fold, SwitchButton, HomeFilled, Bell, ArrowDown, Close, CircleC
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore, onAuthCleared } from '../stores/auth'
 import { useWorkspaceTabsStore, normalizeWorkspaceRouteKey, type ClinicalSubTab } from '../stores/workspaceTabs'
-import { formatNotificationTime } from '../utils/userProfileUtils'
+import { formatNotificationTime, getRoleTagType } from '../utils/userProfileUtils'
 import { getBlockchainStatusApi, getMeApi, listPendingAccessRequestsApi, listNotificationsApi } from '../api'
 import { useSSE, type SSENotifyEvent } from '../composables/useSSE'
 import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
@@ -1288,15 +1288,6 @@ watch(() => auth.user?.must_change_pwd, (mustChange, prevMustChange) => {
     connectSSE(auth.token)
   }
 })
-
-function getRoleTagType(role?: string) {
-  if (role === 'doctor') return 'primary'
-  if (role === 'technician') return 'info'
-  if (role === 'patient') return 'success'
-  if (role === 'supervisor') return 'warning'
-  if (role === 'admin') return 'danger'
-  return 'info'
-}
 
 function getRoleName(role?: string) {
   if (role === 'doctor') return '执业医生'

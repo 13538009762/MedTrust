@@ -1,9 +1,6 @@
 package middleware
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -12,37 +9,18 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"medtrust-backend/config"
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/authjwt"
 	"medtrust-backend/repository"
 )
 
-// TicketPayload 一次性接入票据序列化载荷（JSON 结构化存储，杜绝分隔符注入，含签发时间戳与会话黑名单键支持改密/登出即时吊销）
-type TicketPayload struct {
-	UserID       uint64 `json:"user_id"`
-	UserNo       string `json:"user_no"`
-	Role         string `json:"role"`
-	Username     string `json:"username"`
-	HospitalID   uint64 `json:"hospital_id"`
-	DepartmentID uint64 `json:"department_id"`
-	IssuedAtNano int64  `json:"iat_ns,omitempty"`
-	TokenKey     string `json:"token_key,omitempty"`
-}
+// TicketPayload 一次性接入票据序列化载荷（类型别名指向纯包 pkg/authjwt，保持向后兼容）
+type TicketPayload = authjwt.TicketPayload
 
-// BlacklistKeyForToken 生成抗 Base64URL 签名延展性的规范 JWT 黑名单键。
-// 优先采用 jti；兼容无 jti 存量令牌时使用 header.payload 的 SHA-256 摘要，杜绝改写签名末位未用比特绕过登出黑名单。
+// BlacklistKeyForToken 生成抗 Base64URL 签名延展性的规范 JWT 黑名单键（委托至 pkg/authjwt）
 func BlacklistKeyForToken(tokenStr string, claims *CustomClaims) string {
-	if claims != nil && strings.TrimSpace(claims.ID) != "" {
-		return "jti:" + strings.TrimSpace(claims.ID)
-	}
-	parts := strings.Split(tokenStr, ".")
-	if len(parts) == 3 && parts[0] != "" && parts[1] != "" {
-		sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-		return "sigin:" + hex.EncodeToString(sum[:])
-	}
-	sum := sha256.Sum256([]byte(tokenStr))
-	return "raw:" + hex.EncodeToString(sum[:])
+	return authjwt.BlacklistKeyForToken(tokenStr, claims)
 }
 
 var (
@@ -65,12 +43,12 @@ func isUserDisabled(userID uint64) bool {
 	}
 	status, ok := repository.GetUserStatus(userID)
 	if !ok && repository.DB != nil {
-		var u model.User
-		if err := repository.DB.Select("id, status").First(&u, userID).Error; err != nil {
+		st, err := repository.DefaultUserRepository.FindUserStatusByID(userID)
+		if err != nil {
 			// 安全兜底（Fail-Closed）：用户不存在或数据库查询异常时拒绝放行
 			return true
 		}
-		status = u.Status
+		status = st
 		repository.CacheUserStatus(userID, status, 60*time.Second)
 	}
 	return status == "DISABLED"
@@ -84,13 +62,13 @@ func isMustChangePassword(userID uint64, claimFlag bool) bool {
 		return mustChange
 	}
 	if repository.DB != nil {
-		var u model.User
-		if err := repository.DB.Select("id, must_change_pwd").First(&u, userID).Error; err != nil {
+		mustChange, err := repository.DefaultUserRepository.FindMustChangePwdByID(userID)
+		if err != nil {
 			// 安全兜底（Fail-Closed）：查询失败时保守按需改密受限处理
 			return true
 		}
-		repository.CacheUserMustChangePwd(userID, u.MustChangePwd, 60*time.Second)
-		return u.MustChangePwd
+		repository.CacheUserMustChangePwd(userID, mustChange, 60*time.Second)
+		return mustChange
 	}
 	return claimFlag
 }
@@ -112,17 +90,8 @@ func isPasswordChangeAllowedEndpoint(method, path string) bool {
 	return false
 }
 
-type CustomClaims struct {
-	UserID        uint64 `json:"user_id"`
-	UserNo        string `json:"user_no"`
-	Username      string `json:"username"`
-	Role          string `json:"role"`
-	HospitalID    uint64 `json:"hospital_id"`
-	DepartmentID  uint64 `json:"department_id"`
-	MustChangePwd bool   `json:"must_change_pwd,omitempty"`
-	IssuedAtNano  int64  `json:"iat_ns,omitempty"`
-	jwt.RegisteredClaims
-}
+// CustomClaims 类型别名指向纯包 pkg/authjwt，保持向后兼容
+type CustomClaims = authjwt.CustomClaims
 
 func isIssuedAtRevokedByPasswordChange(userID uint64, issuedAtNs int64) bool {
 	if userID == 0 {
@@ -130,12 +99,12 @@ func isIssuedAtRevokedByPasswordChange(userID uint64, issuedAtNs int64) bool {
 	}
 	pwdChangedNs, ok := repository.GetPasswordChangedAtNs(userID)
 	if !ok && repository.DB != nil {
-		var u model.User
-		if err := repository.DB.Select("id, password_changed_at_ns").First(&u, userID).Error; err != nil {
+		ns, err := repository.DefaultUserRepository.FindPasswordChangedAtNsByID(userID)
+		if err != nil {
 			// 安全兜底（Fail-Closed）：用户已注销或数据库核验异常时视为凭证失效
 			return true
 		}
-		pwdChangedNs = u.PasswordChangedAtNs
+		pwdChangedNs = ns
 		repository.CachePasswordChangedAtNs(userID, pwdChangedNs, 60*time.Second)
 	}
 	if pwdChangedNs <= 0 {
@@ -156,38 +125,19 @@ func isTokenRevokedByPasswordChange(userID uint64, claims *CustomClaims) bool {
 }
 
 func GenerateToken(u *model.User) (string, error) {
-	now := time.Now()
-	iatNs := now.UnixNano()
-	if u != nil && u.PasswordChangedAtNs > iatNs {
-		iatNs = u.PasswordChangedAtNs
+	if u == nil {
+		return authjwt.GenerateToken(authjwt.TokenSubject{}, config.AppConfig.Server.JWTSecret, config.AppConfig.Server.JWTExpireHours)
 	}
-	jtiBytes := make([]byte, 16)
-	_, _ = rand.Read(jtiBytes)
-	jti := hex.EncodeToString(jtiBytes)
-
-	expireHours := config.AppConfig.Server.JWTExpireHours
-	if expireHours <= 0 {
-		expireHours = 24
-	}
-	expire := now.Add(time.Duration(expireHours) * time.Hour)
-	claims := CustomClaims{
-		UserID:        u.ID,
-		UserNo:        u.UserNo,
-		Username:      u.Username,
-		Role:          u.Role,
-		HospitalID:    u.HospitalID,
-		DepartmentID:  u.DepartmentID,
-		MustChangePwd: u.MustChangePwd,
-		IssuedAtNano:  iatNs,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ID:        jti,
-			ExpiresAt: jwt.NewNumericDate(expire),
-			IssuedAt:  jwt.NewNumericDate(now),
-			Subject:   u.Username,
-		},
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString([]byte(config.AppConfig.Server.JWTSecret))
+	return authjwt.GenerateToken(authjwt.TokenSubject{
+		UserID:              u.ID,
+		UserNo:              u.UserNo,
+		Username:            u.Username,
+		Role:                u.Role,
+		HospitalID:          u.HospitalID,
+		DepartmentID:        u.DepartmentID,
+		MustChangePwd:       u.MustChangePwd,
+		PasswordChangedAtNs: u.PasswordChangedAtNs,
+	}, config.AppConfig.Server.JWTSecret, config.AppConfig.Server.JWTExpireHours)
 }
 
 func JWTAuthMiddleware() gin.HandlerFunc {
@@ -300,16 +250,9 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// 先启用 jwt.WithStrictDecoding() 严格校验 Base64URL 与签名，阻断未用填充位改写及换行注入绕过黑名单
-		claims := &CustomClaims{}
-		token, err := jwt.ParseWithClaims(tokenStr, claims, func(token *jwt.Token) (interface{}, error) {
-			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-				return nil, jwt.ErrSignatureInvalid
-			}
-			return []byte(config.AppConfig.Server.JWTSecret), nil
-		}, jwt.WithStrictDecoding())
-
-		if err != nil || !token.Valid {
+		// 先启用严格 Base64URL 解码与 HMAC 签名校验，阻断未用填充位改写及换行注入绕过黑名单
+		claims, err := authjwt.ParseToken(tokenStr, config.AppConfig.Server.JWTSecret)
+		if err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, model.Response{
 				Code:    401,
 				Message: "无效或已过期的身份令牌",

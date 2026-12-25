@@ -16,7 +16,7 @@
         <pre class="code-block font-mono">
 # 推荐：项目根目录 .env
 AI_API_URL=https://api.deepseek.com
-AI_API_KEY=<your-api-key>              # 亦支持 DEEPSEEK_API_KEY
+AI_API_KEY=&lt;your-api-key&gt;              # 亦支持 DEEPSEEK_API_KEY
 AI_MODEL=deepseek-flash                # 官方模型：deepseek-flash 或 deepseek-v4-pro
 AI_THINKING=enabled                    # 思考模式开关：enabled / disabled
 AI_REASONING_EFFORT=high               # 思考强度：none / low / high / max

@@ -785,7 +785,8 @@ import type { OffboardingWorkloadSummary } from '@/types'
 import { useAuthStore } from '../../stores/auth'
 import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
 import { validatePasswordStrength, isErrorToastShown, extractApiErrorMessage } from '@/utils/passwordPolicy'
-import { copyTextToClipboard } from '@/utils/hashFormatters'
+import { copyTextToClipboard } from '@/utils/clipboardToast'
+import { getRoleTagType as getRoleTag, maskIdCardNumber } from '@/utils/userProfileUtils'
 
 const auth = useAuthStore()
 const hospitalStore = useHospitalDirectoryStore()
@@ -894,10 +895,7 @@ function maskPhone(phone?: string) {
 }
 
 function maskIdCard(id?: string) {
-  if (!id) return '-'
-  const s = String(id).trim()
-  if (s.length < 10) return s
-  return `${s.slice(0, 6)}********${s.slice(-4)}`
+  return maskIdCardNumber(id) || '-'
 }
 
 async function loadDictData() {
@@ -1007,14 +1005,6 @@ function formatRoleLabel(role: string) {
   if (role === 'supervisor') return '监管审计员'
   if (role === 'admin') return '系统管理员'
   return role
-}
-
-function getRoleTag(role: string) {
-  if (role === 'doctor') return 'primary'
-  if (role === 'technician') return 'info'
-  if (role === 'patient') return 'success'
-  if (role === 'supervisor') return 'warning'
-  return 'danger'
 }
 
 function formatTime(t?: string) {

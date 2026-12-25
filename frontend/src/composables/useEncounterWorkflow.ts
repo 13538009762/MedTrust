@@ -10,6 +10,10 @@ import { createInitialEncounterApi, completeEncounterFinalApi, getPatientInfecti
 import { usePatientTimeline } from './usePatientTimeline'
 import { formatEncounterType } from '../utils/recordFormatters'
 import { useAuthStore } from '../stores/auth'
+import {
+  ENCOUNTER_DRAFT_PREFIX,
+  getEncounterDraftStorageKey,
+} from '../utils/encounterDraftStorage'
 import type {
   PatientOption,
   InfectionAlert,
@@ -20,7 +24,6 @@ import type {
   MedicalRecordRow,
 } from '../types/clinical'
 
-const DRAFT_STORAGE_PREFIX = 'medtrust_encounter_draft'
 const DRAFT_TTL_MS = 30 * 60 * 1000 // 草稿 30 分钟后自动过期，避免陈旧临床数据回填
 
 export interface EncounterWorkflowCallbacks {
@@ -40,8 +43,7 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
   let finalRiskSeq = 0
 
   function getDraftStorageKey(): string {
-    const uid = auth.user?.id
-    return uid ? `${DRAFT_STORAGE_PREFIX}_${uid}` : DRAFT_STORAGE_PREFIX
+    return getEncounterDraftStorageKey(auth.user?.id)
   }
 
   // ── 草稿状态 ──
@@ -111,7 +113,7 @@ export function useEncounterWorkflow(callbacks: EncounterWorkflowCallbacks) {
 
   function clearEncounterDraft() {
     sessionStorage.removeItem(getDraftStorageKey())
-    sessionStorage.removeItem(DRAFT_STORAGE_PREFIX)
+    sessionStorage.removeItem(ENCOUNTER_DRAFT_PREFIX)
     draftPatientName.value = ''
     hasSavedDraft.value = false
   }

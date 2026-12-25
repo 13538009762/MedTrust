@@ -13,8 +13,9 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
-	"medtrust-backend/middleware"
+	"medtrust-backend/config"
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/authjwt"
 	"medtrust-backend/pkg/security"
 	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
@@ -299,7 +300,16 @@ func (s *AuthService) LoginWithContext(username, password, clientIP, userAgent s
 	user.HasMedicalKey = (user.MedicalKeyHash != "" || user.MedicalKey != "")
 	user.MedicalKey = "" // 严格屏蔽明文输出，与 GetProfile 保持完全对称
 
-	token, err := middleware.GenerateToken(user)
+	token, err := authjwt.GenerateToken(authjwt.TokenSubject{
+		UserID:              user.ID,
+		UserNo:              user.UserNo,
+		Username:            user.Username,
+		Role:                user.Role,
+		HospitalID:          user.HospitalID,
+		DepartmentID:        user.DepartmentID,
+		MustChangePwd:       user.MustChangePwd,
+		PasswordChangedAtNs: user.PasswordChangedAtNs,
+	}, config.AppConfig.Server.JWTSecret, config.AppConfig.Server.JWTExpireHours)
 	if err != nil {
 		return "", nil, err
 	}

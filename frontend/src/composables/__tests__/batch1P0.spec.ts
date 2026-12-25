@@ -56,6 +56,7 @@ import { useDoctorRecordActions } from '../useDoctorRecordActions'
 import { useRecordFileActions } from '../useRecordFileActions'
 import { useDoctorRecordList } from '../useDoctorRecordList'
 import { useAuthStore } from '../../stores/auth'
+import { registerEncounterDraftCleanup } from '@/utils/encounterDraftStorage'
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
 import type { MedicalRecordRow } from '@/types/clinical'
 
@@ -63,6 +64,7 @@ describe('Batch 1C Frontend P0 regressions', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setActivePinia(createPinia())
+    registerEncounterDraftCleanup()
     const store = new Map<string, string>()
     vi.stubGlobal('sessionStorage', {
       get length() {

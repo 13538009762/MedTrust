@@ -1,15 +1,7 @@
 // 病历篡改高危预警阻断提示（全局统一复用，禁止内联样式与 Emoji）
 import { ElNotification, ElMessageBox } from 'element-plus'
+import { escapeHtml } from '@/utils/medicalReportParser'
 import type { MedicalRecordRow } from '@/types/clinical'
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
 
 export function useTamperWarning() {
   function promptTamperedRecordWarning(record: MedicalRecordRow) {

@@ -22,7 +22,31 @@ export interface PatientOption {
   infection_alert?: InfectionAlert | null
 }
 
-import type { InfectionRiskAlert, InfectionDisease } from '../utils/infectionGuard'
+export interface InfectionDisease {
+  name: string
+  category: string
+  persistence: string
+  threat_to_doctor: string
+  transmission: string
+  risk_level: 'CRITICAL' | 'HIGH' | 'MEDIUM_HIGH' | 'SAFE'
+  matched_keyword: string
+  record_no?: string
+  hospital_name?: string
+  record_date?: string
+}
+
+export interface InfectionRiskAlert {
+  has_risk: boolean
+  risk_level: 'CRITICAL' | 'HIGH' | 'MEDIUM_HIGH' | 'DEIDENTIFIED' | 'SAFE'
+  summary: string
+  diseases: InfectionDisease[]
+  precautions: string[]
+  protection_gear: string[]
+  emergency_steps: string[]
+  detected_from?: string[]
+  precaution_level?: string
+  banner_text?: string
+}
 
 /** 跨机构传染病职业暴露预警 (getPatientInfectionRisksApi 返回)
  *  兼容服务端 DEIDENTIFIED 脱敏模式下的 null 明细数组，保证可直接传给 InfectionSafetyAlert */

@@ -669,10 +669,10 @@ const bpBadge = computed(() => evaluateBloodPressure(props.vitals.blood_pressure
 const hrBadge = computed(() => evaluateHeartRate(props.vitals.heart_rate))
 const spo2Badge = computed(() => evaluateSpo2(props.vitals.spo2))
 
+import { maskIDCard } from '@/utils/recordFormatters'
 function idCard(v?: string): boolean { return !!v && v.length >= 8 }
 function maskID(idCard?: string): string {
-  if (!idCard || idCard.length < 8) return '已脱敏保护'
-  return idCard.substring(0, 6) + '********' + idCard.substring(idCard.length - 4)
+  return maskIDCard(idCard)
 }
 </script>
 

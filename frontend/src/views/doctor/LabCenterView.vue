@@ -536,6 +536,7 @@ import { listExamOrdersApi, processExamOrderApi, completeExamOrderApi } from '..
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
 import { formatTime } from '@/utils/recordFormatters'
+import { useViewportMetrics } from '@/composables/useViewportMetrics'
 import { formatLabTechnicianDisplay } from '@/utils/tableDisplayHelpers'
 import { useAuthStore } from '../../stores/auth'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
@@ -543,11 +544,7 @@ import { useHospitalDirectoryStore } from '@/stores/hospitalDirectory'
 
 defineOptions({ name: 'LabCenterView' })
 
-const windowWidth = ref(window.innerWidth)
-function handleResize() {
-  windowWidth.value = window.innerWidth
-}
-const isWideScreen = computed(() => windowWidth.value >= 1024)
+const { isWideScreen } = useViewportMetrics({ wideBreakpoint: 1024 })
 
 const auth = useAuthStore()
 const workspaceTabs = useWorkspaceTabsStore()
@@ -1233,8 +1230,6 @@ watch([processDialogVisible, viewDialogVisible], ([procOpen, viewOpen], [prevPro
 })
 
 onMounted(() => {
-  handleResize()
-  window.addEventListener('resize', handleResize)
   unregisterBaseHandler = workspaceTabs.registerBaseListHandler(LAB_CENTER_ROUTE_KEY, () => {
     if (processDialogVisible.value && currentOrder.value) {
       saveCurrentProcessDraft()
@@ -1265,7 +1260,6 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
-  window.removeEventListener('resize', handleResize)
   unregisterBaseHandler?.()
   unregisterBaseHandler = null
   workspaceTabs.clearRouteSubTabs(LAB_CENTER_ROUTE_KEY)

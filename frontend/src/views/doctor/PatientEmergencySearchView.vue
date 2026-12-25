@@ -1221,11 +1221,7 @@ import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivate
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
-const windowWidth = ref(window.innerWidth)
-function handleResize() {
-  windowWidth.value = window.innerWidth
-}
-const isWideScreen = computed(() => windowWidth.value >= 1200)
+const { isWideScreen } = useViewportMetrics({ wideBreakpoint: 1200 })
 
 import {
   Search,
@@ -1289,8 +1285,11 @@ import EmergencyProfileEditDialog from '../../components/EmergencyProfileEditDia
 import type { UpdateEmergencyProfileReq } from '@/types'
 import axios from 'axios'
 import { evaluateVitalSummaryTags } from '@/utils/vitalSignsEvaluator'
-import { copyTextToClipboard } from '@/utils/hashFormatters'
+import { copyTextToClipboard } from '@/utils/clipboardToast'
+import { useViewportMetrics } from '@/composables/useViewportMetrics'
+import { maskIdCardNumber } from '@/utils/userProfileUtils'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
+import { getEncounterDraftStorageKey, readRawEncounterDraft } from '@/utils/encounterDraftStorage'
 
 defineOptions({ name: 'PatientEmergencySearchView' })
 
@@ -1332,8 +1331,7 @@ const infectionViewModel = computed(() =>
 )
 
 function maskIdCard(id?: string) {
-  if (!id || id.length < 8) return id || '未登记'
-  return `${id.slice(0, 6)}********${id.slice(-4)}`
+  return maskIdCardNumber(id) || '未登记'
 }
 
 function confirmCandidatePatient(patient: any) {
@@ -1948,9 +1946,7 @@ function persistEmergencyAdoptedAiToDraft(patch: {
   treatment?: string
 }) {
   try {
-    const uid = auth.user?.id
-    const scopedKey = uid ? `medtrust_encounter_draft_${uid}` : 'medtrust_encounter_draft'
-    const raw = sessionStorage.getItem(scopedKey) || sessionStorage.getItem('medtrust_encounter_draft')
+    const raw = readRawEncounterDraft(auth.user?.id)
     if (!raw || !selectedPatient.value?.id) return false
     const draft = JSON.parse(raw) as Record<string, any>
     if (!draft || draft.selectedPatientInfo?.id !== selectedPatient.value.id) return false
@@ -1974,7 +1970,7 @@ function persistEmergencyAdoptedAiToDraft(patch: {
       draft.directForm.treatment_plan = cur && !cur.includes(patch.treatment) ? `${cur}\n${patch.treatment}` : (cur || patch.treatment)
     }
     draft.timestamp = Date.now()
-    sessionStorage.setItem(scopedKey, JSON.stringify(draft))
+    sessionStorage.setItem(getEncounterDraftStorageKey(auth.user?.id), JSON.stringify(draft))
     return true
   } catch {
     return false
@@ -2037,8 +2033,6 @@ async function submitEmergencyAccess() {
 }
 
 onMounted(() => {
-  handleResize()
-  window.addEventListener('resize', handleResize)
   unregisterBaseHandler = workspaceTabs.registerBaseListHandler(PATIENT_SEARCH_ROUTE_KEY, () => {
     currentView.value = 'SEARCH'
   })
@@ -2100,7 +2094,6 @@ onUnmounted(() => {
   unregisterBaseHandler = null
   workspaceTabs.clearRouteSubTabs(PATIENT_SEARCH_ROUTE_KEY)
   openedRecordSnapshots.clear()
-  window.removeEventListener('resize', handleResize)
 })
 </script>
 

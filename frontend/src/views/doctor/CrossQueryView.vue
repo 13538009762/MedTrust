@@ -275,6 +275,7 @@ import { useTamperWarning } from '@/composables/useTamperWarning'
 import { useRecordFileActions } from '@/composables/useRecordFileActions'
 import { useViewportMetrics } from '@/composables/useViewportMetrics'
 import { useCrossAIDiagnostic } from '@/composables/useCrossAIDiagnostic'
+import { getEncounterDraftStorageKey, readRawEncounterDraft } from '@/utils/encounterDraftStorage'
 import type { MedicalRecordRow } from '@/types/clinical'
 
 defineOptions({ name: 'CrossQueryView' })
@@ -303,14 +304,7 @@ const isViewActive = ref(true)
 const isFromEncounter = computed(() => route.query.from === 'encounter_create')
 
 const hasEncounterDraft = computed(() => {
-  try {
-    const uid = auth.user?.id
-    const scopedKey = uid ? `medtrust_encounter_draft_${uid}` : 'medtrust_encounter_draft'
-    const draft = sessionStorage.getItem(scopedKey) || sessionStorage.getItem('medtrust_encounter_draft')
-    return !!draft
-  } catch {
-    return false
-  }
+  return !!readRawEncounterDraft(auth.user?.id)
 })
 
 const routePatientName = computed(() => (route.query.patient_name as string) || undefined)
@@ -578,9 +572,7 @@ function persistAdoptedAiToDraft(patch: {
   treatment?: string
 }) {
   try {
-    const uid = auth.user?.id
-    const scopedKey = uid ? `medtrust_encounter_draft_${uid}` : 'medtrust_encounter_draft'
-    const raw = sessionStorage.getItem(scopedKey) || sessionStorage.getItem('medtrust_encounter_draft')
+    const raw = readRawEncounterDraft(auth.user?.id)
     if (!raw) return false
     const draft = JSON.parse(raw) as Record<string, any>
     if (!draft || draft.selectedPatientInfo?.id !== crossTargetPatient.value.id) return false
@@ -604,7 +596,7 @@ function persistAdoptedAiToDraft(patch: {
       draft.directForm.treatment_plan = cur && !cur.includes(patch.treatment) ? `${cur}\n${patch.treatment}` : (cur || patch.treatment)
     }
     draft.timestamp = Date.now()
-    sessionStorage.setItem(scopedKey, JSON.stringify(draft))
+    sessionStorage.setItem(getEncounterDraftStorageKey(auth.user?.id), JSON.stringify(draft))
     return true
   } catch {
     return false

@@ -4,12 +4,18 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"medtrust-backend/config"
 	"medtrust-backend/controller"
 	"medtrust-backend/middleware"
 	"medtrust-backend/model"
+	"medtrust-backend/pkg/captcha"
+	"medtrust-backend/repository"
 )
 
 func SetupRouter() *gin.Engine {
+	captcha.Configure(func() string {
+		return config.AppConfig.Server.JWTSecret
+	}, repository.ConsumeCaptchaTokenNX)
 	r := gin.Default()
 	r.Use(middleware.RequestIDMiddleware())
 	r.Use(middleware.CORSMiddleware())

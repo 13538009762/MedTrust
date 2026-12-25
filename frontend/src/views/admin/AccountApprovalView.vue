@@ -370,6 +370,7 @@ import {
 } from '@/api'
 import type { AccountChangeRequest, OffboardingWorkloadSummary } from '@/types'
 import { extractApiErrorMessage, isErrorToastShown } from '@/utils/passwordPolicy'
+import { getRoleTagType as getRoleTag, maskIdCardNumber as maskIdCard } from '@/utils/userProfileUtils'
 
 const loading = ref(false)
 const requests = ref<AccountChangeRequest[]>([])
@@ -538,13 +539,6 @@ function formatRole(role?: string) {
   return '患者'
 }
 
-function getRoleTag(role?: string): 'primary' | 'success' | 'warning' | 'danger' | 'info' {
-  if (role === 'doctor') return 'primary'
-  if (role === 'technician') return 'info'
-  if (role === 'supervisor') return 'warning'
-  return 'info'
-}
-
 function formatStatus(status?: string) {
   if (status === 'PENDING') return '待审批'
   if (status === 'APPROVED') return '已通过'
@@ -558,13 +552,6 @@ function getStatusTag(status?: string): 'warning' | 'success' | 'danger' | 'info
   if (status === 'APPROVED') return 'success'
   if (status === 'REJECTED') return 'danger'
   return 'info'
-}
-
-function maskIdCard(idCard?: string) {
-  if (!idCard) return ''
-  const s = idCard.trim()
-  if (s.length < 10) return s
-  return `${s.slice(0, 6)}${'*'.repeat(s.length - 10)}${s.slice(-4)}`
 }
 
 function formatTime(raw?: string) {

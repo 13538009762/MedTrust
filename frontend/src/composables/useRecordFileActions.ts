@@ -1,12 +1,22 @@
-// WP-16: 影像/PDF 预览与下载、剪贴板复制等文件操作 (从 CrossQueryView 迁入, 行为保持原样)
+// WP-16: 影像/PDF 预览与下载、剪贴板复制等文件操作统一实现（医生本院/跨院共用）
 import { ref, type Ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { downloadRecordApi, getPatientInfectionRisksApi } from '@/api'
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
+import { copyRawText } from '@/utils/hashFormatters'
 import { isErrorToastShown } from '@/utils/passwordPolicy'
 import type { MedicalRecordRow } from '@/types/clinical'
 
-export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null>) {
+export interface RecordFileActionsOptions {
+  defaultCopyLabel?: string
+}
+
+export function useRecordFileActions(
+  releasedRecord: Ref<MedicalRecordRow | null>,
+  options: RecordFileActionsOptions = {}
+) {
+  const defaultCopyLabel = options.defaultCopyLabel ?? '交易哈希'
+
   const pdfPreviewVisible = ref(false)
   const previewingRecord = ref<MedicalRecordRow | null>(null)
 
@@ -141,31 +151,15 @@ export function useRecordFileActions(releasedRecord: Ref<MedicalRecordRow | null
       })
   }
 
-  function copyToClipboard(text: string, label = '交易哈希') {
+  function copyToClipboard(text: string, label = defaultCopyLabel) {
     if (!text) return
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(() => {
+    void copyRawText(text).then((ok) => {
+      if (ok) {
         ElMessage.success(`已复制${label}到剪贴板`)
-      }).catch(() => {
-        fallbackCopy(text, label)
-      })
-    } else {
-      fallbackCopy(text, label)
-    }
-  }
-
-  function fallbackCopy(text: string, label: string) {
-    const textArea = document.createElement('textarea')
-    textArea.value = text
-    document.body.appendChild(textArea)
-    textArea.select()
-    try {
-      document.execCommand('copy')
-      ElMessage.success(`已复制${label}到剪贴板`)
-    } catch (err) {
-      ElMessage.error('复制失败，请手动复制')
-    }
-    document.body.removeChild(textArea)
+      } else {
+        ElMessage.error('复制失败，请手动复制')
+      }
+    })
   }
 
   return {

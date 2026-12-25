@@ -1018,7 +1018,7 @@ import {
   presetAvatars,
 } from '@/utils/userProfileUtils'
 import { validatePasswordStrength, isErrorToastShown, extractApiErrorMessage } from '@/utils/passwordPolicy'
-import { copyTextToClipboard } from '@/utils/hashFormatters'
+import { copyTextToClipboard } from '@/utils/clipboardToast'
 import { useAuthStore } from '../stores/auth'
 import { useSSE } from '../composables/useSSE'
 

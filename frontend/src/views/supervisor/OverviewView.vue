@@ -441,6 +441,12 @@ import {
   CLINICAL_SPLIT_LINE,
   CLINICAL_AXIS_LABEL,
 } from '../../utils/echartsTheme'
+import { escapeHtml as escapeHtmlStr } from '@/utils/medicalReportParser'
+import { formatTxIdShort } from '@/utils/recordFormatters'
+
+function escapeHtml(val: unknown): string {
+  return escapeHtmlStr(String(val ?? ''))
+}
 
 interface BlockchainStatus {
   mode: string
@@ -669,10 +675,7 @@ async function fetchBlockchainTransactions(silent = false) {
 }
 
 function formatTxId(txId?: string) {
-  if (!txId) return '—'
-  const clean = String(txId).replace(/^0x/i, '')
-  if (clean.length <= 20) return clean
-  return `${clean.slice(0, 10)}...${clean.slice(-8)}`
+  return formatTxIdShort(txId, '—', 10, 8, 20)
 }
 
 function getTxFunctionTagType(fn?: string) {
@@ -946,15 +949,6 @@ async function loadAdvancedCharts() {
   } catch (err) {
     console.warn('loadAdvancedCharts error', err)
   }
-}
-
-function escapeHtml(val: unknown): string {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
 }
 
 // 1. 跨院调阅行为时空热力图 (24h × 7天 真实审计频次)

@@ -5,9 +5,29 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"medtrust-backend/pkg/captcha"
 )
+
+func TestCaptchaConfigureInjection(t *testing.T) {
+	defer captcha.Configure(nil, nil)
+	captcha.Configure(func() string { return "injected-secret-for-test" }, func(string, time.Duration) (bool, bool) {
+		return true, true
+	})
+
+	res, err := captcha.GenerateCaptcha()
+	if err != nil {
+		t.Fatalf("GenerateCaptcha failed: %v", err)
+	}
+	// Changing secret provider should invalidate verification of previously signed token
+	captcha.Configure(func() string { return "different-secret-for-test" }, func(string, time.Duration) (bool, bool) {
+		return true, true
+	})
+	if ok, _ := captcha.VerifyCaptcha(res.CaptchaToken, "1"); ok {
+		t.Fatalf("expected verification to fail after secret rotation")
+	}
+}
 
 func TestGenerateCaptcha_UsesVectorPathsWithoutTextTags(t *testing.T) {
 	for i := 0; i < 10; i++ {

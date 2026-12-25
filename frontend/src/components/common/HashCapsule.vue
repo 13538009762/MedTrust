@@ -31,7 +31,8 @@
 <script setup lang="ts">
 import { computed, ref, onBeforeUnmount } from 'vue'
 import { CopyDocument, Check } from '@element-plus/icons-vue'
-import { formatHashMiddle, copyTextToClipboard } from '@/utils/hashFormatters'
+import { formatHashMiddle } from '@/utils/hashFormatters'
+import { copyTextToClipboard } from '@/utils/clipboardToast'
 
 interface Props {
   value?: string | null

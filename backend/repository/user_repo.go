@@ -341,6 +341,30 @@ func (r *UserRepository) FindUserStatusByID(id uint64) (string, error) {
 	return u.Status, nil
 }
 
+// FindMustChangePwdByID 轻查询用户是否强制首次改密标记
+func (r *UserRepository) FindMustChangePwdByID(id uint64) (bool, error) {
+	if DB == nil {
+		return false, errors.New("database not initialized")
+	}
+	var u model.User
+	if err := DB.Select("id, must_change_pwd").First(&u, id).Error; err != nil {
+		return false, err
+	}
+	return u.MustChangePwd, nil
+}
+
+// FindPasswordChangedAtNsByID 轻查询用户最近改密时间戳（纳秒）
+func (r *UserRepository) FindPasswordChangedAtNsByID(id uint64) (int64, error) {
+	if DB == nil {
+		return 0, errors.New("database not initialized")
+	}
+	var u model.User
+	if err := DB.Select("id, password_changed_at_ns").First(&u, id).Error; err != nil {
+		return 0, err
+	}
+	return u.PasswordChangedAtNs, nil
+}
+
 // FindHospitalByIDFull 查询医院完整记录（含 Name）
 func (r *UserRepository) FindHospitalByIDFull(id uint64) (*model.Hospital, error) {
 	if DB == nil {

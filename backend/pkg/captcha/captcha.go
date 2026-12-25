@@ -15,31 +15,61 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"medtrust-backend/config"
-	"medtrust-backend/repository"
 )
+
+// ReplayStore 分布式验证码单次消费接口（由应用启动装配层注入 Redis 实现，解耦 pkg/captcha 与持久层）
+type ReplayStore func(tokenHash string, ttl time.Duration) (usedDistributed bool, acquired bool)
 
 var (
 	// 仅在未配置 JWT_SECRET / CAPTCHA_SECRET 时使用的进程级随机兜底密钥（严禁硬编码常量）
 	fallbackSecretOnce sync.Once
 	fallbackSecret     []byte
 
+	configMu       sync.RWMutex
+	secretProvider func() string
+
 	// Set of already-consumed captcha token hashes to prevent replay / brute-force attacks (local fallback)
 	usedTokensLock sync.Mutex
 	usedTokens     = make(map[string]int64)
 	maxUsedTokens  = 10000
 
-	// 分布式防重放钩子：默认使用 Redis SETNX (repository.ConsumeCaptchaTokenNX)，测试可注入替身
-	distributedConsumeNX = repository.ConsumeCaptchaTokenNX
+	// 分布式防重放钩子：由应用入口通过 Configure / SetReplayStore 注入，测试可直接覆盖
+	distributedConsumeNX ReplayStore
 )
 
+// Configure 一次性注入验证码 HMAC 密钥提供者与分布式防重放存储。
+func Configure(secretFn func() string, store ReplayStore) {
+	configMu.Lock()
+	secretProvider = secretFn
+	distributedConsumeNX = store
+	configMu.Unlock()
+}
+
+// SetSecretProvider 注入外部密钥解析回调（例如读取应用配置的 JWT_SECRET）。
+func SetSecretProvider(fn func() string) {
+	configMu.Lock()
+	secretProvider = fn
+	configMu.Unlock()
+}
+
+// SetReplayStore 注入分布式防重放消费存储（例如 Redis SETNX）。
+func SetReplayStore(store ReplayStore) {
+	configMu.Lock()
+	distributedConsumeNX = store
+	configMu.Unlock()
+}
+
 // resolveCaptchaSecret 动态解析验证码 HMAC 密钥：
-// 优先从配置/环境变量的 JWT_SECRET / CAPTCHA_SECRET 派生隔离密钥，未配置时生成进程内一次性 CSPRNG 随机密钥。
+// 优先从环境变量 CAPTCHA_SECRET、注入的 secretProvider 或环境变量 JWT_SECRET 派生隔离密钥；未配置时生成进程内一次性 CSPRNG 随机密钥。
 func resolveCaptchaSecret() []byte {
 	baseSecret := strings.TrimSpace(os.Getenv("CAPTCHA_SECRET"))
 	if baseSecret == "" {
-		baseSecret = strings.TrimSpace(config.AppConfig.Server.JWTSecret)
+		configMu.RLock()
+		fn := secretProvider
+		configMu.RUnlock()
+		if fn != nil {
+			baseSecret = strings.TrimSpace(fn())
+		}
 	}
 	if baseSecret == "" {
 		baseSecret = strings.TrimSpace(os.Getenv("JWT_SECRET"))
@@ -361,8 +391,11 @@ func consumeTokenAtomic(token string, expiresAt int64) bool {
 	if ttlSeconds < 30 {
 		ttlSeconds = 30
 	}
-	if distributedConsumeNX != nil {
-		if usedRedis, acquired := distributedConsumeNX(tokenHash, time.Duration(ttlSeconds)*time.Second); usedRedis {
+	configMu.RLock()
+	consumeNX := distributedConsumeNX
+	configMu.RUnlock()
+	if consumeNX != nil {
+		if usedRedis, acquired := consumeNX(tokenHash, time.Duration(ttlSeconds)*time.Second); usedRedis {
 			return acquired
 		}
 	}

@@ -906,8 +906,8 @@ import {
   verifyRecordApi
 } from '../../api'
 import { buildMedicalFileViewUrl, buildMedicalFileDownloadUrl } from '@/utils/secureFileUrl'
-import { copyTextToClipboard } from '@/utils/hashFormatters'
-import { formatEncounterType } from '@/utils/recordFormatters'
+import { copyTextToClipboard } from '@/utils/clipboardToast'
+import { formatEncounterType, formatTxIdShort } from '@/utils/recordFormatters'
 
 const records = ref<any[]>([])
 const loadingRecords = ref(false)
@@ -1401,10 +1401,7 @@ function formatDoctorName(name?: string) {
 
 // 格式化 TxID 缩略展示（确保清除 0x 前缀，展示纯净 Fabric 交易哈希）
 function formatTxId(txId?: string) {
-  if (!txId) return '-'
-  const clean = txId.replace(/^0x/i, '')
-  if (clean.length <= 18) return clean
-  return `${clean.substring(0, 10)}...${clean.substring(clean.length - 8)}`
+  return formatTxIdShort(txId, '-', 10, 8, 18)
 }
 
 // 复制 TxID 到剪贴板

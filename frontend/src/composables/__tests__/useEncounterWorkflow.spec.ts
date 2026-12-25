@@ -49,6 +49,7 @@ vi.mock('../usePatientTimeline', () => ({
 }))
 
 vi.mock('../../stores/auth', () => ({
+  onAuthCleared: () => () => {},
   useAuthStore: () => ({
     user: {
       id: 1,

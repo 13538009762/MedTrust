@@ -176,7 +176,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, onActivated } from 'vue'
+import { ref, watch, onMounted, onUnmounted, onActivated } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { View, Download, ArrowLeft, CopyDocument, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -195,6 +195,8 @@ import { useEncounterWorkflow } from '@/composables/useEncounterWorkflow'
 import { useDoctorRecordList } from '@/composables/useDoctorRecordList'
 import { useDoctorRecordActions } from '@/composables/useDoctorRecordActions'
 import { usePrescriptionPresets } from '@/composables/usePrescriptionPresets'
+import { useViewportMetrics } from '@/composables/useViewportMetrics'
+import { maskIDCard } from '@/utils/recordFormatters'
 import type { MedicalRecordRow, PrescriptionPreset } from '@/types/clinical'
 
 defineOptions({ name: 'DoctorRecordsView' })
@@ -203,11 +205,7 @@ defineOptions({ name: 'DoctorRecordsView' })
 const currentView = ref<'LIST' | 'CREATE' | 'FINAL' | 'DETAIL'>('LIST')
 
 // ── 屏幕宽度 ──
-const windowWidth = ref(window.innerWidth)
-function handleResize() {
-  windowWidth.value = window.innerWidth
-}
-const isWideScreen = computed(() => windowWidth.value >= 1200)
+const { isWideScreen } = useViewportMetrics({ wideBreakpoint: 1200 })
 
 // ── Router & Auth ──
 const router = useRouter()
@@ -333,8 +331,7 @@ function openCreateInfectionGuide() {
 
 // ── 格式化 helpers ──
 function maskID(idCard?: string) {
-  if (!idCard || idCard.length < 8) return '已脱敏保护'
-  return idCard.substring(0, 6) + '********' + idCard.substring(idCard.length - 4)
+  return maskIDCard(idCard)
 }
 
 function formatHospName(hId?: number) {
@@ -473,8 +470,6 @@ watch([activeStatusFilter, searchKeyword], () => {
 })
 
 onMounted(() => {
-  handleResize()
-  window.addEventListener('resize', handleResize)
   unregisterBaseHandler = workspaceTabs.registerBaseListHandler(DOCTOR_RECORDS_ROUTE_KEY, () => {
     currentView.value = 'LIST'
   })
@@ -505,7 +500,6 @@ watch(() => [route.path, route.query.restore_encounter] as const, ([path, val]) 
 })
 
 onUnmounted(() => {
-  window.removeEventListener('resize', handleResize)
   unregisterBaseHandler?.()
   unregisterBaseHandler = null
   workspaceTabs.clearRouteSubTabs(DOCTOR_RECORDS_ROUTE_KEY)

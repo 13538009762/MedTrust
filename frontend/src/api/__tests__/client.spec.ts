@@ -15,6 +15,7 @@ vi.mock('element-plus', () => ({
 }))
 
 import api from '../client'
+import { initApiClient, resetApiClientBootstrapForTest } from '@/bootstrap/configureApiClient'
 import { useAuthStore } from '@/stores/auth'
 
 describe('API client 401 handler', () => {
@@ -34,6 +35,8 @@ describe('API client 401 handler', () => {
       },
     })
     setActivePinia(createPinia())
+    resetApiClientBootstrapForTest()
+    initApiClient()
   })
 
   it('clears Pinia auth.token and sessionStorage on 401 to avoid /login redirect loop', async () => {

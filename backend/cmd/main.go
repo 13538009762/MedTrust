@@ -14,6 +14,7 @@ import (
 	"medtrust-backend/middleware"
 	"medtrust-backend/model"
 	"medtrust-backend/pkg/blockchain"
+	"medtrust-backend/pkg/captcha"
 	"medtrust-backend/pkg/crypto"
 	"medtrust-backend/pkg/sse"
 	"medtrust-backend/repository"
@@ -66,6 +67,9 @@ func main() {
 
 	// 2. 初始化 Redis 客户端并检测连通性 (若无 Redis 则自动平滑降级至 MemoryCache 内存缓存)
 	repository.InitRedis()
+	captcha.Configure(func() string {
+		return config.AppConfig.Server.JWTSecret
+	}, repository.ConsumeCaptchaTokenNX)
 
 	// 3. 双模驱动初始化 (Blockchain: Fabric Live vs. Local Mock, IPFS: Kubo Live vs. Local Mock)
 	blockchain.InitBlockchainService(cfg.Blockchain.LedgerDir, blockchain.FabricGatewayConfig{

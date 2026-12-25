@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { logoutApi } from '../api'
+import { logoutApi } from '../api/auth'
 import type { User } from '../types'
 
 export type { User }
@@ -64,23 +64,11 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  function clearEncounterDrafts() {
-    const draftKeys: string[] = ['medtrust_encounter_draft']
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const key = sessionStorage.key(i)
-      if (key && key.startsWith('medtrust_encounter_draft_')) {
-        draftKeys.push(key)
-      }
-    }
-    draftKeys.forEach((key) => sessionStorage.removeItem(key))
-  }
-
   function setAuth(newToken: string, newUser: User) {
     const isSwitchingSession =
       (Boolean(token.value) && token.value !== newToken) ||
       (user.value !== null && user.value.id !== newUser.id)
     if (isSwitchingSession) {
-      clearEncounterDrafts()
       notifyAuthCleared()
     }
     setToken(newToken)
@@ -92,7 +80,6 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     sessionStorage.removeItem('medtrust_token')
     sessionStorage.removeItem('medtrust_user')
-    clearEncounterDrafts()
     try {
       localStorage.removeItem('medtrust_token')
       localStorage.removeItem('medtrust_user')

@@ -46,6 +46,19 @@ export function formatTxId(tx?: string): string {
   return String(tx).replace(/^0x/i, '')
 }
 
+export function formatTxIdShort(
+  txId?: string | null,
+  emptyFallback = '-',
+  prefixLen = 10,
+  suffixLen = 8,
+  minTruncateLen = 18
+): string {
+  if (!txId) return emptyFallback
+  const clean = String(txId).replace(/^0x/i, '')
+  if (clean.length <= minTruncateLen) return clean
+  return `${clean.slice(0, prefixLen)}...${clean.slice(-suffixLen)}`
+}
+
 export function cleanClinicalText(text?: string): string {
   if (!text) return ''
   return String(text)

@@ -1,13 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import fs from 'node:fs'
-import path from 'node:path'
 import {
   escapeHtml,
   highlightText,
   extractAlertTags,
   parseMedicalExamResult
 } from '../medicalReportParser'
-import { scanTextForInfections } from '../infectionGuard'
 
 describe('medicalReportParser unit tests', () => {
   it('escapeHtml should escape HTML entities properly', () => {
@@ -97,48 +94,5 @@ describe('medicalReportParser unit tests', () => {
     const parsedMasked = parseMedicalExamResult(masked)
     expect(parsedMasked.hasItems).toBe(false)
     expect(parsedMasked.pureSummary).toBe(masked)
-  })
-})
-
-describe('infectionGuard unit tests', () => {
-  it('scanTextForInfections should detect high-risk infectious diseases', () => {
-    const report = '患者HIV抗体确证试验阳性，合并持续低热与口腔真菌感染'
-    const alert = scanTextForInfections(report)
-    expect(alert.has_risk).toBe(true)
-    expect(alert.diseases.length).toBeGreaterThan(0)
-    expect(alert.diseases[0].name).toContain('艾滋病')
-  })
-
-  it('scanTextForInfections should return no risk for normal report', () => {
-    const report = '常规体检，心肺未见明显异常，腹软无压痛'
-    const alert = scanTextForInfections(report)
-    expect(alert.has_risk).toBe(false)
-    expect(alert.diseases.length).toBe(0)
-  })
-
-  it('DD-03 shared 16-case clinical negation golden corpus parity with Go backend', () => {
-    const corpusPath = path.resolve(__dirname, '../../../../tests/golden/infection_negation_cases.json')
-    const cases: Array<{
-      id: string
-      description: string
-      text: string
-      expect_has_risk: boolean
-      expect_diseases_contains: string[]
-      forbid_diseases_contains: string[]
-    }> = JSON.parse(fs.readFileSync(corpusPath, 'utf-8'))
-
-    expect(cases.length).toBeGreaterThanOrEqual(16)
-
-    for (const tc of cases) {
-      const alert = scanTextForInfections(tc.text)
-      expect(alert.has_risk, `[${tc.id}] ${tc.description}`).toBe(tc.expect_has_risk)
-      const names = alert.diseases.map(d => d.name).join(' | ')
-      for (const want of tc.expect_diseases_contains) {
-        expect(names, `[${tc.id}] expected disease containing "${want}"`).toContain(want)
-      }
-      for (const forbid of tc.forbid_diseases_contains) {
-        expect(names, `[${tc.id}] forbidden false positive "${forbid}"`).not.toContain(forbid)
-      }
-    }
   })
 })

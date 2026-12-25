@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { highlightText } from '../medicalReportParser'
 import { buildSecureFileUrl, buildMedicalFileViewUrl } from '../secureFileUrl'
-import { scanTextForInfections } from '../infectionGuard'
 
 vi.mock('@/api/auth', () => ({
   createSSETicketApi: vi.fn(),
@@ -59,17 +58,5 @@ describe('Frontend Security Regression', () => {
     })
     const encodedIdUrl = await buildMedicalFileViewUrl('42/../../admin')
     expect(encodedIdUrl).toBe('/api/v1/medical-files/42%2F..%2F..%2Fadmin/view?ticket=tkt_enc')
-  })
-
-  it('scanTextForInfections ignores negated results and ASCII substring false positives', () => {
-    const safeText = '患者HIV抗体阴性，HBsAg(-)，否认肺结核病史，血清creatinine正常'
-    const res = scanTextForInfections(safeText)
-    expect(res.has_risk).toBe(false)
-
-    const mixed = '活动性肺结核，HIV(-)'
-    const mixedRes = scanTextForInfections(mixed)
-    expect(mixedRes.has_risk).toBe(true)
-    expect(mixedRes.diseases).toHaveLength(1)
-    expect(mixedRes.diseases[0].matched_keyword).toBe('肺结核')
   })
 })
